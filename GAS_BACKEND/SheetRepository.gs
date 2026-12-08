@@ -8,6 +8,7 @@
  */
 const SheetRepository = {
   _execCache: {},
+  _lockDepth: 0,
   CACHEABLE_SHEETS: {
     Settings: 120,
     Colleges: 120,
@@ -40,6 +41,7 @@ const SheetRepository = {
 
   clearExecCache: function () {
     this._execCache = {};
+    this._lockDepth = 0;
   },
 
   invalidateCache: function (sheetName) {
@@ -309,11 +311,21 @@ const SheetRepository = {
   },
 
   withLock: function (fn) {
+    if (this._lockDepth > 0) {
+      this._lockDepth += 1;
+      try {
+        return fn();
+      } finally {
+        this._lockDepth -= 1;
+      }
+    }
     const lock = LockService.getScriptLock();
     lock.waitLock(25000);
+    this._lockDepth = 1;
     try {
       return fn();
     } finally {
+      this._lockDepth = 0;
       lock.releaseLock();
     }
   }

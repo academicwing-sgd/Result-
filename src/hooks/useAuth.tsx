@@ -8,7 +8,7 @@ interface AuthContextValue {
   loading: boolean;
   error: string | null;
   refreshBootstrap: () => Promise<void>;
-  login: (username: string, password: string) => Promise<void>;
+  login: (username: string, password: string, expectedRole?: AuthUser['role']) => Promise<void>;
   claimAdmin: (payload: {
     username: string;
     password: string;
@@ -45,11 +45,27 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     refreshBootstrap();
   }, [refreshBootstrap]);
 
-  const login = useCallback(async (username: string, password: string) => {
-    const res = await apiClient.login(username, password);
-    setAuthToken(res.token);
-    setUser(res.user);
-  }, []);
+  const login = useCallback(
+    async (username: string, password: string, expectedRole?: AuthUser['role']) => {
+      const res = await apiClient.login(username, password);
+      if (expectedRole && res.user.role !== expectedRole) {
+        setAuthToken(res.token);
+        try {
+          await apiClient.logout();
+        } catch {
+          // ignore cleanup failure
+        } finally {
+          setAuthToken(null);
+        }
+        throw new Error(
+          'Selected role does not match this account. Please choose your assigned role under "Log in as".'
+        );
+      }
+      setAuthToken(res.token);
+      setUser(res.user);
+    },
+    []
+  );
 
   const claimAdmin = useCallback(
     async (payload: { username: string; password: string; full_name: string; email: string; phone: string }) => {

@@ -14,6 +14,7 @@ import formServiceGs from '../../GAS_BACKEND/FormService.gs?raw';
 import reportServiceGs from '../../GAS_BACKEND/ReportService.gs?raw';
 import driveServiceGs from '../../GAS_BACKEND/DriveService.gs?raw';
 import routerGs from '../../GAS_BACKEND/Router.gs?raw';
+import seedControllersGs from '../../GAS_BACKEND/SeedControllers.gs?raw';
 import readmeMd from '../../GAS_BACKEND/README.md?raw';
 
 export interface GasBackendFileEntry {
@@ -138,6 +139,13 @@ export const GAS_BACKEND_FILES: GasBackendFileEntry[] = [
     appsScriptName: 'Router',
     summary: 'Web App doGet health check and signed doPost API dispatcher.',
     content: routerGs,
+  },
+  {
+    order: 17,
+    fileName: 'SeedControllers.gs',
+    appsScriptName: 'SeedControllers',
+    summary: 'One-time seed script for all 36 District Sargodha colleges & Controller accounts (PIN = last 4 phone digits).',
+    content: seedControllersGs,
   },
 ];
 
