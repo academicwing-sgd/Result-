@@ -1,0 +1,993 @@
+import { useEffect, useState } from 'react';
+import {
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  Eye,
+  FileText,
+  History,
+  Send,
+  ShieldCheck,
+  X,
+} from 'lucide-react';
+import { apiClient } from '../../services/apiClient';
+import {
+  buildCollegeConsolidationPdfBlobUrl,
+  exportCollegeConsolidationExcel,
+  exportCollegeConsolidationPdf,
+} from '../../services/reportExport';
+import type {
+  CollegeConsolidationReport,
+  CollegeSubmissionRecord,
+  ConsolidationSubjectRow,
+  ExaminationRecord,
+} from '../../types/domain';
+
+function workflowBadgeClass(status: string): string {
+  switch (status) {
+    case 'DISTRICT_ACCEPTED':
+    case 'CONTROLLER_APPROVED':
+    case 'APPROVED':
+      return 'bg-emerald-50 text-emerald-800 border-emerald-200';
+    case 'DISTRICT_SUBMITTED':
+    case 'TEACHER_SUBMITTED':
+    case 'SUBMITTED':
+      return 'bg-sky-50 text-sky-800 border-sky-200';
+    case 'DISTRICT_RETURNED':
+    case 'CONTROLLER_RETURNED':
+    case 'RETURNED':
+      return 'bg-red-50 text-red-800 border-red-200';
+    case 'DRAFT':
+      return 'bg-amber-50 text-amber-800 border-amber-200';
+    default:
+      return 'bg-slate-100 text-slate-700 border-slate-200';
+  }
+}
+
+function SubjectBreakdownTable({
+  title,
+  accentClass,
+  rows,
+  uniqueStudents,
+}: {
+  title: string;
+  accentClass: string;
+  rows: ConsolidationSubjectRow[];
+  uniqueStudents: number;
+}) {
+  return (
+    <section className="bg-white border border-slate-200 rounded-xl p-6">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 pb-4 border-b border-slate-200">
+        <div>
+          <h3 className={`text-sm font-semibold ${accentClass}`}>{title}</h3>
+          <p className="mt-0.5 text-xs text-slate-500">
+            Unique Registered Students in this Year:{' '}
+            <span className="font-mono font-semibold text-slate-900 tabular-nums">{uniqueStudents}</span>
+          </p>
+        </div>
+        <span className="text-xs text-slate-500 font-mono tabular-nums">{rows.length} approved subject(s)</span>
+      </div>
+      {rows.length === 0 ? (
+        <p className="mt-4 text-sm text-slate-500">
+          No eligible approved subject results recorded in this year level yet. Approve teacher submissions in Result Monitoring to compile automatically.
+        </p>
+      ) : (
+        <div className="mt-3 overflow-x-auto">
+          <table className="w-full text-left border-collapse text-sm">
+            <thead>
+              <tr className="border-b border-slate-200 text-xs font-semibold text-slate-500 uppercase tracking-wider">
+                <th className="py-2.5 pr-4">Class</th>
+                <th className="py-2.5 px-3">Subject</th>
+                <th className="py-2.5 px-3">Teacher</th>
+                <th className="py-2.5 px-3">Teacher Status</th>
+                <th className="py-2.5 px-3 text-right">Registered</th>
+                <th className="py-2.5 px-3 text-right">Appeared</th>
+                <th className="py-2.5 px-3 text-right">Absent</th>
+                <th className="py-2.5 px-3 text-right">Passed</th>
+                <th className="py-2.5 px-3 text-right">Failed</th>
+                <th className="py-2.5 pl-3 text-right">Pass %</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {rows.map((r) => {
+                const tStatus = r.teacher_submission_status || 'CONTROLLER_APPROVED';
+                return (
+                  <tr key={r.subject_summary_id} className="hover:bg-slate-50/70">
+                    <td className="py-2.5 pr-4 font-medium text-slate-900">{r.class_name}</td>
+                    <td className="py-2.5 px-3">
+                      <span className="font-mono text-xs text-slate-500 mr-1.5">{r.subject_code}</span>
+                      <span className="text-slate-900">{r.subject_name}</span>
+                    </td>
+                    <td className="py-2.5 px-3 text-slate-600">{r.teacher_name}</td>
+                    <td className="py-2.5 px-3">
+                      <span
+                        className={`inline-block px-2 py-0.5 text-[11px] font-mono font-semibold border rounded ${workflowBadgeClass(tStatus)}`}
+                      >
+                        {tStatus}
+                      </span>
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums">{r.total_registered}</td>
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums">{r.appeared}</td>
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-500">{r.absent}</td>
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-emerald-700 font-medium">
+                      {r.passed}
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-red-700">{r.failed}</td>
+                    <td className="py-2.5 pl-3 text-right font-mono tabular-nums font-semibold text-slate-900">
+                      {r.pass_percentage.toFixed(1)}%
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
+}
+
+type SubmissionStep = 1 | 2 | 3 | 4;
+
+export function ControllerConsolidationPanel() {
+  const [exams, setExams] = useState<ExaminationRecord[]>([]);
+  const [selectedExamId, setSelectedExamId] = useState('');
+  const [report, setReport] = useState<CollegeConsolidationReport | null>(null);
+  const [reportDate, setReportDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [controllerNote, setControllerNote] = useState('');
+
+  // 4-step District Submission Modal state
+  const [wizardOpen, setWizardOpen] = useState(false);
+  const [wizardStep, setWizardStep] = useState<SubmissionStep>(1);
+  const [pdfPreviewUrl, setPdfPreviewUrl] = useState<string | null>(null);
+  const [confirmedDeclaration, setConfirmedDeclaration] = useState(false);
+  const [submittedReceipt, setSubmittedReceipt] = useState<CollegeSubmissionRecord | null>(null);
+
+  const [loading, setLoading] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<string | null>(null);
+
+  async function loadConsolidation(examId?: string) {
+    setLoading(true);
+    try {
+      const [examList, data] = await Promise.all([
+        apiClient.listExaminations(),
+        apiClient.getCollegeConsolidation(examId),
+      ]);
+      setExams(examList);
+      setReport(data);
+      if (data.exam) setSelectedExamId(data.exam.exam_id);
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load consolidated college report.');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    void loadConsolidation();
+  }, []);
+
+  // Build and clean up live PDF blob URL only when wizard is open on Step 2
+  useEffect(() => {
+    if (!wizardOpen || wizardStep !== 2 || !report) {
+      return;
+    }
+    const url = buildCollegeConsolidationPdfBlobUrl(report, reportDate);
+    setPdfPreviewUrl(url);
+    return () => {
+      URL.revokeObjectURL(url);
+      setPdfPreviewUrl(null);
+    };
+  }, [wizardOpen, wizardStep, report, reportDate]);
+
+  function openWizard(initialStep: SubmissionStep = 1) {
+    setWizardStep(initialStep);
+    setConfirmedDeclaration(false);
+    setSubmittedReceipt(null);
+    setWizardOpen(true);
+  }
+
+  function closeWizard() {
+    setWizardOpen(false);
+    setWizardStep(1);
+    setConfirmedDeclaration(false);
+    setSubmittedReceipt(null);
+  }
+
+  async function handleSubmitToDistrict() {
+    if (!report?.exam || !confirmedDeclaration) return;
+    setSubmitting(true);
+    setError(null);
+    setFeedback(null);
+    try {
+      const receipt = await apiClient.submitCollegeConsolidation({
+        exam_id: report.exam.exam_id,
+        report_date: reportDate,
+        controller_note: controllerNote,
+      });
+      setSubmittedReceipt(receipt);
+      setWizardStep(4);
+      setControllerNote('');
+      setFeedback(
+        `Consolidated report submitted to District Focal Person. Reference No: ${receipt.college_submission_id} (Version v${receipt.version_no}).`
+      );
+      await loadConsolidation(report.exam.exam_id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to submit consolidated report.');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  const latestSub = report?.latest_submission || null;
+  const currentWorkflowStatus =
+    report?.workflow_status || latestSub?.workflow_status || 'NOT_SUBMITTED';
+  const subjectStatuses = report?.subject_statuses || [];
+  const auditTrail = report?.audit_trail || [];
+  const submissionHistory = report?.submission_history || [];
+  const firstYearUnique =
+    report?.overall.first_year_registered_students ??
+    report?.year_summaries.find((y) => y.year_level === 1)?.unique_registered_students ??
+    0;
+  const secondYearUnique =
+    report?.overall.second_year_registered_students ??
+    report?.year_summaries.find((y) => y.year_level === 2)?.unique_registered_students ??
+    0;
+
+  return (
+    <div className="space-y-6">
+      {/* Header & Controls */}
+      <section className="bg-white border border-slate-200 rounded-xl p-6">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-lg font-semibold text-slate-900">
+                College Consolidation &amp; District Submission
+              </h2>
+              {report ? (
+                <span
+                  className={`px-2.5 py-0.5 text-[11px] font-mono font-semibold border rounded ${workflowBadgeClass(currentWorkflowStatus)}`}
+                >
+                  {currentWorkflowStatus}
+                </span>
+              ) : null}
+            </div>
+            <p className="mt-1 text-sm text-slate-600">
+              Compiles eligible approved subject results into First Year (HSSC-I) and Second Year (HSSC-II) reports. Unique registered students are counted distinctly per student and never summed across subjects.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <select
+              value={selectedExamId}
+              onChange={(e) => {
+                setSelectedExamId(e.target.value);
+                void loadConsolidation(e.target.value);
+              }}
+              className="min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+            >
+              {exams.length === 0 ? <option value="">No Examinations</option> : null}
+              {exams.map((ex) => (
+                <option key={ex.exam_id} value={ex.exam_id}>
+                  {ex.exam_title} ({ex.status})
+                </option>
+              ))}
+            </select>
+
+            <input
+              type="date"
+              value={reportDate}
+              onChange={(e) => setReportDate(e.target.value)}
+              aria-label="Report date"
+              className="min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono bg-white"
+            />
+
+            <button
+              type="button"
+              disabled={!report}
+              onClick={() => report && exportCollegeConsolidationExcel(report, reportDate)}
+              className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+            >
+              <Download className="h-4 w-4" />
+              Excel
+            </button>
+            <button
+              type="button"
+              disabled={!report}
+              onClick={() => report && exportCollegeConsolidationPdf(report, reportDate)}
+              className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+            >
+              <FileText className="h-4 w-4" />
+              PDF
+            </button>
+          </div>
+        </div>
+      </section>
+
+      {error ? (
+        <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">{error}</div>
+      ) : null}
+      {feedback ? (
+        <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
+          {feedback}
+        </div>
+      ) : null}
+
+      {loading || !report ? (
+        <div className="bg-white border border-slate-200 rounded-xl p-6 text-sm text-slate-500">
+          Compiling eligible approved college examination results...
+        </div>
+      ) : (
+        <>
+          {/* Year Comparison + College Overall Cards */}
+          <section className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            {report.year_summaries.map((y) => (
+              <div key={y.year_level} className="bg-white border border-slate-200 rounded-xl p-5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-[#0F294A]">{y.label}</span>
+                  <span className="text-xs font-mono text-slate-500">
+                    {y.approved_subjects_count} approved subject(s)
+                  </span>
+                </div>
+                <p className="mt-2 text-2xl font-semibold text-slate-900 font-mono tabular-nums">
+                  {y.pass_percentage.toFixed(1)}% <span className="text-xs font-normal text-slate-500">Subject Pass</span>
+                </p>
+                <div className="mt-3 pt-3 border-t border-slate-100 grid grid-cols-4 gap-2 text-xs font-mono tabular-nums">
+                  <div>
+                    <span className="block text-slate-400">Unique Std</span>
+                    <span className="font-semibold text-[#0F294A]">{y.unique_registered_students ?? 0}</span>
+                  </div>
+                  <div>
+                    <span className="block text-slate-400">Appeared</span>
+                    <span className="font-semibold text-slate-800">{y.total_appeared}</span>
+                  </div>
+                  <div>
+                    <span className="block text-slate-400">Passed</span>
+                    <span className="font-semibold text-emerald-700">{y.total_passed}</span>
+                  </div>
+                  <div>
+                    <span className="block text-slate-400">Failed</span>
+                    <span className="font-semibold text-red-700">{y.total_failed}</span>
+                  </div>
+                </div>
+              </div>
+            ))}
+
+            <div className="bg-white border border-slate-200 rounded-xl p-5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-[#15803D]">College Consolidated Total</span>
+                <span className="text-xs font-mono text-slate-500">
+                  {report.overall.approved_subjects_count}/{report.overall.total_assigned_subjects} approved
+                </span>
+              </div>
+              <p className="mt-2 text-2xl font-semibold text-slate-900 font-mono tabular-nums">
+                {report.overall.pass_percentage.toFixed(1)}% <span className="text-xs font-normal text-slate-500">Overall</span>
+              </p>
+              <div className="mt-3 pt-3 border-t border-slate-100 grid grid-cols-4 gap-2 text-xs font-mono tabular-nums">
+                <div>
+                  <span className="block text-slate-400">Unique Std</span>
+                  <span className="font-semibold text-[#15803D]">{report.overall.unique_registered_students}</span>
+                </div>
+                <div>
+                  <span className="block text-slate-400">Appeared</span>
+                  <span className="font-semibold text-slate-800">{report.overall.total_appeared}</span>
+                </div>
+                <div>
+                  <span className="block text-slate-400">Passed</span>
+                  <span className="font-semibold text-emerald-700">{report.overall.total_passed}</span>
+                </div>
+                <div>
+                  <span className="block text-slate-400">Failed</span>
+                  <span className="font-semibold text-red-700">{report.overall.total_failed}</span>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* Subject Submission & Eligibility Breakdown */}
+          {subjectStatuses.length > 0 ? (
+            <section className="bg-white border border-slate-200 rounded-xl p-6">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 pb-4 border-b border-slate-200">
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-900">
+                    Subject Eligibility &amp; Teacher Approval Gate
+                  </h3>
+                  <p className="mt-0.5 text-xs text-slate-500">
+                    Only subjects with status CONTROLLER_APPROVED and enabled in the examination configuration are included in the consolidated report.
+                  </p>
+                </div>
+                <span className="text-xs font-mono text-slate-500 tabular-nums">
+                  {subjectStatuses.filter((s) => s.included_in_consolidation).length} / {subjectStatuses.length} eligible &amp; included
+                </span>
+              </div>
+              <div className="mt-3 overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-200 text-slate-500 uppercase tracking-wider">
+                      <th className="py-2 pr-3 font-semibold">Class &amp; Subject</th>
+                      <th className="py-2 px-3 font-semibold">Teacher</th>
+                      <th className="py-2 px-3 font-semibold">Workflow Status</th>
+                      <th className="py-2 px-3 font-semibold">Consolidation</th>
+                      <th className="py-2 pl-3 font-semibold">Details / Remarks</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {subjectStatuses.map((st) => (
+                      <tr key={st.assignment_id} className="hover:bg-slate-50/70">
+                        <td className="py-2.5 pr-3">
+                          <span className="font-semibold text-slate-900">{st.class_name}</span>
+                          <span className="text-slate-400 mx-1">·</span>
+                          <span className="font-mono text-slate-500 mr-1">{st.subject_code}</span>
+                          <span className="text-slate-800">{st.subject_name}</span>
+                        </td>
+                        <td className="py-2.5 px-3 text-slate-700">{st.teacher_name}</td>
+                        <td className="py-2.5 px-3">
+                          <span
+                            className={`inline-block px-2 py-0.5 text-[11px] font-mono font-semibold border rounded ${workflowBadgeClass(st.workflow_status)}`}
+                          >
+                            {st.workflow_status}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-3 font-semibold">
+                          {st.included_in_consolidation ? (
+                            <span className="text-emerald-700">Included</span>
+                          ) : (
+                            <span className="text-amber-700">Excluded</span>
+                          )}
+                        </td>
+                        <td className="py-2.5 pl-3 text-slate-600">
+                          {st.exclusion_reason || st.controller_remarks || 'Verified and compiled'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          ) : null}
+
+          {/* Separate First Year & Second Year Reports */}
+          <SubjectBreakdownTable
+            title="First Year (HSSC-I) Subject-Wise Consolidated Report"
+            accentClass="text-[#15803D]"
+            rows={report.first_year_subjects}
+            uniqueStudents={firstYearUnique}
+          />
+          <SubjectBreakdownTable
+            title="Second Year (HSSC-II) Subject-Wise Consolidated Report"
+            accentClass="text-[#0F294A]"
+            rows={report.second_year_subjects}
+            uniqueStudents={secondYearUnique}
+          />
+
+          {/* District Submission Card & Receipt */}
+          <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
+            <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 pb-4 border-b border-slate-200">
+              <div>
+                <h3 className="text-base font-semibold text-slate-900">
+                  District Focal Person Submission &amp; Review Status
+                </h3>
+                <p className="mt-0.5 text-xs text-slate-600">
+                  Follow the 4-step workflow: Review Report, Preview Final PDF, Confirm Declaration, and Submit to District Focal Person.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={!report.exam}
+                  onClick={() => openWizard(2)}
+                  className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  <Eye className="h-4 w-4" />
+                  Preview Final PDF
+                </button>
+                <button
+                  type="button"
+                  disabled={!report.can_submit || submitting}
+                  onClick={() => openWizard(1)}
+                  className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#0F294A] text-xs font-semibold text-white hover:bg-[#1a3d6b] disabled:opacity-50"
+                >
+                  <Send className="h-4 w-4" />
+                  Start District Submission
+                </button>
+              </div>
+            </div>
+
+            {!report.can_submit && report.blocking_reason ? (
+              <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900">
+                Submission Requirement: {report.blocking_reason}
+              </div>
+            ) : null}
+
+            {/* Latest Submission Receipt */}
+            {latestSub ? (
+              <div className="border border-slate-200 rounded-xl p-5 bg-slate-50">
+                <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200">
+                  <div>
+                    <p className="text-xs font-medium text-slate-500">Official Submission Reference Number</p>
+                    <p className="text-base font-semibold font-mono text-[#0F294A]">
+                      {latestSub.college_submission_id}
+                    </p>
+                  </div>
+                  <span
+                    className={`px-2.5 py-1 text-xs font-mono font-semibold border rounded ${workflowBadgeClass(latestSub.workflow_status || latestSub.status)}`}
+                  >
+                    {latestSub.workflow_status || latestSub.status}
+                  </span>
+                </div>
+
+                <dl className="mt-3 grid grid-cols-1 sm:grid-cols-4 gap-4 text-xs">
+                  <div>
+                    <dt className="text-slate-500">Report Date</dt>
+                    <dd className="mt-0.5 font-mono font-medium text-slate-900">{latestSub.report_date}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-slate-500">Submitted Timestamp</dt>
+                    <dd className="mt-0.5 font-mono font-medium text-slate-900">
+                      {new Date(latestSub.submitted_at).toLocaleString('en-PK')}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-slate-500">Submission Version</dt>
+                    <dd className="mt-0.5 font-mono font-medium text-slate-900">v{latestSub.version_no}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-slate-500">Controller Note</dt>
+                    <dd className="mt-0.5 text-slate-700">{latestSub.controller_note || '—'}</dd>
+                  </div>
+                </dl>
+
+                {report.district_reviews.length > 0 ? (
+                  <div className="mt-4 pt-3 border-t border-slate-200">
+                    <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2">
+                      District Focal Person Review Remarks
+                    </h4>
+                    <ul className="space-y-2">
+                      {report.district_reviews.map((rev) => (
+                        <li
+                          key={rev.review_id}
+                          className="bg-white border border-slate-200 rounded-lg px-3 py-2 flex items-start justify-between gap-4 text-xs"
+                        >
+                          <div>
+                            <span
+                              className={`inline-block px-1.5 py-0.5 text-[11px] font-mono font-semibold border rounded mr-2 ${workflowBadgeClass(rev.workflow_status || rev.decision)}`}
+                            >
+                              {rev.workflow_status || rev.decision}
+                            </span>
+                            <span className="text-slate-700">{rev.remarks || 'No remarks provided'}</span>
+                          </div>
+                          <time className="font-mono text-slate-400 shrink-0">
+                            {new Date(rev.reviewed_at).toLocaleString('en-PK')}
+                          </time>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : null}
+              </div>
+            ) : (
+              <div className="border border-slate-200 rounded-lg p-4 text-sm text-slate-600 bg-slate-50">
+                This college has not submitted a consolidated report for the selected examination yet.
+              </div>
+            )}
+          </section>
+
+          {/* Preserved College Submission History */}
+          {submissionHistory.length > 0 ? (
+            <section className="bg-white border border-slate-200 rounded-xl p-6">
+              <div className="flex items-center justify-between pb-3 border-b border-slate-200">
+                <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+                  <History className="h-4 w-4 text-[#0F294A]" />
+                  Preserved District Submission History
+                </h3>
+                <span className="text-xs font-mono text-slate-500 tabular-nums">
+                  {submissionHistory.length} submission(s)
+                </span>
+              </div>
+              <div className="mt-3 overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-200 text-slate-500 uppercase tracking-wider">
+                      <th className="py-2 pr-3 font-semibold">Reference No</th>
+                      <th className="py-2 px-3 font-semibold">Version</th>
+                      <th className="py-2 px-3 font-semibold">Report Date</th>
+                      <th className="py-2 px-3 font-semibold">Workflow Status</th>
+                      <th className="py-2 px-3 font-semibold">Submitted At</th>
+                      <th className="py-2 pl-3 font-semibold">Remarks</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {submissionHistory.map((h) => (
+                      <tr key={h.college_submission_id}>
+                        <td className="py-2.5 pr-3 font-mono font-semibold text-[#0F294A]">
+                          {h.college_submission_id}
+                        </td>
+                        <td className="py-2.5 px-3 font-mono">v{h.version_no}</td>
+                        <td className="py-2.5 px-3 font-mono">{h.report_date}</td>
+                        <td className="py-2.5 px-3">
+                          <span
+                            className={`inline-block px-2 py-0.5 text-[11px] font-mono font-semibold border rounded ${workflowBadgeClass(h.workflow_status || h.status)}`}
+                          >
+                            {h.workflow_status || h.status}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-3 font-mono text-slate-500">
+                          {new Date(h.submitted_at).toLocaleString('en-PK')}
+                        </td>
+                        <td className="py-2.5 pl-3 text-slate-600">
+                          {h.district_remarks || h.controller_note || '—'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          ) : null}
+
+          {/* Complete Workflow Audit Trail */}
+          <section className="bg-white border border-slate-200 rounded-xl p-6">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-200">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+                  <ShieldCheck className="h-4 w-4 text-[#15803D]" />
+                  Complete Approval &amp; Submission Audit Trail
+                </h3>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  Records User ID, User Role, College ID, Date, Time, Action, and Remarks across teacher, controller, and district steps.
+                </p>
+              </div>
+              <span className="text-xs font-mono text-slate-500 tabular-nums">
+                {auditTrail.length} event(s)
+              </span>
+            </div>
+            {auditTrail.length === 0 ? (
+              <p className="mt-4 text-xs text-slate-500">No workflow audit events recorded for this college yet.</p>
+            ) : (
+              <div className="mt-3 overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-200 text-slate-500 uppercase tracking-wider">
+                      <th className="py-2 pr-3 font-semibold">Date &amp; Time</th>
+                      <th className="py-2 px-3 font-semibold">User ID &amp; Role</th>
+                      <th className="py-2 px-3 font-semibold">College ID</th>
+                      <th className="py-2 px-3 font-semibold">Action</th>
+                      <th className="py-2 pl-3 font-semibold">Remarks</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {auditTrail.map((item) => (
+                      <tr key={item.audit_id} className="align-top">
+                        <td className="py-2.5 pr-3 font-mono whitespace-nowrap text-slate-700">
+                          <span className="block">{item.date}</span>
+                          <span className="text-[11px] text-slate-400">{item.time}</span>
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <p className="font-medium text-slate-900">{item.actor_name}</p>
+                          <p className="font-mono text-[11px] text-slate-500">
+                            {item.user_id} · {item.user_role}
+                          </p>
+                        </td>
+                        <td className="py-2.5 px-3 font-mono text-slate-600">{item.college_id || '—'}</td>
+                        <td className="py-2.5 px-3">
+                          <p className="font-mono font-semibold text-[#0F294A]">{item.action}</p>
+                          {item.workflow_status ? (
+                            <span
+                              className={`mt-1 inline-block px-1.5 py-0.5 text-[10px] font-mono border rounded ${workflowBadgeClass(item.workflow_status)}`}
+                            >
+                              {item.workflow_status}
+                            </span>
+                          ) : null}
+                        </td>
+                        <td className="py-2.5 pl-3 text-slate-700">{item.remarks || item.summary}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        </>
+      )}
+
+      {/* 4-Step District Submission Modal */}
+      {wizardOpen && report ? (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-4xl max-h-[92vh] flex flex-col">
+            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-4">
+              <div>
+                <h3 className="text-base font-semibold text-slate-900">
+                  District Submission Workflow ({report.college.college_code})
+                </h3>
+                <p className="text-xs text-slate-500">
+                  {report.college.college_name} · {report.exam?.exam_title} · Report Date: {reportDate}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={closeWizard}
+                aria-label="Close submission modal"
+                className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg hover:bg-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {/* Step Indicator Strip */}
+            <div className="px-6 py-3 bg-slate-50 border-b border-slate-200 grid grid-cols-4 gap-2 text-xs">
+              {[
+                { step: 1 as const, label: '1. Review Report' },
+                { step: 2 as const, label: '2. Preview PDF' },
+                { step: 3 as const, label: '3. Confirm' },
+                { step: 4 as const, label: '4. Reference' },
+              ].map((s) => {
+                const active = wizardStep === s.step;
+                const done = wizardStep > s.step;
+                return (
+                  <button
+                    key={s.step}
+                    type="button"
+                    disabled={s.step === 4 && !submittedReceipt}
+                    onClick={() => {
+                      if (s.step < 4 || submittedReceipt) setWizardStep(s.step);
+                    }}
+                    className={`min-h-[36px] px-2.5 py-1.5 rounded-lg border text-left font-semibold transition-colors ${
+                      active
+                        ? 'bg-[#0F294A] text-white border-[#0F294A]'
+                        : done
+                          ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                          : 'bg-white text-slate-500 border-slate-200'
+                    }`}
+                  >
+                    {s.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="p-6 overflow-y-auto flex-1 space-y-5 text-sm">
+              {/* STEP 1: REVIEW CONSOLIDATED REPORT */}
+              {wizardStep === 1 ? (
+                <>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-slate-50 border border-slate-200 rounded-lg p-4 text-xs">
+                    <div>
+                      <span className="text-slate-500 block">First Year Unique Students &amp; Pass %</span>
+                      <span className="text-base font-semibold font-mono text-slate-900">
+                        {firstYearUnique} std · {(report.year_summaries[0]?.pass_percentage || 0).toFixed(1)}%
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-500 block">Second Year Unique Students &amp; Pass %</span>
+                      <span className="text-base font-semibold font-mono text-slate-900">
+                        {secondYearUnique} std · {(report.year_summaries[1]?.pass_percentage || 0).toFixed(1)}%
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-500 block">College Total Unique Students</span>
+                      <span className="text-base font-semibold font-mono text-[#15803D]">
+                        {report.overall.unique_registered_students} std ({report.overall.pass_percentage.toFixed(1)}%)
+                      </span>
+                    </div>
+                  </div>
+
+                  <div>
+                    <h4 className="text-xs font-semibold uppercase text-slate-500 mb-2">
+                      Eligible Approved Subjects Compiled ({report.overall.approved_subjects_count})
+                    </h4>
+                    <div className="border border-slate-200 rounded-lg divide-y divide-slate-100 text-xs">
+                      {[...report.first_year_subjects, ...report.second_year_subjects].map((s) => (
+                        <div key={s.subject_summary_id} className="px-3 py-2 flex items-center justify-between">
+                          <span>
+                            <strong>{s.class_name}</strong> · {s.subject_code} {s.subject_name} ({s.teacher_name})
+                          </span>
+                          <span className="font-mono tabular-nums">
+                            {s.passed}/{s.appeared} ({s.pass_percentage.toFixed(1)}%)
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      Controller Submission Note for District Focal Person (Optional)
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={controllerNote}
+                      onChange={(e) => setControllerNote(e.target.value)}
+                      placeholder="e.g. All HSSC-I and HSSC-II Send-Up marks verified and enclosed."
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                </>
+              ) : null}
+
+              {/* STEP 2: PREVIEW FINAL PDF */}
+              {wizardStep === 2 ? (
+                <div className="space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs text-slate-600">
+                      Official consolidated PDF preview generated with dated header, separate First Year / Second Year breakdowns, and unique student counts.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => exportCollegeConsolidationPdf(report, reportDate)}
+                      className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      Download PDF Copy
+                    </button>
+                  </div>
+
+                  {pdfPreviewUrl && pdfPreviewUrl.startsWith('blob:') ? (
+                    <div className="border border-slate-200 rounded-lg overflow-hidden bg-slate-100">
+                      <iframe
+                        title="Final Consolidated College Result PDF Preview"
+                        src={pdfPreviewUrl}
+                        className="w-full h-[420px] hidden sm:block"
+                      />
+                      <div className="sm:hidden p-4 bg-white text-xs space-y-2">
+                        <p className="font-semibold text-slate-900">
+                          {report.college.college_name} — {report.exam?.exam_title}
+                        </p>
+                        <p className="text-slate-600">
+                          Unique Students: {report.overall.unique_registered_students} (1st Yr: {firstYearUnique}, 2nd Yr: {secondYearUnique}) · Overall Pass: {report.overall.pass_percentage.toFixed(1)}%
+                        </p>
+                        <p className="text-slate-500">Tap &ldquo;Download PDF Copy&rdquo; above to inspect on mobile.</p>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="border border-slate-200 rounded-lg p-6 text-xs text-slate-500">
+                      Generating official PDF preview...
+                    </div>
+                  )}
+                </div>
+              ) : null}
+
+              {/* STEP 3: CONFIRM SUBMISSION */}
+              {wizardStep === 3 ? (
+                <div className="space-y-4">
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-2 text-xs">
+                    <p className="font-semibold text-slate-900">Pre-Submission Verification Summary</p>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1 font-mono">
+                      <div>
+                        <span className="text-slate-500 block">Examination</span>
+                        <span className="font-semibold text-slate-900">{report.exam?.exam_code}</span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500 block">Report Date</span>
+                        <span className="font-semibold text-slate-900">{reportDate}</span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500 block">Approved Subjects</span>
+                        <span className="font-semibold text-slate-900">{report.overall.approved_subjects_count}</span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500 block">Unique Students</span>
+                        <span className="font-semibold text-[#15803D]">{report.overall.unique_registered_students}</span>
+                      </div>
+                    </div>
+                    {controllerNote ? (
+                      <p className="pt-2 text-slate-700">Controller Note: {controllerNote}</p>
+                    ) : null}
+                  </div>
+
+                  <label className="flex items-start gap-3 p-4 rounded-xl border border-slate-300 bg-white cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={confirmedDeclaration}
+                      onChange={(e) => setConfirmedDeclaration(e.target.checked)}
+                      className="mt-0.5 h-4 w-4 rounded border-slate-300"
+                    />
+                    <span className="text-xs text-slate-700 leading-relaxed">
+                      I confirm that all eligible teacher subject submissions for this examination have been verified, approved, and accurately compiled into the consolidated First Year and Second Year report for submission to the District Focal Person, Sargodha.
+                    </span>
+                  </label>
+                </div>
+              ) : null}
+
+              {/* STEP 4: SUBMISSION RECEIPT */}
+              {wizardStep === 4 && submittedReceipt ? (
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-6 space-y-4">
+                  <div className="flex items-center gap-3">
+                    <CheckCircle2 className="h-6 w-6 text-[#15803D] shrink-0" />
+                    <div>
+                      <h4 className="text-base font-semibold text-slate-900">
+                        Report Officially Submitted to District Focal Person
+                      </h4>
+                      <p className="text-xs text-slate-600">
+                        An immutable snapshot has been recorded and preserved in the submission ledger.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 bg-white border border-emerald-200 rounded-lg p-4 text-xs">
+                    <div>
+                      <span className="text-slate-500 block">Submission Reference</span>
+                      <span className="font-mono text-sm font-semibold text-[#0F294A]">
+                        {submittedReceipt.college_submission_id}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-500 block">Workflow Status</span>
+                      <span className="font-mono font-semibold text-sky-800">
+                        {submittedReceipt.workflow_status || 'DISTRICT_SUBMITTED'}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-500 block">Version &amp; Date</span>
+                      <span className="font-mono font-semibold text-slate-900">
+                        v{submittedReceipt.version_no} · {submittedReceipt.report_date}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              ) : null}
+            </div>
+
+            <div className="px-6 py-4 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">
+              {!report.can_submit && report.blocking_reason && wizardStep < 4 ? (
+                <p className="text-xs text-red-700">{report.blocking_reason}</p>
+              ) : (
+                <p className="text-xs text-slate-500">
+                  {wizardStep === 4
+                    ? 'You may download a PDF copy or close this window.'
+                    : `Step ${wizardStep} of 4 · District Sargodha Submission Portal`}
+                </p>
+              )}
+              <div className="flex items-center gap-2 shrink-0">
+                {wizardStep > 1 && wizardStep < 4 ? (
+                  <button
+                    type="button"
+                    onClick={() => setWizardStep((s) => (s > 1 ? ((s - 1) as SubmissionStep) : 1))}
+                    className="min-h-[40px] inline-flex items-center gap-1 px-3 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700"
+                  >
+                    <ChevronLeft className="h-4 w-4" />
+                    Back
+                  </button>
+                ) : null}
+
+                {wizardStep < 3 ? (
+                  <button
+                    type="button"
+                    onClick={() => setWizardStep((s) => ((s + 1) as SubmissionStep))}
+                    className="min-h-[40px] inline-flex items-center gap-1 px-4 py-2 rounded-lg bg-[#0F294A] text-xs font-semibold text-white hover:bg-[#1a3d6b]"
+                  >
+                    Next Step
+                    <ChevronRight className="h-4 w-4" />
+                  </button>
+                ) : null}
+
+                {wizardStep === 3 ? (
+                  <button
+                    type="button"
+                    disabled={!report.can_submit || !confirmedDeclaration || submitting}
+                    onClick={() => void handleSubmitToDistrict()}
+                    className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#15803D] text-xs font-semibold text-white hover:bg-[#166534] disabled:opacity-50"
+                  >
+                    <CheckCircle2 className="h-4 w-4" />
+                    {submitting ? 'Submitting...' : 'Submit Consolidated Report'}
+                  </button>
+                ) : null}
+
+                {wizardStep === 4 ? (
+                  <button
+                    type="button"
+                    onClick={closeWizard}
+                    className="min-h-[40px] px-4 py-2 rounded-lg bg-[#0F294A] text-xs font-semibold text-white"
+                  >
+                    Done
+                  </button>
+                ) : null}
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}

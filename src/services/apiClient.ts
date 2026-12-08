@@ -1,0 +1,961 @@
+import type {
+  AnalyticsReportFilterInput,
+  AuditLogItem,
+  AuthUser,
+  BackupLogRecord,
+  BackupRestoreResult,
+  BootstrapStatus,
+  ClassRecord,
+  CollegeConsolidationReport,
+  CollegeProfileResponse,
+  CollegeRecord,
+  CollegeSubmissionRecord,
+  ComprehensiveAnalyticsReport,
+  ControllerMonitoringRow,
+  ControllerTeacherRecord,
+  DashboardSummary,
+  DistrictAnalyticsReport,
+  DistrictSubmissionDetailResponse,
+  ExaminationRecord,
+  ExamStatus,
+  ExamType,
+  FormAssignmentConfig,
+  FormBuilderCatalogs,
+  FormFieldConfig,
+  FormResponsesListResponse,
+  FormScopeLevel,
+  FormSectionConfig,
+  FormStatus,
+  FormSubmissionRecord,
+  FormTemplateRecord,
+  FormUploadedFileInfo,
+  GasStatusInfo,
+  ImportLogRecord,
+  ManagedUserRecord,
+  NotificationFeedResponse,
+  ResultEntryDetailRow,
+  SecurityStatusResponse,
+  SessionInfo,
+  StudentImportRowInput,
+  StudentRecord,
+  SubjectRecord,
+  SystemSettingRecord,
+  TeacherActivityResponse,
+  TeacherAssignmentRecord,
+  TeacherDashboardResponse,
+  TeacherMarkEntryInput,
+  TeacherMarkSheetResponse,
+  UserRole,
+  WorkflowAuditTrailItem,
+} from '../types/domain';
+
+// Session token is strictly held in memory (never localStorage or sessionStorage).
+let memoryToken: string | null = null;
+
+export function setAuthToken(token: string | null): void {
+  memoryToken = token;
+}
+
+export function getAuthToken(): string | null {
+  return memoryToken;
+}
+
+const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '');
+
+async function requestJson<T>(url: string, options: RequestInit = {}, retries = 2): Promise<T> {
+  const headers = new Headers(options.headers || {});
+  if (!headers.has('Content-Type') && options.body) {
+    headers.set('Content-Type', 'application/json');
+  }
+  if (memoryToken) {
+    headers.set('Authorization', `Bearer ${memoryToken}`);
+  }
+
+  const targetUrl = `${API_BASE}${url}`;
+  let res: Response;
+  try {
+    res = await fetch(targetUrl, { ...options, headers });
+  } catch (networkErr) {
+    if (retries > 0 && (!options.method || options.method === 'GET')) {
+      await new Promise((r) => setTimeout(r, 800));
+      return requestJson<T>(url, options, retries - 1);
+    }
+    throw new Error(networkErr instanceof Error ? networkErr.message : 'Network error reaching server.');
+  }
+
+  if (
+    (res.status === 502 || res.status === 503 || res.status === 504) &&
+    retries > 0 &&
+    (!options.method || options.method === 'GET')
+  ) {
+    await new Promise((r) => setTimeout(r, 800));
+    return requestJson<T>(url, options, retries - 1);
+  }
+
+  const rawText = await res.text();
+  let body: { ok: boolean; data?: T; error?: string };
+  try {
+    body = JSON.parse(rawText) as { ok: boolean; data?: T; error?: string };
+  } catch {
+    const contentType = res.headers.get('content-type') || 'unknown';
+    throw new Error(
+      `Server returned non-JSON response (HTTP ${res.status}, ${contentType}). Please retry or verify the API gateway is running.`
+    );
+  }
+
+  if (!res.ok || !body.ok) {
+    const cleanMsg = (body.error || `Request failed (${res.status})`).replace(
+      /^(UNAUTHORIZED|FORBIDDEN|VALIDATION|LOCKED|NOT_FOUND|PASSWORD_CHANGE_REQUIRED|GAS_GATEWAY_ERROR):\s*/,
+      ''
+    );
+    throw new Error(cleanMsg);
+  }
+  return body.data as T;
+}
+
+export const apiClient = {
+  getBootstrapStatus(): Promise<BootstrapStatus> {
+    return requestJson<BootstrapStatus>('/api/auth/bootstrap-status');
+  },
+
+  claimAdmin(payload: {
+    username: string;
+    password: string;
+    full_name: string;
+    email: string;
+    phone: string;
+  }): Promise<{ token: string; user: AuthUser }> {
+    return requestJson<{ token: string; user: AuthUser }>('/api/auth/claim-admin', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  login(username: string, password: string): Promise<{ token: string; user: AuthUser }> {
+    return requestJson<{ token: string; user: AuthUser }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ username, password }),
+    });
+  },
+
+  logout(): Promise<{ loggedOut: boolean }> {
+    return requestJson<{ loggedOut: boolean }>('/api/auth/logout', { method: 'POST' });
+  },
+
+  me(): Promise<{ user: AuthUser }> {
+    return requestJson<{ user: AuthUser }>('/api/auth/me');
+  },
+
+  changePassword(currentPassword: string, newPassword: string): Promise<{ updated: boolean; user: AuthUser }> {
+    return requestJson<{ updated: boolean; user: AuthUser }>('/api/auth/change-password', {
+      method: 'POST',
+      body: JSON.stringify({ currentPassword, newPassword }),
+    });
+  },
+
+  getDashboardSummary(): Promise<DashboardSummary> {
+    return requestJson<DashboardSummary>('/api/dashboard/summary');
+  },
+
+  listColleges(): Promise<CollegeRecord[]> {
+    return requestJson<CollegeRecord[]>('/api/colleges');
+  },
+
+  createCollege(payload: {
+    college_code: string;
+    college_name: string;
+    tehsil: string;
+    gender_type: 'BOYS' | 'GIRLS' | 'COED';
+    principal_name: string;
+    contact_phone: string;
+    email: string;
+  }): Promise<CollegeRecord> {
+    return requestJson<CollegeRecord>('/api/colleges', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateCollege(
+    collegeId: string,
+    payload: Partial<{
+      college_code: string;
+      college_name: string;
+      tehsil: string;
+      gender_type: 'BOYS' | 'GIRLS' | 'COED';
+      principal_name: string;
+      contact_phone: string;
+      email: string;
+    }>
+  ): Promise<CollegeRecord> {
+    return requestJson<CollegeRecord>(`/api/colleges/${encodeURIComponent(collegeId)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  setCollegeStatus(collegeId: string, isActive: boolean): Promise<{ college_id: string; is_active: boolean }> {
+    return requestJson(`/api/colleges/${encodeURIComponent(collegeId)}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ is_active: isActive }),
+    });
+  },
+
+  listClasses(): Promise<ClassRecord[]> {
+    return requestJson<ClassRecord[]>('/api/classes');
+  },
+
+  createClass(payload: {
+    class_code: string;
+    class_name: string;
+    year_level: 1 | 2;
+    program_group: string;
+  }): Promise<ClassRecord> {
+    return requestJson<ClassRecord>('/api/classes', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateClass(
+    classId: string,
+    payload: Partial<{ class_code: string; class_name: string; year_level: 1 | 2; program_group: string }>
+  ): Promise<ClassRecord> {
+    return requestJson<ClassRecord>(`/api/classes/${encodeURIComponent(classId)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  setClassStatus(classId: string, isActive: boolean): Promise<{ class_id: string; is_active: boolean }> {
+    return requestJson(`/api/classes/${encodeURIComponent(classId)}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ is_active: isActive }),
+    });
+  },
+
+  listSubjects(): Promise<SubjectRecord[]> {
+    return requestJson<SubjectRecord[]>('/api/subjects');
+  },
+
+  createSubject(payload: {
+    subject_code: string;
+    subject_name: string;
+    stream: string;
+    default_max_marks: number;
+    default_pass_marks: number;
+    grading_mode: 'MARKS' | 'PASS_FAIL';
+  }): Promise<SubjectRecord> {
+    return requestJson<SubjectRecord>('/api/subjects', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateSubject(
+    subjectId: string,
+    payload: Partial<{
+      subject_code: string;
+      subject_name: string;
+      stream: string;
+      default_max_marks: number;
+      default_pass_marks: number;
+      grading_mode: 'MARKS' | 'PASS_FAIL';
+    }>
+  ): Promise<SubjectRecord> {
+    return requestJson<SubjectRecord>(`/api/subjects/${encodeURIComponent(subjectId)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  setSubjectStatus(subjectId: string, isActive: boolean): Promise<{ subject_id: string; is_active: boolean }> {
+    return requestJson(`/api/subjects/${encodeURIComponent(subjectId)}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ is_active: isActive }),
+    });
+  },
+
+  listExaminations(): Promise<ExaminationRecord[]> {
+    return requestJson<ExaminationRecord[]>('/api/examinations');
+  },
+
+  createExamination(payload: {
+    exam_code: string;
+    exam_title: string;
+    exam_type: ExamType;
+    academic_session: string;
+    start_date: string;
+    end_date: string;
+    submission_deadline: string;
+    status: 'DRAFT' | 'ACTIVE';
+    classes: string[];
+    subjects: Array<{
+      class_id: string;
+      subject_id: string;
+      grading_mode: 'MARKS' | 'PASS_FAIL';
+      max_marks: number;
+      pass_marks?: number;
+      pass_percentage?: number;
+    }>;
+  }): Promise<ExaminationRecord> {
+    return requestJson<ExaminationRecord>('/api/examinations', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateExamination(
+    examId: string,
+    payload: Partial<{
+      exam_code: string;
+      exam_title: string;
+      exam_type: ExamType;
+      academic_session: string;
+      start_date: string;
+      end_date: string;
+      submission_deadline: string;
+      classes: string[];
+      subjects: Array<{
+        class_id: string;
+        subject_id: string;
+        grading_mode: 'MARKS' | 'PASS_FAIL';
+        max_marks: number;
+        pass_marks?: number;
+        pass_percentage?: number;
+      }>;
+    }>
+  ): Promise<ExaminationRecord> {
+    return requestJson<ExaminationRecord>(`/api/examinations/${encodeURIComponent(examId)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  setExaminationStatus(examId: string, status: ExamStatus): Promise<ExaminationRecord> {
+    return requestJson<ExaminationRecord>(`/api/examinations/${encodeURIComponent(examId)}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    });
+  },
+
+  getDistrictAnalytics(examId?: string): Promise<DistrictAnalyticsReport> {
+    const query = examId ? `?exam_id=${encodeURIComponent(examId)}` : '';
+    return requestJson<DistrictAnalyticsReport>(`/api/district/analytics${query}`);
+  },
+
+  getDistrictSubmissionDetail(submissionId: string): Promise<DistrictSubmissionDetailResponse> {
+    return requestJson<DistrictSubmissionDetailResponse>(
+      `/api/district/submissions/${encodeURIComponent(submissionId)}`
+    );
+  },
+
+  getWorkflowAuditTrail(filters?: {
+    college_id?: string;
+    exam_id?: string;
+    limit?: number;
+  }): Promise<WorkflowAuditTrailItem[]> {
+    const params = new URLSearchParams();
+    if (filters?.college_id) params.set('college_id', filters.college_id);
+    if (filters?.exam_id) params.set('exam_id', filters.exam_id);
+    if (filters?.limit) params.set('limit', String(filters.limit));
+    const q = params.toString();
+    return requestJson<WorkflowAuditTrailItem[]>(`/api/workflow/audit-trail${q ? `?${q}` : ''}`);
+  },
+
+  reviewCollegeSubmission(
+    submissionId: string,
+    decision: 'APPROVED' | 'RETURNED' | 'DISTRICT_ACCEPTED' | 'DISTRICT_RETURNED',
+    remarks: string
+  ): Promise<{
+    review_id: string;
+    college_submission_id: string;
+    decision: string;
+    workflow_status?: string;
+  }> {
+    return requestJson(`/api/district/submissions/${encodeURIComponent(submissionId)}/review`, {
+      method: 'POST',
+      body: JSON.stringify({ decision, remarks }),
+    });
+  },
+
+  listSettings(): Promise<SystemSettingRecord[]> {
+    return requestJson<SystemSettingRecord[]>('/api/settings');
+  },
+
+  updateSettings(updates: Array<{ setting_key: string; setting_value: string }>): Promise<SystemSettingRecord[]> {
+    return requestJson<SystemSettingRecord[]>('/api/settings', {
+      method: 'PUT',
+      body: JSON.stringify({ updates }),
+    });
+  },
+
+  listBackups(): Promise<BackupLogRecord[]> {
+    return requestJson<BackupLogRecord[]>('/api/backups');
+  },
+
+  runBackup(notes?: string): Promise<BackupLogRecord> {
+    return requestJson<BackupLogRecord>('/api/backups/run', {
+      method: 'POST',
+      body: JSON.stringify({ notes: notes || '' }),
+    });
+  },
+
+  runDailyBackup(force = false): Promise<{ ran: boolean; reason?: string; backup?: BackupLogRecord }> {
+    return requestJson('/api/backups/run-daily', {
+      method: 'POST',
+      body: JSON.stringify({ force }),
+    });
+  },
+
+  restoreBackup(
+    backupId: string,
+    payload: { confirm: boolean; confirmation_phrase: string }
+  ): Promise<BackupRestoreResult> {
+    return requestJson<BackupRestoreResult>(`/api/backups/${encodeURIComponent(backupId)}/restore`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  getSecurityStatus(): Promise<SecurityStatusResponse> {
+    return requestJson<SecurityStatusResponse>('/api/governance/security-status');
+  },
+
+  listNotifications(filters?: {
+    category?: string;
+    unread_only?: boolean;
+    limit?: number;
+  }): Promise<NotificationFeedResponse> {
+    const params = new URLSearchParams();
+    if (filters?.category) params.set('category', filters.category);
+    if (filters?.unread_only) params.set('unread_only', 'true');
+    if (filters?.limit) params.set('limit', String(filters.limit));
+    const q = params.toString();
+    return requestJson<NotificationFeedResponse>(`/api/notifications${q ? `?${q}` : ''}`);
+  },
+
+  markNotificationRead(notificationId: string): Promise<{ notification_id: string; is_read: boolean }> {
+    return requestJson(`/api/notifications/${encodeURIComponent(notificationId)}/read`, {
+      method: 'POST',
+    });
+  },
+
+  markAllNotificationsRead(): Promise<{ marked_count: number }> {
+    return requestJson('/api/notifications/read-all', { method: 'POST' });
+  },
+
+  checkApproachingDeadlines(): Promise<{ created_count: number }> {
+    return requestJson('/api/notifications/check-deadlines', { method: 'POST' });
+  },
+
+  listAuditLogs(filters?: {
+    action?: string;
+    actor_role?: string;
+    entity_type?: string;
+    date_from?: string;
+    date_to?: string;
+    search?: string;
+    limit?: number;
+  }): Promise<AuditLogItem[]> {
+    const params = new URLSearchParams();
+    if (filters?.action) params.set('action', filters.action);
+    if (filters?.actor_role) params.set('actor_role', filters.actor_role);
+    if (filters?.entity_type) params.set('entity_type', filters.entity_type);
+    if (filters?.date_from) params.set('date_from', filters.date_from);
+    if (filters?.date_to) params.set('date_to', filters.date_to);
+    if (filters?.search) params.set('search', filters.search);
+    if (filters?.limit) params.set('limit', String(filters.limit));
+    const q = params.toString();
+    return requestJson<AuditLogItem[]>(`/api/audit-logs${q ? `?${q}` : ''}`);
+  },
+
+  listUsers(): Promise<ManagedUserRecord[]> {
+    return requestJson<ManagedUserRecord[]>('/api/users');
+  },
+
+  createUser(payload: {
+    username: string;
+    password: string;
+    full_name: string;
+    email: string;
+    phone: string;
+    role: UserRole;
+    college_id?: string | null;
+    must_change_password?: boolean;
+    employee_code?: string;
+    designation?: string;
+    department?: string;
+  }): Promise<{ user_id: string; username: string; role: UserRole }> {
+    return requestJson('/api/users', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  resetUserPassword(userId: string, newPassword: string): Promise<{ reset: boolean }> {
+    return requestJson(`/api/users/${encodeURIComponent(userId)}/reset-password`, {
+      method: 'POST',
+      body: JSON.stringify({ newPassword }),
+    });
+  },
+
+  setUserStatus(userId: string, isActive: boolean): Promise<{ user_id: string; is_active: boolean }> {
+    return requestJson(`/api/users/${encodeURIComponent(userId)}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ is_active: isActive }),
+    });
+  },
+
+  unlockUser(userId: string): Promise<{ unlocked: boolean }> {
+    return requestJson(`/api/users/${encodeURIComponent(userId)}/unlock`, { method: 'POST' });
+  },
+
+  getActiveSessions(): Promise<SessionInfo[]> {
+    return requestJson<SessionInfo[]>('/api/sessions/active');
+  },
+
+  revokeSession(sessionId: string): Promise<{ revoked: boolean }> {
+    return requestJson(`/api/sessions/${encodeURIComponent(sessionId)}/revoke`, { method: 'POST' });
+  },
+
+  getGasStatus(): Promise<GasStatusInfo> {
+    return requestJson<GasStatusInfo>('/api/system/gas-status');
+  },
+
+  bootstrapRemoteSheets(): Promise<{
+    spreadsheetId: string;
+    spreadsheetUrl: string;
+    createdSheets: string[];
+    verifiedSheets: string[];
+    totalWorksheets: number;
+  }> {
+    return requestJson('/api/system/bootstrap-sheets', { method: 'POST' });
+  },
+
+  // Stage 4: College Controller Endpoints
+  getControllerProfile(collegeId?: string): Promise<CollegeProfileResponse> {
+    const q = collegeId ? `?college_id=${encodeURIComponent(collegeId)}` : '';
+    return requestJson<CollegeProfileResponse>(`/api/controller/profile${q}`);
+  },
+
+  listCollegeTeachers(collegeId?: string): Promise<ControllerTeacherRecord[]> {
+    const q = collegeId ? `?college_id=${encodeURIComponent(collegeId)}` : '';
+    return requestJson<ControllerTeacherRecord[]>(`/api/controller/teachers${q}`);
+  },
+
+  updateCollegeTeacher(
+    teacherId: string,
+    payload: {
+      full_name?: string;
+      email?: string;
+      phone?: string;
+      employee_code?: string;
+      designation?: string;
+      department?: string;
+      qualification?: string;
+    }
+  ): Promise<{ teacher_id: string; full_name: string }> {
+    return requestJson(`/api/controller/teachers/${encodeURIComponent(teacherId)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  getTeacherActivity(teacherId: string): Promise<TeacherActivityResponse> {
+    return requestJson<TeacherActivityResponse>(`/api/controller/teachers/${encodeURIComponent(teacherId)}/activity`);
+  },
+
+  listTeacherAssignments(collegeId?: string): Promise<TeacherAssignmentRecord[]> {
+    const q = collegeId ? `?college_id=${encodeURIComponent(collegeId)}` : '';
+    return requestJson<TeacherAssignmentRecord[]>(`/api/controller/assignments${q}`);
+  },
+
+  createTeacherAssignment(payload: {
+    teacher_id: string;
+    class_id: string;
+    subject_id: string;
+    academic_session: string;
+    section_name?: string;
+    is_active?: boolean;
+    college_id?: string;
+  }): Promise<TeacherAssignmentRecord> {
+    return requestJson<TeacherAssignmentRecord>('/api/controller/assignments', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  setTeacherAssignmentStatus(
+    assignmentId: string,
+    isActive: boolean
+  ): Promise<{ assignment_id: string; is_active: boolean }> {
+    return requestJson(`/api/controller/assignments/${encodeURIComponent(assignmentId)}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ is_active: isActive }),
+    });
+  },
+
+  listCollegeStudents(filters?: {
+    college_id?: string;
+    class_id?: string;
+    search?: string;
+    include_inactive?: boolean;
+  }): Promise<StudentRecord[]> {
+    const params = new URLSearchParams();
+    if (filters?.college_id) params.set('college_id', filters.college_id);
+    if (filters?.class_id) params.set('class_id', filters.class_id);
+    if (filters?.search) params.set('search', filters.search);
+    if (filters?.include_inactive) params.set('include_inactive', 'true');
+    const q = params.toString();
+    return requestJson<StudentRecord[]>(`/api/controller/students${q ? `?${q}` : ''}`);
+  },
+
+  createCollegeStudent(payload: {
+    roll_no: string;
+    registration_no?: string;
+    student_name: string;
+    father_name?: string;
+    class_id: string;
+    section_name?: string;
+    enrolled_subject_ids?: string[];
+    admission_year?: string;
+    college_id?: string;
+  }): Promise<StudentRecord> {
+    return requestJson<StudentRecord>('/api/controller/students', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateCollegeStudent(
+    studentId: string,
+    payload: Partial<{
+      roll_no: string;
+      registration_no: string;
+      student_name: string;
+      father_name: string;
+      class_id: string;
+      section_name: string;
+      enrolled_subject_ids: string[];
+      admission_year: string;
+    }>
+  ): Promise<StudentRecord> {
+    return requestJson<StudentRecord>(`/api/controller/students/${encodeURIComponent(studentId)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  setCollegeStudentStatus(
+    studentId: string,
+    isActive: boolean
+  ): Promise<{ student_id: string; is_active: boolean }> {
+    return requestJson(`/api/controller/students/${encodeURIComponent(studentId)}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ is_active: isActive }),
+    });
+  },
+
+  importCollegeStudents(payload: {
+    file_name: string;
+    duplicate_mode: 'SKIP' | 'UPDATE';
+    rows: StudentImportRowInput[];
+    college_id?: string;
+  }): Promise<ImportLogRecord> {
+    return requestJson<ImportLogRecord>('/api/controller/students/import', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  listCollegeImports(collegeId?: string): Promise<ImportLogRecord[]> {
+    const q = collegeId ? `?college_id=${encodeURIComponent(collegeId)}` : '';
+    return requestJson<ImportLogRecord[]>(`/api/controller/imports${q}`);
+  },
+
+  getControllerMonitoring(examId?: string, collegeId?: string): Promise<{
+    exam: { exam_id: string; exam_code: string; exam_title: string; status: string } | null;
+    rows: ControllerMonitoringRow[];
+  }> {
+    const params = new URLSearchParams();
+    if (examId) params.set('exam_id', examId);
+    if (collegeId) params.set('college_id', collegeId);
+    const q = params.toString();
+    return requestJson(`/api/controller/monitoring${q ? `?${q}` : ''}`);
+  },
+
+  getSubmissionStudentEntries(submissionId: string): Promise<ResultEntryDetailRow[]> {
+    return requestJson<ResultEntryDetailRow[]>(
+      `/api/controller/submissions/${encodeURIComponent(submissionId)}/entries`
+    );
+  },
+
+  reviewTeacherSubmission(
+    submissionId: string,
+    decision: 'APPROVED' | 'RETURNED' | 'REOPEN',
+    remarks: string
+  ): Promise<{ submission_id: string; status: string; controller_remarks: string }> {
+    return requestJson(`/api/controller/submissions/${encodeURIComponent(submissionId)}/review`, {
+      method: 'POST',
+      body: JSON.stringify({ decision, remarks }),
+    });
+  },
+
+  getCollegeConsolidation(examId?: string, collegeId?: string): Promise<CollegeConsolidationReport> {
+    const params = new URLSearchParams();
+    if (examId) params.set('exam_id', examId);
+    if (collegeId) params.set('college_id', collegeId);
+    const q = params.toString();
+    return requestJson<CollegeConsolidationReport>(`/api/controller/consolidation${q ? `?${q}` : ''}`);
+  },
+
+  submitCollegeConsolidation(payload: {
+    exam_id: string;
+    report_date: string;
+    controller_note?: string;
+    college_id?: string;
+  }): Promise<CollegeSubmissionRecord> {
+    return requestJson<CollegeSubmissionRecord>('/api/controller/consolidation/submit', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  // Stage 5: Teacher Portal Endpoints
+  getTeacherPortalDashboard(): Promise<TeacherDashboardResponse> {
+    return requestJson<TeacherDashboardResponse>('/api/teacher/dashboard');
+  },
+
+  getTeacherMarkSheet(params: {
+    exam_id?: string;
+    assignment_id?: string;
+    class_id?: string;
+    subject_id?: string;
+    submission_id?: string;
+  }): Promise<TeacherMarkSheetResponse> {
+    const q = new URLSearchParams();
+    if (params.exam_id) q.set('exam_id', params.exam_id);
+    if (params.assignment_id) q.set('assignment_id', params.assignment_id);
+    if (params.class_id) q.set('class_id', params.class_id);
+    if (params.subject_id) q.set('subject_id', params.subject_id);
+    if (params.submission_id) q.set('submission_id', params.submission_id);
+    const qs = q.toString();
+    return requestJson<TeacherMarkSheetResponse>(`/api/teacher/sheet${qs ? `?${qs}` : ''}`);
+  },
+
+  saveTeacherSheetDraft(payload: {
+    exam_id: string;
+    assignment_id?: string;
+    class_id?: string;
+    subject_id?: string;
+    entries: TeacherMarkEntryInput[];
+  }): Promise<{
+    submission_id: string;
+    status: string;
+    version_no: number;
+    submitted_at: string | null;
+    stats: TeacherMarkSheetResponse['stats'];
+  }> {
+    return requestJson('/api/teacher/sheet/draft', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  submitTeacherMarkSheet(payload: {
+    exam_id: string;
+    assignment_id?: string;
+    class_id?: string;
+    subject_id?: string;
+    entries: TeacherMarkEntryInput[];
+  }): Promise<{
+    submission_id: string;
+    status: string;
+    version_no: number;
+    submitted_at: string | null;
+    stats: TeacherMarkSheetResponse['stats'];
+  }> {
+    return requestJson('/api/teacher/sheet/submit', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  // Stage 7: Dynamic Form Builder, Submissions, Uploads & Analytics Endpoints
+  getFormCatalogs(): Promise<FormBuilderCatalogs> {
+    return requestJson<FormBuilderCatalogs>('/api/forms/catalogs');
+  },
+
+  listForms(): Promise<{
+    managed_forms: FormTemplateRecord[];
+    assigned_forms: FormTemplateRecord[];
+  }> {
+    return requestJson('/api/forms');
+  },
+
+  getFormDetail(formId: string): Promise<{
+    form: FormTemplateRecord;
+    my_submissions: FormSubmissionRecord[];
+    active_draft: FormSubmissionRecord | null;
+    catalogs: FormBuilderCatalogs;
+  }> {
+    return requestJson(`/api/forms/${encodeURIComponent(formId)}`);
+  },
+
+  saveForm(payload: {
+    form_id?: string;
+    title: string;
+    description: string;
+    instructions: string;
+    scope_level: FormScopeLevel;
+    owner_college_id?: string | null;
+    is_mandatory: boolean;
+    allow_multiple_submissions: boolean;
+    allow_edit_before_deadline: boolean;
+    is_multipage: boolean;
+    deadline_at: string | null;
+    sections: FormSectionConfig[];
+    fields: FormFieldConfig[];
+    assignments: FormAssignmentConfig[];
+    publish_now?: boolean;
+  }): Promise<FormTemplateRecord> {
+    if (payload.form_id) {
+      return requestJson<FormTemplateRecord>(`/api/forms/${encodeURIComponent(payload.form_id)}`, {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      });
+    }
+    return requestJson<FormTemplateRecord>('/api/forms', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  setFormStatus(formId: string, status: FormStatus): Promise<FormTemplateRecord> {
+    return requestJson<FormTemplateRecord>(`/api/forms/${encodeURIComponent(formId)}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    });
+  },
+
+  uploadFormFile(
+    formId: string,
+    payload: {
+      field_type: 'FILE_UPLOAD' | 'IMAGE_UPLOAD';
+      file_name: string;
+      mime_type: string;
+      data_base64: string;
+      max_file_mb?: number | null;
+    }
+  ): Promise<FormUploadedFileInfo> {
+    return requestJson<FormUploadedFileInfo>(`/api/forms/${encodeURIComponent(formId)}/upload`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async downloadFormFileBlob(fileId: string, fallbackName = 'attachment'): Promise<void> {
+    const headers = new Headers();
+    if (memoryToken) {
+      headers.set('Authorization', `Bearer ${memoryToken}`);
+    }
+    const res = await fetch(`${API_BASE}/api/forms/files/${encodeURIComponent(fileId)}`, { headers });
+    if (!res.ok) {
+      let errMsg = `Failed to download attachment (HTTP ${res.status})`;
+      try {
+        const json = (await res.json()) as { error?: string };
+        if (json.error) errMsg = json.error;
+      } catch {
+        // ignore JSON parse error
+      }
+      throw new Error(errMsg);
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fallbackName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+  },
+
+  saveFormDraft(
+    formId: string,
+    payload: {
+      form_submission_id?: string | null;
+      answers: Record<string, unknown>;
+      repeat_sections?: Record<string, Array<Record<string, unknown>>>;
+    }
+  ): Promise<{ is_new: boolean; submission: FormSubmissionRecord }> {
+    return requestJson(`/api/forms/${encodeURIComponent(formId)}/draft`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  submitFormResponse(
+    formId: string,
+    payload: {
+      form_submission_id?: string | null;
+      answers: Record<string, unknown>;
+      repeat_sections?: Record<string, Array<Record<string, unknown>>>;
+    }
+  ): Promise<{ is_new: boolean; submission: FormSubmissionRecord }> {
+    return requestJson(`/api/forms/${encodeURIComponent(formId)}/submit`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  getFormResponses(
+    formId: string,
+    filters: {
+      college_id?: string;
+      user_id?: string;
+      status?: string;
+      date_from?: string;
+      date_to?: string;
+      search?: string;
+    } = {}
+  ): Promise<FormResponsesListResponse> {
+    const params = new URLSearchParams();
+    if (filters.college_id) params.set('college_id', filters.college_id);
+    if (filters.user_id) params.set('user_id', filters.user_id);
+    if (filters.status) params.set('status', filters.status);
+    if (filters.date_from) params.set('date_from', filters.date_from);
+    if (filters.date_to) params.set('date_to', filters.date_to);
+    if (filters.search) params.set('search', filters.search);
+    const qs = params.toString();
+    return requestJson<FormResponsesListResponse>(`/api/forms/${encodeURIComponent(formId)}/responses${qs ? `?${qs}` : ''}`);
+  },
+
+  // Stage 8: Comprehensive Role-Scoped Reporting & Analytics
+  getAnalyticsReport(filters: AnalyticsReportFilterInput = {}): Promise<ComprehensiveAnalyticsReport> {
+    const params = new URLSearchParams();
+    if (filters.exam_id) params.set('exam_id', filters.exam_id);
+    if (filters.college_id) params.set('college_id', filters.college_id);
+    if (filters.tehsil) params.set('tehsil', filters.tehsil);
+    if (filters.class_id) params.set('class_id', filters.class_id);
+    if (filters.subject_id) params.set('subject_id', filters.subject_id);
+    if (filters.teacher_id) params.set('teacher_id', filters.teacher_id);
+    if (filters.status) params.set('status', filters.status);
+    if (filters.date_from) params.set('date_from', filters.date_from);
+    if (filters.date_to) params.set('date_to', filters.date_to);
+    const qs = params.toString();
+    return requestJson<ComprehensiveAnalyticsReport>(`/api/reports/overview${qs ? `?${qs}` : ''}`);
+  },
+
+  logReportExport(payload: {
+    format: 'PDF' | 'XLSX' | 'CSV';
+    report_title: string;
+    exam_id?: string;
+  }): Promise<{ logged: boolean; format: string; report_title: string }> {
+    return requestJson('/api/reports/audit-export', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+};

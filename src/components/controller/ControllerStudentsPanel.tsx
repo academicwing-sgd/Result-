@@ -1,0 +1,874 @@
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import * as XLSX from 'xlsx';
+import {
+  CheckCircle2,
+  Download,
+  Edit3,
+  FileSpreadsheet,
+  History,
+  Plus,
+  Search,
+  Upload,
+  X,
+} from 'lucide-react';
+import { apiClient } from '../../services/apiClient';
+import { downloadStudentImportTemplateExcel, exportCollegeStudentsExcel } from '../../services/reportExport';
+import type { AuthUser, ClassRecord, ImportLogRecord, StudentRecord, SubjectRecord } from '../../types/domain';
+
+interface ControllerStudentsPanelProps {
+  currentUser: AuthUser;
+}
+
+interface PreviewImportRow {
+  row_index: number;
+  roll_no: string;
+  registration_no: string;
+  student_name: string;
+  father_name: string;
+  class_id: string;
+  section_name: string;
+  enrolled_subject_ids: string[];
+  admission_year: string;
+}
+
+export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanelProps) {
+  const [students, setStudents] = useState<StudentRecord[]>([]);
+  const [classes, setClasses] = useState<ClassRecord[]>([]);
+  const [subjects, setSubjects] = useState<SubjectRecord[]>([]);
+  const [importLogs, setImportLogs] = useState<ImportLogRecord[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<string | null>(null);
+
+  // Filters
+  const [search, setSearch] = useState('');
+  const [classFilter, setClassFilter] = useState('');
+  const [includeInactive, setIncludeInactive] = useState(false);
+
+  // Single Student Add / Edit Modal
+  const [studentModalMode, setStudentModalMode] = useState<'CREATE' | 'EDIT' | null>(null);
+  const [editingStudent, setEditingStudent] = useState<StudentRecord | null>(null);
+  const [studentForm, setStudentForm] = useState({
+    roll_no: '',
+    registration_no: '',
+    student_name: '',
+    father_name: '',
+    class_id: '',
+    section_name: '',
+    admission_year: String(new Date().getFullYear()),
+    enrolled_subject_ids: [] as string[],
+  });
+  const [saving, setSaving] = useState(false);
+
+  // Excel/CSV Bulk Upload & Pre-Import Preview State
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [importFileName, setImportFileName] = useState('');
+  const [previewRows, setPreviewRows] = useState<PreviewImportRow[] | null>(null);
+  const [duplicateMode, setDuplicateMode] = useState<'SKIP' | 'UPDATE'>('SKIP');
+  const [importing, setImporting] = useState(false);
+  const [showImportHistory, setShowImportHistory] = useState(false);
+
+  async function loadAll() {
+    setLoading(true);
+    try {
+      const [sList, cList, subList, logList] = await Promise.all([
+        apiClient.listCollegeStudents({ include_inactive: includeInactive }),
+        apiClient.listClasses(),
+        apiClient.listSubjects(),
+        apiClient.listCollegeImports(),
+      ]);
+      setStudents(sList);
+      setClasses(cList);
+      setSubjects(subList);
+      setImportLogs(logList);
+      setError(null);
+      if (!studentForm.class_id && cList.length > 0) {
+        setStudentForm((p) => ({ ...p, class_id: cList[0].class_id }));
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load student records.');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    void loadAll();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentUser.college_id, includeInactive]);
+
+  const filteredStudents = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return students.filter((s) => {
+      if (classFilter && s.class_id !== classFilter) return false;
+      if (!q) return true;
+      return (
+        s.roll_no.toLowerCase().includes(q) ||
+        s.student_name.toLowerCase().includes(q) ||
+        s.father_name.toLowerCase().includes(q) ||
+        s.registration_no.toLowerCase().includes(q)
+      );
+    });
+  }, [students, search, classFilter]);
+
+  const classById = useMemo(() => new Map(classes.map((c) => [c.class_id, c])), [classes]);
+  const subjectById = useMemo(() => new Map(subjects.map((s) => [s.subject_id, s])), [subjects]);
+
+  // Pre-import validation computation (validates columns, duplicate roll_no in file, duplicate roll_no in DB)
+  const validatedPreview = useMemo(() => {
+    if (!previewRows) return [];
+    const existingKeys = new Set(
+      students.filter((s) => s.is_active).map((s) => `${s.class_id}::${s.roll_no.trim().toLowerCase()}`)
+    );
+    const seenCounts = new Map<string, number>();
+    for (const r of previewRows) {
+      const key = `${r.class_id}::${r.roll_no.trim().toLowerCase()}`;
+      if (r.class_id && r.roll_no.trim()) {
+        seenCounts.set(key, (seenCounts.get(key) || 0) + 1);
+      }
+    }
+    return previewRows.map((r) => {
+      const reasons: string[] = [];
+      if (!r.roll_no.trim()) reasons.push('Missing Roll No');
+      if (!r.student_name.trim()) reasons.push('Missing Student Name');
+      if (!r.class_id || !classById.has(r.class_id)) reasons.push('Invalid Class');
+      const key = `${r.class_id}::${r.roll_no.trim().toLowerCase()}`;
+      const isFileDup = Boolean(r.class_id && r.roll_no.trim() && (seenCounts.get(key) || 0) > 1);
+      const isDbDup = Boolean(r.class_id && r.roll_no.trim() && existingKeys.has(key));
+      if (isFileDup) reasons.push('Duplicate Roll No in file');
+      if (isDbDup) reasons.push(duplicateMode === 'UPDATE' ? 'Exists in DB (Will Update)' : 'Duplicate Roll No in College DB');
+      const status: 'VALID' | 'UPDATE' | 'DUPLICATE' | 'INVALID' =
+        !r.roll_no.trim() || !r.student_name.trim() || !r.class_id || !classById.has(r.class_id) || isFileDup
+          ? 'INVALID'
+          : isDbDup
+            ? duplicateMode === 'UPDATE'
+              ? 'UPDATE'
+              : 'DUPLICATE'
+            : 'VALID';
+      return { row: r, status, reasons };
+    });
+  }, [previewRows, students, classById, duplicateMode]);
+
+  function openCreateModal() {
+    setEditingStudent(null);
+    setStudentForm({
+      roll_no: '',
+      registration_no: '',
+      student_name: '',
+      father_name: '',
+      class_id: classes[0]?.class_id || '',
+      section_name: '',
+      admission_year: String(new Date().getFullYear()),
+      enrolled_subject_ids: [],
+    });
+    setStudentModalMode('CREATE');
+  }
+
+  function openEditModal(s: StudentRecord) {
+    setEditingStudent(s);
+    setStudentForm({
+      roll_no: s.roll_no,
+      registration_no: s.registration_no,
+      student_name: s.student_name,
+      father_name: s.father_name,
+      class_id: s.class_id,
+      section_name: s.section_name,
+      admission_year: s.admission_year || String(new Date().getFullYear()),
+      enrolled_subject_ids: [...s.enrolled_subject_ids],
+    });
+    setStudentModalMode('EDIT');
+  }
+
+  async function handleSaveStudent(e: FormEvent) {
+    e.preventDefault();
+    setSaving(true);
+    setError(null);
+    setFeedback(null);
+    try {
+      if (studentModalMode === 'CREATE') {
+        await apiClient.createCollegeStudent(studentForm);
+        setFeedback(`Added student ${studentForm.student_name} (Roll #${studentForm.roll_no}).`);
+      } else if (studentModalMode === 'EDIT' && editingStudent) {
+        await apiClient.updateCollegeStudent(editingStudent.student_id, studentForm);
+        setFeedback(`Updated profile for ${studentForm.student_name}.`);
+      }
+      setStudentModalMode(null);
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to save student record.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleToggleStudentStatus(s: StudentRecord) {
+    setError(null);
+    setFeedback(null);
+    try {
+      await apiClient.setCollegeStudentStatus(s.student_id, !s.is_active);
+      setFeedback(`Student ${s.student_name} ${!s.is_active ? 'activated' : 'deactivated'}.`);
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update student status.');
+    }
+  }
+
+  function resolveClassId(rawClass: string): string {
+    const clean = rawClass.trim().toLowerCase();
+    if (!clean) return '';
+    const match = classes.find(
+      (c) =>
+        c.class_id.toLowerCase() === clean ||
+        c.class_code.toLowerCase() === clean ||
+        c.class_name.toLowerCase() === clean
+    );
+    return match ? match.class_id : '';
+  }
+
+  function resolveSubjectIds(rawSubjects: string): string[] {
+    if (!rawSubjects.trim()) return [];
+    const tokens = rawSubjects
+      .split(/[,;|]+/)
+      .map((t) => t.trim().toLowerCase())
+      .filter(Boolean);
+    const ids: string[] = [];
+    for (const token of tokens) {
+      const sub = subjects.find(
+        (s) =>
+          s.subject_id.toLowerCase() === token ||
+          s.subject_code.toLowerCase() === token ||
+          s.subject_name.toLowerCase() === token
+      );
+      if (sub && !ids.includes(sub.subject_id)) ids.push(sub.subject_id);
+    }
+    return ids;
+  }
+
+  function handleFileUpload(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setError(null);
+    setFeedback(null);
+    setImportFileName(file.name);
+
+    const reader = new FileReader();
+    reader.onload = (evt) => {
+      try {
+        const buffer = evt.target?.result;
+        const wb = XLSX.read(buffer, { type: 'array' });
+        const firstSheet = wb.Sheets[wb.SheetNames[0]];
+        const rawJson = XLSX.utils.sheet_to_json<Record<string, unknown>>(firstSheet, { defval: '' });
+        if (rawJson.length === 0) {
+          setError('Uploaded file contains no data rows.');
+          return;
+        }
+        const pick = (row: Record<string, unknown>, aliases: string[]): string => {
+          const entries = Object.entries(row);
+          for (const alias of aliases) {
+            const found = entries.find(([k]) => k.trim().toLowerCase().replace(/[^a-z0-9]/g, '') === alias);
+            if (found) return String(found[1] ?? '').trim();
+          }
+          return '';
+        };
+
+        const mapped: PreviewImportRow[] = rawJson.map((r, idx) => ({
+          row_index: idx + 1,
+          roll_no: pick(r, ['rollno', 'rollnumber', 'roll']),
+          registration_no: pick(r, ['registrationno', 'regno', 'boardregno']),
+          student_name: pick(r, ['studentname', 'name', 'fullname']),
+          father_name: pick(r, ['fathername', 'guardianname', 'father']),
+          class_id: resolveClassId(pick(r, ['classcode', 'classname', 'class', 'classid'])),
+          section_name: pick(r, ['sectionname', 'section', 'group']),
+          enrolled_subject_ids: resolveSubjectIds(pick(r, ['enrolledsubjects', 'subjects', 'subjectcodes'])),
+          admission_year: pick(r, ['admissionyear', 'year', 'session']) || String(new Date().getFullYear()),
+        }));
+        setPreviewRows(mapped);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Could not parse uploaded Excel/CSV file.');
+      }
+    };
+    reader.readAsArrayBuffer(file);
+    e.target.value = '';
+  }
+
+  function updatePreviewRow(index: number, patch: Partial<PreviewImportRow>) {
+    setPreviewRows((prev) => {
+      if (!prev) return prev;
+      const next = [...prev];
+      next[index] = { ...next[index], ...patch };
+      return next;
+    });
+  }
+
+  function removePreviewRow(index: number) {
+    setPreviewRows((prev) => (prev ? prev.filter((_, i) => i !== index) : null));
+  }
+
+  async function handleConfirmImport() {
+    if (!previewRows || previewRows.length === 0) return;
+    setImporting(true);
+    setError(null);
+    setFeedback(null);
+    try {
+      const log = await apiClient.importCollegeStudents({
+        file_name: importFileName || 'student_upload.xlsx',
+        duplicate_mode: duplicateMode,
+        rows: previewRows,
+      });
+      setPreviewRows(null);
+      setImportFileName('');
+      setFeedback(
+        `Import finished (${log.file_name}): ${log.inserted_rows} inserted, ${log.updated_rows} updated, ${log.failed_rows} skipped/failed.`
+      );
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Student import failed.');
+    } finally {
+      setImporting(false);
+    }
+  }
+
+  return (
+    <div className="space-y-6">
+      {/* Header & Controls */}
+      <section className="bg-white border border-slate-200 rounded-xl p-6">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+          <div>
+            <h2 className="text-lg font-semibold text-slate-900">College Student Roster &amp; Bulk Import</h2>
+            <p className="mt-1 text-sm text-slate-600">
+              Upload Excel/CSV student lists with pre-import validation &amp; duplicate detection, manage individual profiles, and export filtered lists.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => downloadStudentImportTemplateExcel(classes[0]?.class_code || 'FSC-1')}
+              className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              <FileSpreadsheet className="h-4 w-4 text-[#15803D]" />
+              Template
+            </button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".xlsx,.xls,.csv"
+              onChange={handleFileUpload}
+              className="hidden"
+            />
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#15803D] text-xs font-semibold text-white hover:bg-[#166534]"
+            >
+              <Upload className="h-4 w-4" />
+              Upload Excel/CSV
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                exportCollegeStudentsExcel(filteredStudents, currentUser.college_name || 'College', subjects)
+              }
+              disabled={filteredStudents.length === 0}
+              className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+            >
+              <Download className="h-4 w-4" />
+              Export Roster
+            </button>
+            <button
+              type="button"
+              onClick={openCreateModal}
+              className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0F294A] text-xs font-semibold text-white hover:bg-[#1a3d6b]"
+            >
+              <Plus className="h-4 w-4" />
+              Add Student
+            </button>
+          </div>
+        </div>
+      </section>
+
+      {error ? (
+        <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">{error}</div>
+      ) : null}
+      {feedback ? (
+        <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
+          {feedback}
+        </div>
+      ) : null}
+
+      {/* Pre-Import Validation & Correction Workspace */}
+      {previewRows ? (
+        <section className="bg-white border border-slate-300 rounded-xl p-6 space-y-4">
+          <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3 pb-4 border-b border-slate-200">
+            <div>
+              <h3 className="text-base font-semibold text-slate-900">
+                Pre-Import Validation Preview · <span className="font-mono text-sm">{importFileName}</span>
+              </h3>
+              <p className="text-xs text-slate-600 mt-0.5">
+                Review flagged rows, correct roll numbers, names, or classes inline, and choose how to handle existing duplicates before saving.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={duplicateMode}
+                onChange={(e) => setDuplicateMode(e.target.value as 'SKIP' | 'UPDATE')}
+                className="min-h-[38px] px-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white font-medium"
+              >
+                <option value="SKIP">Skip Existing Roll Numbers</option>
+                <option value="UPDATE">Update Existing Student Records</option>
+              </select>
+              <button
+                type="button"
+                onClick={() => setPreviewRows(null)}
+                className="min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700"
+              >
+                Discard Upload
+              </button>
+              <button
+                type="button"
+                disabled={importing || previewRows.length === 0}
+                onClick={() => void handleConfirmImport()}
+                className="min-h-[38px] inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-[#15803D] text-xs font-semibold text-white hover:bg-[#166534] disabled:opacity-50"
+              >
+                <CheckCircle2 className="h-4 w-4" />
+                {importing ? 'Importing...' : `Confirm Import (${previewRows.length} rows)`}
+              </button>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap gap-3 text-xs font-mono">
+            <span className="px-2.5 py-1 rounded border border-emerald-200 bg-emerald-50 text-emerald-800">
+              Valid: {validatedPreview.filter((v) => v.status === 'VALID').length}
+            </span>
+            <span className="px-2.5 py-1 rounded border border-sky-200 bg-sky-50 text-sky-800">
+              Will Update: {validatedPreview.filter((v) => v.status === 'UPDATE').length}
+            </span>
+            <span className="px-2.5 py-1 rounded border border-amber-200 bg-amber-50 text-amber-800">
+              Duplicates: {validatedPreview.filter((v) => v.status === 'DUPLICATE').length}
+            </span>
+            <span className="px-2.5 py-1 rounded border border-red-200 bg-red-50 text-red-800">
+              Invalid: {validatedPreview.filter((v) => v.status === 'INVALID').length}
+            </span>
+          </div>
+
+          <div className="overflow-x-auto max-h-[420px]">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 text-slate-600 uppercase">
+                <tr>
+                  <th className="py-2 px-2">#</th>
+                  <th className="py-2 px-2">Roll No</th>
+                  <th className="py-2 px-2">Student Name</th>
+                  <th className="py-2 px-2">Father Name</th>
+                  <th className="py-2 px-2">Class</th>
+                  <th className="py-2 px-2">Section</th>
+                  <th className="py-2 px-2">Validation Status</th>
+                  <th className="py-2 px-2 text-right">Remove</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {validatedPreview.map(({ row, status, reasons }, idx) => (
+                  <tr key={`${row.row_index}-${idx}`} className={status === 'INVALID' ? 'bg-red-50/40' : ''}>
+                    <td className="py-2 px-2 font-mono text-slate-400">{row.row_index}</td>
+                    <td className="py-2 px-2">
+                      <input
+                        type="text"
+                        value={row.roll_no}
+                        onChange={(e) => updatePreviewRow(idx, { roll_no: e.target.value })}
+                        className="w-24 px-2 py-1 border border-slate-300 rounded font-mono bg-white"
+                      />
+                    </td>
+                    <td className="py-2 px-2">
+                      <input
+                        type="text"
+                        value={row.student_name}
+                        onChange={(e) => updatePreviewRow(idx, { student_name: e.target.value })}
+                        className="w-40 px-2 py-1 border border-slate-300 rounded bg-white"
+                      />
+                    </td>
+                    <td className="py-2 px-2">
+                      <input
+                        type="text"
+                        value={row.father_name}
+                        onChange={(e) => updatePreviewRow(idx, { father_name: e.target.value })}
+                        className="w-36 px-2 py-1 border border-slate-300 rounded bg-white"
+                      />
+                    </td>
+                    <td className="py-2 px-2">
+                      <select
+                        value={row.class_id}
+                        onChange={(e) => updatePreviewRow(idx, { class_id: e.target.value })}
+                        className="px-2 py-1 border border-slate-300 rounded bg-white"
+                      >
+                        <option value="">Select Class</option>
+                        {classes.map((c) => (
+                          <option key={c.class_id} value={c.class_id}>
+                            {c.class_name}
+                          </option>
+                        ))}
+                      </select>
+                    </td>
+                    <td className="py-2 px-2">
+                      <input
+                        type="text"
+                        value={row.section_name}
+                        onChange={(e) => updatePreviewRow(idx, { section_name: e.target.value })}
+                        className="w-16 px-2 py-1 border border-slate-300 rounded bg-white"
+                      />
+                    </td>
+                    <td className="py-2 px-2">
+                      <span
+                        className={`inline-block px-2 py-0.5 rounded border font-medium ${
+                          status === 'VALID'
+                            ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                            : status === 'UPDATE'
+                              ? 'bg-sky-50 text-sky-800 border-sky-200'
+                              : status === 'DUPLICATE'
+                                ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                : 'bg-red-50 text-red-800 border-red-200'
+                        }`}
+                      >
+                        {reasons.length > 0 ? reasons.join(', ') : 'Ready'}
+                      </span>
+                    </td>
+                    <td className="py-2 px-2 text-right">
+                      <button
+                        type="button"
+                        onClick={() => removePreviewRow(idx)}
+                        className="p-1 text-slate-400 hover:text-red-700"
+                        aria-label="Remove row"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      ) : null}
+
+      {/* Roster Search & Table */}
+      <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3 flex-1">
+            <div className="relative flex-1 min-w-[220px] max-w-sm">
+              <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search roll number, student name, father name..."
+                className="w-full min-h-[40px] pl-9 pr-3 py-2 text-sm border border-slate-300 rounded-lg"
+              />
+            </div>
+            <select
+              value={classFilter}
+              onChange={(e) => setClassFilter(e.target.value)}
+              className="min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+            >
+              <option value="">All Classes</option>
+              {classes.map((c) => (
+                <option key={c.class_id} value={c.class_id}>
+                  {c.class_name} (Year {c.year_level})
+                </option>
+              ))}
+            </select>
+            <label className="inline-flex items-center gap-2 text-xs text-slate-600 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={includeInactive}
+                onChange={(e) => setIncludeInactive(e.target.checked)}
+                className="rounded border-slate-300"
+              />
+              Show Inactive
+            </label>
+          </div>
+
+          <div className="flex items-center gap-3 text-xs text-slate-500">
+            <span className="font-mono tabular-nums">{filteredStudents.length} student(s)</span>
+            <button
+              type="button"
+              onClick={() => setShowImportHistory((v) => !v)}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-slate-300 text-slate-700 hover:bg-slate-50"
+            >
+              <History className="h-3.5 w-3.5" />
+              Import Logs ({importLogs.length})
+            </button>
+          </div>
+        </div>
+
+        {showImportHistory && importLogs.length > 0 ? (
+          <div className="border border-slate-200 rounded-lg p-4 bg-slate-50">
+            <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2">
+              Recent Bulk Import Batches
+            </h4>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 text-slate-500">
+                    <th className="py-1.5 pr-3">Batch</th>
+                    <th className="py-1.5 px-3">File Name</th>
+                    <th className="py-1.5 px-3 text-right">Rows</th>
+                    <th className="py-1.5 px-3 text-right">Inserted</th>
+                    <th className="py-1.5 px-3 text-right">Updated</th>
+                    <th className="py-1.5 px-3 text-right">Skipped/Failed</th>
+                    <th className="py-1.5 pl-3 text-right">Date</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200">
+                  {importLogs.map((log) => (
+                    <tr key={log.import_batch_id}>
+                      <td className="py-1.5 pr-3 font-mono text-slate-600">{log.import_batch_id}</td>
+                      <td className="py-1.5 px-3 font-medium text-slate-800">{log.file_name}</td>
+                      <td className="py-1.5 px-3 text-right font-mono tabular-nums">{log.total_rows}</td>
+                      <td className="py-1.5 px-3 text-right font-mono tabular-nums text-emerald-700">{log.inserted_rows}</td>
+                      <td className="py-1.5 px-3 text-right font-mono tabular-nums text-sky-700">{log.updated_rows}</td>
+                      <td className="py-1.5 px-3 text-right font-mono tabular-nums text-amber-700">{log.failed_rows}</td>
+                      <td className="py-1.5 pl-3 text-right font-mono text-slate-500">
+                        {new Date(log.created_at).toLocaleString('en-PK')}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        ) : null}
+
+        {loading ? (
+          <p className="text-sm text-slate-500 py-4">Loading students...</p>
+        ) : filteredStudents.length === 0 ? (
+          <div className="border border-slate-200 rounded-lg p-6 text-center text-sm text-slate-600">
+            No students match the selected criteria. Use &ldquo;Add Student&rdquo; or &ldquo;Upload Excel/CSV&rdquo; to populate your college roster.
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-slate-200 text-xs font-semibold text-slate-500 uppercase tracking-wider">
+                  <th className="py-3 pr-4">Roll No</th>
+                  <th className="py-3 px-4">Student &amp; Father Name</th>
+                  <th className="py-3 px-4">Class &amp; Section</th>
+                  <th className="py-3 px-4">Enrolled Subjects</th>
+                  <th className="py-3 px-4">Status</th>
+                  <th className="py-3 pl-4 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 text-sm">
+                {filteredStudents.map((s) => (
+                  <tr key={s.student_id} className="hover:bg-slate-50/70">
+                    <td className="py-3 pr-4 font-mono">
+                      <p className="font-semibold text-slate-900">{s.roll_no}</p>
+                      {s.registration_no ? (
+                        <p className="text-xs text-slate-500">{s.registration_no}</p>
+                      ) : null}
+                    </td>
+                    <td className="py-3 px-4">
+                      <p className="font-medium text-slate-900">{s.student_name}</p>
+                      <p className="text-xs text-slate-500">{s.father_name || '—'}</p>
+                    </td>
+                    <td className="py-3 px-4">
+                      <p className="text-slate-800">{s.class_name}</p>
+                      <p className="text-xs text-slate-500">
+                        {s.year_level === 2 ? 'Second Year' : 'First Year'}
+                        {s.section_name ? ` · Sec ${s.section_name}` : ''}
+                      </p>
+                    </td>
+                    <td className="py-3 px-4 max-w-xs">
+                      {s.enrolled_subject_ids.length > 0 ? (
+                        <div className="flex flex-wrap gap-1">
+                          {s.enrolled_subject_ids.map((sid) => {
+                            const sub = subjectById.get(sid);
+                            return (
+                              <span
+                                key={sid}
+                                className="px-1.5 py-0.5 text-[11px] bg-slate-100 border border-slate-200 rounded font-mono text-slate-700"
+                              >
+                                {sub ? sub.subject_code : sid}
+                              </span>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                        <span className="text-xs text-slate-400">All class subjects</span>
+                      )}
+                    </td>
+                    <td className="py-3 px-4">
+                      <span
+                        className={`px-2 py-0.5 text-xs font-medium border rounded ${
+                          s.is_active
+                            ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                            : 'bg-slate-100 text-slate-600 border-slate-200'
+                        }`}
+                      >
+                        {s.is_active ? 'Active' : 'Inactive'}
+                      </span>
+                    </td>
+                    <td className="py-3 pl-4 text-right">
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => openEditModal(s)}
+                          className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                        >
+                          <Edit3 className="h-3.5 w-3.5" />
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleToggleStudentStatus(s)}
+                          className="min-h-[34px] px-2.5 py-1 rounded border border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                        >
+                          {s.is_active ? 'Deactivate' : 'Activate'}
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      {/* Add / Edit Student Modal */}
+      {studentModalMode ? (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-lg max-h-[90vh] overflow-y-auto p-6">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-200">
+              <h3 className="text-base font-semibold text-slate-900">
+                {studentModalMode === 'CREATE' ? 'Add Individual Student' : 'Edit Student Profile'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setStudentModalMode(null)}
+                className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg hover:bg-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveStudent} className="mt-4 space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Roll Number *</label>
+                  <input
+                    type="text"
+                    required
+                    value={studentForm.roll_no}
+                    onChange={(e) => setStudentForm((p) => ({ ...p, roll_no: e.target.value }))}
+                    className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Registration No</label>
+                  <input
+                    type="text"
+                    value={studentForm.registration_no}
+                    onChange={(e) => setStudentForm((p) => ({ ...p, registration_no: e.target.value }))}
+                    className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Student Name *</label>
+                  <input
+                    type="text"
+                    required
+                    value={studentForm.student_name}
+                    onChange={(e) => setStudentForm((p) => ({ ...p, student_name: e.target.value }))}
+                    className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Father Name</label>
+                  <input
+                    type="text"
+                    value={studentForm.father_name}
+                    onChange={(e) => setStudentForm((p) => ({ ...p, father_name: e.target.value }))}
+                    className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Class *</label>
+                  <select
+                    required
+                    value={studentForm.class_id}
+                    onChange={(e) => setStudentForm((p) => ({ ...p, class_id: e.target.value }))}
+                    className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                  >
+                    <option value="">Select Class</option>
+                    {classes.map((c) => (
+                      <option key={c.class_id} value={c.class_id}>
+                        {c.class_name} (Year {c.year_level})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Section</label>
+                  <input
+                    type="text"
+                    value={studentForm.section_name}
+                    onChange={(e) => setStudentForm((p) => ({ ...p, section_name: e.target.value }))}
+                    className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Enrolled Subjects (Optional Override)
+                </label>
+                <div className="max-h-36 overflow-y-auto border border-slate-200 rounded-lg p-2.5 grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                  {subjects.map((sub) => {
+                    const checked = studentForm.enrolled_subject_ids.includes(sub.subject_id);
+                    return (
+                      <label key={sub.subject_id} className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(e) => {
+                            const next = e.target.checked
+                              ? [...studentForm.enrolled_subject_ids, sub.subject_id]
+                              : studentForm.enrolled_subject_ids.filter((id) => id !== sub.subject_id);
+                            setStudentForm((p) => ({ ...p, enrolled_subject_ids: next }));
+                          }}
+                          className="rounded border-slate-300"
+                        />
+                        <span>
+                          <span className="font-mono text-slate-500">{sub.subject_code}</span> {sub.subject_name}
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="pt-3 flex justify-end gap-2 border-t border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setStudentModalMode(null)}
+                  className="min-h-[40px] px-4 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="min-h-[40px] px-4 py-2 rounded-lg bg-[#0F294A] text-xs font-semibold text-white hover:bg-[#1a3d6b] disabled:opacity-50"
+                >
+                  {saving ? 'Saving...' : studentModalMode === 'CREATE' ? 'Add Student' : 'Save Changes'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}

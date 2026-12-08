@@ -1,0 +1,1656 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  Bell,
+  BookOpen,
+  CheckCircle2,
+  ClipboardCheck,
+  FileSpreadsheet,
+  GraduationCap,
+  History,
+  Lock,
+  Save,
+  Search,
+  Send,
+  Upload,
+  UserCheck,
+} from 'lucide-react';
+import { apiClient } from '../../services/apiClient';
+import type {
+  TeacherDashboardResponse,
+  TeacherDashboardSheetItem,
+  TeacherMarkEntryInput,
+  TeacherMarkSheetResponse,
+  TeacherSubmissionStatus,
+} from '../../types/domain';
+
+export type TeacherViewMode = 'overview' | 'results' | 'history' | 'profile';
+
+interface TeacherPortalPanelProps {
+  viewMode: TeacherViewMode;
+  onSelectNav: (navId: string) => void;
+}
+
+interface DraftRowState {
+  student_id: string;
+  roll_no: string;
+  registration_no: string;
+  student_name: string;
+  father_name: string;
+  section_name: string;
+  marks_input: string;
+  is_absent: boolean;
+  result_status: 'PASS' | 'FAIL' | 'ABSENT' | 'PENDING';
+  teacher_remark: string;
+}
+
+function statusLabel(status: TeacherSubmissionStatus): string {
+  switch (status) {
+    case 'NOT_STARTED':
+      return 'NOT_STARTED';
+    case 'DRAFT':
+      return 'DRAFT';
+    case 'SUBMITTED':
+      return 'TEACHER_SUBMITTED';
+    case 'RETURNED':
+      return 'CONTROLLER_RETURNED';
+    case 'APPROVED':
+      return 'CONTROLLER_APPROVED';
+    default:
+      return status;
+  }
+}
+
+function statusTextClass(status: TeacherSubmissionStatus): string {
+  switch (status) {
+    case 'APPROVED':
+      return 'text-[#15803D] font-semibold';
+    case 'SUBMITTED':
+      return 'text-[#0F294A] font-semibold';
+    case 'RETURNED':
+      return 'text-amber-700 font-semibold';
+    case 'DRAFT':
+      return 'text-slate-700 font-medium';
+    default:
+      return 'text-slate-500';
+  }
+}
+
+export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanelProps) {
+  const [dashboard, setDashboard] = useState<TeacherDashboardResponse | null>(null);
+  const [loadingDash, setLoadingDash] = useState(true);
+  const [dashError, setDashError] = useState<string | null>(null);
+
+  // Overview & History filters
+  const [examFilter, setExamFilter] = useState<string>('ALL');
+  const [statusFilter, setStatusFilter] = useState<string>('ALL');
+
+  // Selected Sheet & Mark Entry state
+  const [selectedSheetKey, setSelectedSheetKey] = useState<{
+    exam_id?: string;
+    assignment_id?: string;
+    submission_id?: string;
+  } | null>(null);
+  const [sheet, setSheet] = useState<TeacherMarkSheetResponse | null>(null);
+  const [loadingSheet, setLoadingSheet] = useState(false);
+  const [sheetError, setSheetError] = useState<string | null>(null);
+  const [sheetNotice, setSheetNotice] = useState<string | null>(null);
+  const [draftRows, setDraftRows] = useState<DraftRowState[]>([]);
+  const [dirty, setDirty] = useState(false);
+
+  // Sheet Filtering & Bulk Paste Modal
+  const [studentSearch, setStudentSearch] = useState('');
+  const [studentStatusFilter, setStudentStatusFilter] = useState<'ALL' | 'PENDING' | 'PASS' | 'FAIL' | 'ABSENT'>('ALL');
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const [bulkText, setBulkText] = useState('');
+  const [bulkReport, setBulkReport] = useState<string | null>(null);
+  const [savingDraft, setSavingDraft] = useState(false);
+  const [submittingSheet, setSubmittingSheet] = useState(false);
+  const [confirmSubmitOpen, setConfirmSubmitOpen] = useState(false);
+
+  const inputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+
+  const loadDashboard = useCallback(async () => {
+    setLoadingDash(true);
+    setDashError(null);
+    try {
+      const res = await apiClient.getTeacherPortalDashboard();
+      setDashboard(res);
+    } catch (err) {
+      setDashError(err instanceof Error ? err.message : 'Unable to load Teacher Portal data.');
+    } finally {
+      setLoadingDash(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadDashboard();
+  }, [loadDashboard]);
+
+  const hydrateDraftFromSheet = useCallback((loaded: TeacherMarkSheetResponse) => {
+    const rows: DraftRowState[] = loaded.students.map((st) => ({
+      student_id: st.student_id,
+      roll_no: st.roll_no,
+      registration_no: st.registration_no,
+      student_name: st.student_name,
+      father_name: st.father_name,
+      section_name: st.section_name,
+      marks_input:
+        st.marks_obtained !== null && st.marks_obtained !== undefined && !st.is_absent ? String(st.marks_obtained) : '',
+      is_absent: st.is_absent,
+      result_status: st.computed_status,
+      teacher_remark: st.teacher_remark || '',
+    }));
+    setDraftRows(rows);
+    setDirty(false);
+    setSheetError(null);
+    setStudentSearch('');
+    setStudentStatusFilter('ALL');
+  }, []);
+
+  const openMarkSheet = useCallback(
+    async (target: { exam_id?: string; assignment_id?: string; submission_id?: string }, navigateToResults = false) => {
+      setSelectedSheetKey(target);
+      setLoadingSheet(true);
+      setSheetError(null);
+      setSheetNotice(null);
+      if (navigateToResults && viewMode !== 'results') {
+        onSelectNav('results');
+      }
+      try {
+        const res = await apiClient.getTeacherMarkSheet(target);
+        setSheet(res);
+        hydrateDraftFromSheet(res);
+      } catch (err) {
+        setSheetError(err instanceof Error ? err.message : 'Failed to load mark sheet.');
+      } finally {
+        setLoadingSheet(false);
+      }
+    },
+    [hydrateDraftFromSheet, onSelectNav, viewMode]
+  );
+
+  // Auto-open first actionable sheet when navigating directly to Results tab without one chosen
+  useEffect(() => {
+    if (viewMode === 'results' && dashboard && !selectedSheetKey && !loadingSheet) {
+      const preferred =
+        dashboard.active_sheets.find((s) => s.status === 'RETURNED') ||
+        dashboard.active_sheets.find((s) => !s.is_readonly) ||
+        dashboard.active_sheets[0] ||
+        dashboard.history_submissions[0];
+      if (preferred) {
+        openMarkSheet(
+          preferred.submission_id && preferred.exam_status !== 'ACTIVE'
+            ? { submission_id: preferred.submission_id }
+            : { exam_id: preferred.exam_id, assignment_id: preferred.assignment_id }
+        );
+      }
+    }
+  }, [dashboard, loadingSheet, openMarkSheet, selectedSheetKey, viewMode]);
+
+  const computeRowOutcome = useCallback(
+    (row: DraftRowState, cfg: TeacherMarkSheetResponse['config']): 'PASS' | 'FAIL' | 'ABSENT' | 'PENDING' => {
+      if (row.is_absent || row.result_status === 'ABSENT') return 'ABSENT';
+      if (cfg.grading_mode === 'PASS_FAIL') {
+        return row.result_status === 'PASS' || row.result_status === 'FAIL' ? row.result_status : 'PENDING';
+      }
+      const trimmed = row.marks_input.trim();
+      if (!trimmed) return 'PENDING';
+      const val = Number(trimmed);
+      if (!Number.isFinite(val) || val < 0 || val > cfg.max_marks) return 'PENDING';
+      return val >= cfg.pass_marks ? 'PASS' : 'FAIL';
+    },
+    []
+  );
+
+  const rowValidationErrors = useMemo(() => {
+    if (!sheet) return {} as Record<string, string>;
+    const errs: Record<string, string> = {};
+    if (sheet.config.grading_mode === 'MARKS') {
+      for (const r of draftRows) {
+        if (r.is_absent) continue;
+        const t = r.marks_input.trim();
+        if (!t) continue;
+        const val = Number(t);
+        if (!Number.isFinite(val)) {
+          errs[r.student_id] = 'Enter a valid number.';
+        } else if (val < 0) {
+          errs[r.student_id] = 'Marks cannot be negative.';
+        } else if (val > sheet.config.max_marks) {
+          errs[r.student_id] = `Exceeds maximum (${sheet.config.max_marks}).`;
+        }
+      }
+    }
+    return errs;
+  }, [draftRows, sheet]);
+
+  const liveStats = useMemo(() => {
+    if (!sheet) {
+      return {
+        total_students: 0,
+        entered_count: 0,
+        appeared_count: 0,
+        absent_count: 0,
+        passed_count: 0,
+        failed_count: 0,
+        pass_percentage: 0,
+      };
+    }
+    let entered = 0;
+    let absent = 0;
+    let passed = 0;
+    let failed = 0;
+    for (const r of draftRows) {
+      const outcome = computeRowOutcome(r, sheet.config);
+      if (outcome !== 'PENDING') {
+        entered += 1;
+        if (outcome === 'ABSENT') absent += 1;
+        else if (outcome === 'PASS') passed += 1;
+        else if (outcome === 'FAIL') failed += 1;
+      }
+    }
+    const appeared = entered - absent;
+    const passPct = appeared > 0 ? Number(((passed / appeared) * 100).toFixed(2)) : 0;
+    return {
+      total_students: draftRows.length,
+      entered_count: entered,
+      appeared_count: appeared,
+      absent_count: absent,
+      passed_count: passed,
+      failed_count: failed,
+      pass_percentage: passPct,
+    };
+  }, [computeRowOutcome, draftRows, sheet]);
+
+  const updateMarksInput = (studentId: string, rawVal: string) => {
+    if (!sheet || sheet.submission.is_readonly) return;
+    setDirty(true);
+    setSheetNotice(null);
+    setDraftRows((prev) =>
+      prev.map((row) => {
+        if (row.student_id !== studentId) return row;
+        const trimmed = rawVal.trim();
+        const num = Number(trimmed);
+        let nextStatus: DraftRowState['result_status'] = 'PENDING';
+        if (trimmed && Number.isFinite(num) && num >= 0 && num <= sheet.config.max_marks) {
+          nextStatus = num >= sheet.config.pass_marks ? 'PASS' : 'FAIL';
+        }
+        return {
+          ...row,
+          marks_input: rawVal,
+          is_absent: false,
+          result_status: nextStatus,
+        };
+      })
+    );
+  };
+
+  const toggleAbsent = (studentId: string) => {
+    if (!sheet || sheet.submission.is_readonly) return;
+    setDirty(true);
+    setSheetNotice(null);
+    setDraftRows((prev) =>
+      prev.map((row) => {
+        if (row.student_id !== studentId) return row;
+        const nextAbsent = !row.is_absent;
+        if (nextAbsent) {
+          return { ...row, is_absent: true, marks_input: '', result_status: 'ABSENT' };
+        }
+        return { ...row, is_absent: false, marks_input: '', result_status: 'PENDING' };
+      })
+    );
+  };
+
+  const setPassFailStatus = (studentId: string, status: 'PASS' | 'FAIL' | 'ABSENT') => {
+    if (!sheet || sheet.submission.is_readonly) return;
+    setDirty(true);
+    setSheetNotice(null);
+    setDraftRows((prev) =>
+      prev.map((row) => {
+        if (row.student_id !== studentId) return row;
+        const isToggleOff =
+          (status === 'ABSENT' && row.is_absent) || (!row.is_absent && row.result_status === status);
+        if (isToggleOff) {
+          return { ...row, is_absent: false, result_status: 'PENDING' };
+        }
+        return {
+          ...row,
+          is_absent: status === 'ABSENT',
+          marks_input: '',
+          result_status: status,
+        };
+      })
+    );
+  };
+
+  const updateRemark = (studentId: string, remark: string) => {
+    if (!sheet || sheet.submission.is_readonly) return;
+    setDirty(true);
+    setDraftRows((prev) => prev.map((r) => (r.student_id === studentId ? { ...r, teacher_remark: remark } : r)));
+  };
+
+  const buildPayloadEntries = (): TeacherMarkEntryInput[] => {
+    if (!sheet) return [];
+    return draftRows.map((row) => {
+      if (sheet.config.grading_mode === 'MARKS') {
+        const trimmed = row.marks_input.trim();
+        return {
+          student_id: row.student_id,
+          is_absent: row.is_absent,
+          marks_obtained: row.is_absent || !trimmed ? null : Number(trimmed),
+          result_status: row.is_absent ? 'ABSENT' : undefined,
+          teacher_remark: row.teacher_remark,
+        };
+      }
+      return {
+        student_id: row.student_id,
+        is_absent: row.is_absent || row.result_status === 'ABSENT',
+        marks_obtained: null,
+        result_status: row.is_absent ? 'ABSENT' : row.result_status,
+        teacher_remark: row.teacher_remark,
+      };
+    });
+  };
+
+  const handleSaveDraft = async () => {
+    if (!sheet || Object.keys(rowValidationErrors).length > 0) return;
+    setSavingDraft(true);
+    setSheetError(null);
+    setSheetNotice(null);
+    try {
+      const res = await apiClient.saveTeacherSheetDraft({
+        exam_id: sheet.exam.exam_id,
+        assignment_id: sheet.assignment.assignment_id,
+        class_id: sheet.assignment.class_id,
+        subject_id: sheet.assignment.subject_id,
+        entries: buildPayloadEntries(),
+      });
+      setDirty(false);
+      setSheetNotice(
+        `Draft saved (${res.stats.entered_count}/${res.stats.total_students} entered · Pass ${res.stats.pass_percentage}%).`
+      );
+      await openMarkSheet({ exam_id: sheet.exam.exam_id, assignment_id: sheet.assignment.assignment_id });
+      await loadDashboard();
+    } catch (err) {
+      setSheetError(err instanceof Error ? err.message : 'Unable to save marks draft.');
+    } finally {
+      setSavingDraft(false);
+    }
+  };
+
+  const handleSubmitSheet = async () => {
+    if (!sheet || Object.keys(rowValidationErrors).length > 0) return;
+    setSubmittingSheet(true);
+    setSheetError(null);
+    setSheetNotice(null);
+    try {
+      const res = await apiClient.submitTeacherMarkSheet({
+        exam_id: sheet.exam.exam_id,
+        assignment_id: sheet.assignment.assignment_id,
+        class_id: sheet.assignment.class_id,
+        subject_id: sheet.assignment.subject_id,
+        entries: buildPayloadEntries(),
+      });
+      setDirty(false);
+      setConfirmSubmitOpen(false);
+      setSheetNotice(
+        `Results submitted to College Controller (Version v${res.version_no} · Pass ${res.stats.pass_percentage}%).`
+      );
+      await openMarkSheet({ exam_id: sheet.exam.exam_id, assignment_id: sheet.assignment.assignment_id });
+      await loadDashboard();
+    } catch (err) {
+      setConfirmSubmitOpen(false);
+      setSheetError(err instanceof Error ? err.message : 'Unable to submit marks sheet.');
+    } finally {
+      setSubmittingSheet(false);
+    }
+  };
+
+  const handleApplyBulkPaste = () => {
+    if (!sheet || sheet.submission.is_readonly) return;
+    const lines = bulkText
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (lines.length === 0) {
+      setBulkReport('Paste at least one line with Roll No and Marks/Status.');
+      return;
+    }
+
+    const rollMap = new Map<string, DraftRowState>();
+    for (const r of draftRows) {
+      rollMap.set(r.roll_no.trim().toLowerCase(), r);
+    }
+
+    const updates = new Map<string, Partial<DraftRowState>>();
+    const errors: string[] = [];
+    let applied = 0;
+
+    lines.forEach((line, idx) => {
+      const parts = line.split(/[\t,;]+|\s{2,}/).map((p) => p.trim()).filter(Boolean);
+      if (parts.length < 2) {
+        const spaceParts = line.split(/\s+/).filter(Boolean);
+        if (spaceParts.length >= 2) {
+          parts.splice(0, parts.length, spaceParts[0], spaceParts[1]);
+        }
+      }
+      if (parts.length < 2) {
+        errors.push(`Line ${idx + 1}: Expected "RollNo, Marks" or "RollNo, PASS/FAIL/ABSENT".`);
+        return;
+      }
+      const rollKey = parts[0].toLowerCase();
+      const rawValue = parts[1].toUpperCase();
+      const student = rollMap.get(rollKey);
+      if (!student) {
+        errors.push(`Line ${idx + 1}: Roll # "${parts[0]}" does not belong to this sheet.`);
+        return;
+      }
+
+      if (rawValue === 'A' || rawValue === 'ABS' || rawValue === 'ABSENT') {
+        updates.set(student.student_id, { is_absent: true, marks_input: '', result_status: 'ABSENT' });
+        applied += 1;
+        return;
+      }
+
+      if (sheet.config.grading_mode === 'PASS_FAIL') {
+        if (rawValue === 'P' || rawValue === 'PASS') {
+          updates.set(student.student_id, { is_absent: false, marks_input: '', result_status: 'PASS' });
+          applied += 1;
+        } else if (rawValue === 'F' || rawValue === 'FAIL') {
+          updates.set(student.student_id, { is_absent: false, marks_input: '', result_status: 'FAIL' });
+          applied += 1;
+        } else {
+          errors.push(`Line ${idx + 1}: Expected PASS, FAIL, or ABSENT for Roll #${student.roll_no}.`);
+        }
+        return;
+      }
+
+      const numVal = Number(parts[1]);
+      if (!Number.isFinite(numVal)) {
+        errors.push(`Line ${idx + 1}: "${parts[1]}" is not valid numeric marks.`);
+        return;
+      }
+      if (numVal < 0 || numVal > sheet.config.max_marks) {
+        errors.push(
+          `Line ${idx + 1}: Marks ${numVal} out of range (0–${sheet.config.max_marks}) for Roll #${student.roll_no}.`
+        );
+        return;
+      }
+      updates.set(student.student_id, {
+        is_absent: false,
+        marks_input: String(Number(numVal.toFixed(2))),
+        result_status: numVal >= sheet.config.pass_marks ? 'PASS' : 'FAIL',
+      });
+      applied += 1;
+    });
+
+    if (updates.size > 0) {
+      setDirty(true);
+      setDraftRows((prev) =>
+        prev.map((row) => (updates.has(row.student_id) ? { ...row, ...updates.get(row.student_id)! } : row))
+      );
+    }
+
+    if (errors.length === 0) {
+      setBulkReport(`Applied ${applied} row(s). Review and Save Draft when ready.`);
+      setBulkOpen(false);
+      setBulkText('');
+      setSheetNotice(`Bulk entry applied to ${applied} student(s).`);
+    } else {
+      setBulkReport(`Applied ${applied} row(s) with ${errors.length} issue(s): ${errors.slice(0, 3).join(' | ')}`);
+    }
+  };
+
+  const filteredActiveSheets = useMemo(() => {
+    if (!dashboard) return [];
+    return dashboard.active_sheets.filter((s) => {
+      if (examFilter !== 'ALL' && s.exam_id !== examFilter) return false;
+      if (statusFilter !== 'ALL' && s.status !== statusFilter) return false;
+      return true;
+    });
+  }, [dashboard, examFilter, statusFilter]);
+
+  const filteredHistorySheets = useMemo(() => {
+    if (!dashboard) return [];
+    return dashboard.history_submissions.filter((s) => {
+      if (examFilter !== 'ALL' && s.exam_id !== examFilter) return false;
+      if (statusFilter !== 'ALL' && s.status !== statusFilter) return false;
+      return true;
+    });
+  }, [dashboard, examFilter, statusFilter]);
+
+  const filteredDraftRows = useMemo(() => {
+    if (!sheet) return [];
+    const q = studentSearch.trim().toLowerCase();
+    return draftRows.filter((row) => {
+      const outcome = computeRowOutcome(row, sheet.config);
+      if (studentStatusFilter !== 'ALL' && outcome !== studentStatusFilter) return false;
+      if (q) {
+        return (
+          row.roll_no.toLowerCase().includes(q) ||
+          row.student_name.toLowerCase().includes(q) ||
+          row.father_name.toLowerCase().includes(q)
+        );
+      }
+      return true;
+    });
+  }, [computeRowOutcome, draftRows, sheet, studentSearch, studentStatusFilter]);
+
+  const handleKeyNavigate = (currentIdx: number, direction: 'NEXT' | 'PREV') => {
+    const nextIdx = direction === 'NEXT' ? currentIdx + 1 : currentIdx - 1;
+    const nextRow = filteredDraftRows[nextIdx];
+    if (nextRow && inputRefs.current[nextRow.student_id]) {
+      inputRefs.current[nextRow.student_id]?.focus();
+      inputRefs.current[nextRow.student_id]?.select();
+    }
+  };
+
+  if (loadingDash && !dashboard) {
+    return (
+      <div className="bg-white border border-slate-200 rounded-xl p-8 text-sm text-slate-500">
+        Loading your Teacher Portal workspace...
+      </div>
+    );
+  }
+
+  if (dashError && !dashboard) {
+    return (
+      <div className="bg-white border border-red-200 rounded-xl p-6 text-sm text-red-700 space-y-3">
+        <p>{dashError}</p>
+        <button
+          type="button"
+          onClick={loadDashboard}
+          className="min-h-[44px] px-4 py-2 rounded-lg bg-[#0F294A] text-white text-xs font-semibold"
+        >
+          Retry
+        </button>
+      </div>
+    );
+  }
+
+  if (!dashboard) return null;
+  const { profile, metrics } = dashboard;
+
+  // PROFILE VIEW
+  if (viewMode === 'profile') {
+    return (
+      <div className="space-y-6 pb-16 md:pb-4">
+        <section className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-5 border-b border-slate-200">
+            <div>
+              <p className="text-xs font-medium text-[#15803D]">
+                Teacher Profile · {profile.college_name || profile.college_id}
+              </p>
+              <h2 className="mt-1 text-xl font-semibold text-slate-900">{profile.full_name}</h2>
+              <p className="mt-1 text-xs text-slate-500 font-mono">
+                ID: {profile.teacher_id} · Username: {profile.username}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onSelectNav('overview')}
+              className="min-h-[44px] px-4 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50 inline-flex items-center gap-2 self-start"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              Back to Dashboard
+            </button>
+          </div>
+
+          <dl className="mt-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 text-sm">
+            <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50">
+              <dt className="text-xs text-slate-500">Teacher ID</dt>
+              <dd className="mt-1 font-mono font-semibold text-slate-900">{profile.teacher_id}</dd>
+            </div>
+            <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50">
+              <dt className="text-xs text-slate-500">Teacher Name</dt>
+              <dd className="mt-1 font-semibold text-slate-900">{profile.full_name}</dd>
+            </div>
+            <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50">
+              <dt className="text-xs text-slate-500">College</dt>
+              <dd className="mt-1 font-semibold text-slate-900">
+                {profile.college_name} {profile.college_code ? `(${profile.college_code})` : ''}
+              </dd>
+            </div>
+            <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50">
+              <dt className="text-xs text-slate-500">Designation &amp; Department</dt>
+              <dd className="mt-1 font-semibold text-slate-900">
+                {profile.designation}
+                {profile.department ? ` · ${profile.department}` : ''}
+              </dd>
+            </div>
+            <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50">
+              <dt className="text-xs text-slate-500">Mobile Number</dt>
+              <dd className="mt-1 font-mono font-semibold text-slate-900">{profile.phone || 'Not provided'}</dd>
+            </div>
+            <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50">
+              <dt className="text-xs text-slate-500">Username &amp; Account Status</dt>
+              <dd className="mt-1 flex items-center gap-2">
+                <span className="font-mono font-semibold text-slate-900">{profile.username}</span>
+                <span aria-hidden="true">·</span>
+                <span className={profile.is_active ? 'text-[#15803D] font-semibold' : 'text-red-700 font-semibold'}>
+                  {profile.is_active ? 'Active' : 'Inactive'}
+                </span>
+              </dd>
+            </div>
+          </dl>
+        </section>
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <section className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6">
+            <h3 className="text-sm font-semibold text-slate-900 pb-3 border-b border-slate-200 flex items-center justify-between">
+              <span>Assigned Subjects</span>
+              <span className="font-mono text-xs text-slate-500 tabular-nums">
+                {profile.assigned_subjects.length} subject(s)
+              </span>
+            </h3>
+            {profile.assigned_subjects.length === 0 ? (
+              <p className="mt-4 text-sm text-slate-500">No subjects assigned by your College Controller yet.</p>
+            ) : (
+              <ul className="divide-y divide-slate-100 mt-2">
+                {profile.assigned_subjects.map((sub) => (
+                  <li key={sub.subject_id} className="py-3 flex items-center justify-between gap-4 text-sm">
+                    <span className="font-medium text-slate-900">{sub.subject_name}</span>
+                    <span className="font-mono text-xs text-slate-500">{sub.subject_code}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+
+          <section className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6">
+            <h3 className="text-sm font-semibold text-slate-900 pb-3 border-b border-slate-200 flex items-center justify-between">
+              <span>Assigned Classes</span>
+              <span className="font-mono text-xs text-slate-500 tabular-nums">
+                {profile.assigned_classes.length} class(es)
+              </span>
+            </h3>
+            {profile.assigned_classes.length === 0 ? (
+              <p className="mt-4 text-sm text-slate-500">No classes assigned by your College Controller yet.</p>
+            ) : (
+              <ul className="divide-y divide-slate-100 mt-2">
+                {profile.assigned_classes.map((cls) => (
+                  <li key={cls.class_id} className="py-3 flex items-center justify-between gap-4 text-sm">
+                    <span className="font-medium text-slate-900">{cls.class_name}</span>
+                    <span className="font-mono text-xs text-slate-500">
+                      Year {cls.year_level} · {cls.class_code}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        </div>
+
+        <section className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6">
+          <h3 className="text-sm font-semibold text-slate-900 pb-3 border-b border-slate-200">
+            Active Subject &amp; Class Combinations
+          </h3>
+          {profile.assignments.length === 0 ? (
+            <p className="mt-4 text-sm text-slate-500">
+              Your College Controller will assign your teaching classes and subjects here.
+            </p>
+          ) : (
+            <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              {profile.assignments.map((a) => (
+                <div key={a.assignment_id} className="p-3.5 rounded-lg border border-slate-200 bg-slate-50">
+                  <p className="text-sm font-semibold text-slate-900">
+                    {a.class_name} · {a.subject_name}
+                  </p>
+                  <p className="mt-1 text-xs text-slate-500 font-mono">
+                    {a.subject_code} · Session {a.academic_session}
+                    {a.section_name ? ` · Sec ${a.section_name}` : ''}
+                  </p>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      </div>
+    );
+  }
+
+  // SUBMISSION HISTORY & PREVIOUS EXAMINATIONS VIEW
+  if (viewMode === 'history') {
+    const allExamsForHistory = [...dashboard.active_exams, ...dashboard.previous_exams];
+    return (
+      <div className="space-y-6 pb-16 md:pb-4">
+        <section className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-4 border-b border-slate-200">
+            <div>
+              <h2 className="text-lg font-semibold text-slate-900">Submission History &amp; Previous Examinations</h2>
+              <p className="mt-0.5 text-xs text-slate-500">
+                Inspect submission statuses, Controller remarks, and authorized historical examination results.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={examFilter}
+                onChange={(e) => setExamFilter(e.target.value)}
+                className="min-h-[44px] rounded-lg border border-slate-300 bg-white px-3 text-xs font-medium text-slate-700"
+                aria-label="Filter by examination"
+              >
+                <option value="ALL">All Examinations</option>
+                {allExamsForHistory.map((ex) => (
+                  <option key={ex.exam_id} value={ex.exam_id}>
+                    {ex.exam_title} ({ex.status})
+                  </option>
+                ))}
+              </select>
+              <select
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value)}
+                className="min-h-[44px] rounded-lg border border-slate-300 bg-white px-3 text-xs font-medium text-slate-700"
+                aria-label="Filter by status"
+              >
+                <option value="ALL">All Statuses</option>
+                <option value="SUBMITTED">Submitted</option>
+                <option value="RETURNED">Returned</option>
+                <option value="APPROVED">Approved</option>
+                <option value="DRAFT">Draft</option>
+              </select>
+            </div>
+          </div>
+
+          {filteredHistorySheets.length === 0 ? (
+            <p className="mt-5 text-sm text-slate-500">No historical or submitted result records match your filters yet.</p>
+          ) : (
+            <div className="mt-4 space-y-3">
+              {filteredHistorySheets.map((item) => (
+                <div
+                  key={`${item.exam_id}-${item.class_id}-${item.subject_id}`}
+                  className="border border-slate-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4"
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                      <span className="font-mono">{item.exam_code}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{item.exam_status}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className={statusTextClass(item.status)}>{statusLabel(item.status)}</span>
+                      {item.version_no > 0 ? (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-mono">v{item.version_no}</span>
+                        </>
+                      ) : null}
+                    </div>
+                    <h3 className="text-sm font-semibold text-slate-900">
+                      {item.class_name} · {item.subject_name} ({item.subject_code})
+                    </h3>
+                    <p className="text-xs text-slate-600 font-mono tabular-nums">
+                      Entered {item.entered_count}/{item.total_students} · Appeared {item.appeared_count} · Passed{' '}
+                      {item.passed_count} · Failed {item.failed_count} · Absent {item.absent_count} · Pass{' '}
+                      {item.pass_percentage}%
+                    </p>
+                    {item.controller_remarks ? (
+                      <p className="mt-1.5 text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                        Controller Remark: {item.controller_remarks}
+                      </p>
+                    ) : null}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openMarkSheet(
+                        item.submission_id
+                          ? { submission_id: item.submission_id }
+                          : { exam_id: item.exam_id, assignment_id: item.assignment_id },
+                        true
+                      )
+                    }
+                    className="min-h-[44px] px-4 py-2 rounded-lg bg-[#0F294A] text-white text-xs font-semibold hover:bg-[#1a3d6b] whitespace-nowrap shrink-0"
+                  >
+                    {item.status === 'RETURNED' && item.exam_status === 'ACTIVE' ? 'Open & Correct' : 'View Sheet'}
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      </div>
+    );
+  }
+
+  // MARKS ENTRY WORKSPACE VIEW
+  if (viewMode === 'results') {
+    const selectableSheets = [...dashboard.active_sheets, ...dashboard.history_submissions.filter((h) => h.exam_status !== 'ACTIVE')];
+    const hasErrors = Object.keys(rowValidationErrors).length > 0;
+    const isComplete = liveStats.total_students > 0 && liveStats.entered_count === liveStats.total_students;
+
+    return (
+      <div className="space-y-4 pb-24 md:pb-8">
+        {/* Top Sheet Switcher */}
+        <section className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => onSelectNav('overview')}
+                className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50"
+                aria-label="Back to dashboard"
+              >
+                <ArrowLeft className="h-4 w-4" />
+              </button>
+              <div>
+                <p className="text-xs text-slate-500">Subject &amp; Class Assignment</p>
+                <p className="text-sm font-semibold text-slate-900">
+                  {sheet
+                    ? `${sheet.assignment.class_name} · ${sheet.assignment.subject_name}`
+                    : 'Select an assigned subject sheet'}
+                </p>
+              </div>
+            </div>
+
+            {selectableSheets.length > 0 ? (
+              <select
+                value={
+                  sheet
+                    ? `${sheet.exam.exam_id}::${sheet.assignment.class_id}::${sheet.assignment.subject_id}`
+                    : ''
+                }
+                onChange={(e) => {
+                  const chosen = selectableSheets.find(
+                    (s) => `${s.exam_id}::${s.class_id}::${s.subject_id}` === e.target.value
+                  );
+                  if (chosen) {
+                    openMarkSheet(
+                      chosen.submission_id && chosen.exam_status !== 'ACTIVE'
+                        ? { submission_id: chosen.submission_id }
+                        : { exam_id: chosen.exam_id, assignment_id: chosen.assignment_id }
+                    );
+                  }
+                }}
+                className="min-h-[44px] rounded-lg border border-slate-300 bg-white px-3 text-xs font-medium text-slate-800 max-w-full sm:max-w-sm"
+                aria-label="Select assigned subject and class"
+              >
+                {selectableSheets.map((s) => (
+                  <option
+                    key={`${s.exam_id}::${s.class_id}::${s.subject_id}`}
+                    value={`${s.exam_id}::${s.class_id}::${s.subject_id}`}
+                  >
+                    {s.class_name} · {s.subject_name} ({s.exam_code} · {statusLabel(s.status)})
+                  </option>
+                ))}
+              </select>
+            ) : null}
+          </div>
+        </section>
+
+        {loadingSheet ? (
+          <div className="bg-white border border-slate-200 rounded-xl p-8 text-sm text-slate-500">
+            Loading student roll list and examination configuration...
+          </div>
+        ) : !sheet ? (
+          <div className="bg-white border border-slate-200 rounded-xl p-6 text-sm text-slate-600">
+            No assigned examination subject sheets are currently configured for you. Contact your College Controller to
+            assign classes and subjects or wait for an active examination.
+          </div>
+        ) : (
+          <>
+            {/* Exam Mode & Submission Status Card */}
+            <section className="bg-white border border-slate-200 rounded-xl p-4 sm:p-6 space-y-4">
+              <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3 pb-4 border-b border-slate-200">
+                <div>
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                    <span className="font-mono">{sheet.exam.exam_code}</span>
+                    <span aria-hidden="true">·</span>
+                    <span>{sheet.exam.exam_title}</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-medium text-[#0F294A]">
+                      {sheet.config.grading_mode === 'MARKS'
+                        ? `Marks Entry (Max ${sheet.config.max_marks} · Pass ${sheet.config.pass_marks})`
+                        : 'Pass / Fail Entry'}
+                    </span>
+                  </div>
+                  <h3 className="mt-1 text-lg font-semibold text-slate-900">
+                    {sheet.assignment.class_name} · {sheet.assignment.subject_name} ({sheet.assignment.subject_code})
+                  </h3>
+                </div>
+                <div className="text-left md:text-right text-xs space-y-0.5">
+                  <p className={statusTextClass(sheet.submission.status)}>{statusLabel(sheet.submission.status)}</p>
+                  {sheet.exam.submission_deadline ? (
+                    <p className="text-slate-500 font-mono">Deadline: {sheet.exam.submission_deadline}</p>
+                  ) : null}
+                </div>
+              </div>
+
+              {sheet.submission.controller_remarks ? (
+                <div className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-900 flex items-start gap-2.5">
+                  <AlertTriangle className="h-4 w-4 text-amber-700 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-semibold">College Controller Remarks</p>
+                    <p className="mt-0.5">{sheet.submission.controller_remarks}</p>
+                  </div>
+                </div>
+              ) : null}
+
+              {sheet.submission.is_readonly ? (
+                <div className="rounded-lg border border-slate-300 bg-slate-100 px-4 py-3 text-xs text-slate-800 flex items-start gap-2.5">
+                  <Lock className="h-4 w-4 text-[#0F294A] shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-semibold">Read-Only Result Sheet</p>
+                    <p className="mt-0.5">{sheet.submission.readonly_reason}</p>
+                  </div>
+                </div>
+              ) : null}
+
+              {sheetError ? (
+                <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-800">
+                  {sheetError}
+                </div>
+              ) : null}
+
+              {sheetNotice ? (
+                <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs text-emerald-900 flex items-center gap-2">
+                  <CheckCircle2 className="h-4 w-4 text-[#15803D] shrink-0" />
+                  <span>{sheetNotice}</span>
+                </div>
+              ) : null}
+
+              {/* Live Auto-Calculated Statistics Strip */}
+              <div className="grid grid-cols-3 sm:grid-cols-6 gap-2.5 pt-1">
+                <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+                  <p className="text-[11px] text-slate-500">Entered</p>
+                  <p className="mt-0.5 text-sm font-semibold text-slate-900 font-mono tabular-nums">
+                    {liveStats.entered_count}/{liveStats.total_students}
+                  </p>
+                </div>
+                <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+                  <p className="text-[11px] text-slate-500">Appeared</p>
+                  <p className="mt-0.5 text-sm font-semibold text-slate-900 font-mono tabular-nums">
+                    {liveStats.appeared_count}
+                  </p>
+                </div>
+                <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+                  <p className="text-[11px] text-slate-500">Absent</p>
+                  <p className="mt-0.5 text-sm font-semibold text-amber-700 font-mono tabular-nums">
+                    {liveStats.absent_count}
+                  </p>
+                </div>
+                <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+                  <p className="text-[11px] text-slate-500">Passed</p>
+                  <p className="mt-0.5 text-sm font-semibold text-[#15803D] font-mono tabular-nums">
+                    {liveStats.passed_count}
+                  </p>
+                </div>
+                <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+                  <p className="text-[11px] text-slate-500">Failed</p>
+                  <p className="mt-0.5 text-sm font-semibold text-red-700 font-mono tabular-nums">
+                    {liveStats.failed_count}
+                  </p>
+                </div>
+                <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+                  <p className="text-[11px] text-slate-500">Pass %</p>
+                  <p className="mt-0.5 text-sm font-semibold text-[#0F294A] font-mono tabular-nums">
+                    {liveStats.pass_percentage}%
+                  </p>
+                </div>
+              </div>
+
+              {/* Search, Filter & Bulk Paste Controls */}
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pt-2">
+                <div className="relative flex-1">
+                  <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={studentSearch}
+                    onChange={(e) => setStudentSearch(e.target.value)}
+                    placeholder="Search student by roll number or name..."
+                    className="w-full min-h-[44px] rounded-lg border border-slate-300 bg-white pl-9 pr-3 text-sm text-slate-800 placeholder:text-slate-400"
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(['ALL', 'PENDING', 'PASS', 'FAIL', 'ABSENT'] as const).map((tab) => (
+                    <button
+                      key={tab}
+                      type="button"
+                      onClick={() => setStudentStatusFilter(tab)}
+                      className={`min-h-[44px] px-3 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+                        studentStatusFilter === tab
+                          ? 'bg-[#0F294A] text-white'
+                          : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      {tab === 'ALL' ? 'All' : tab.charAt(0) + tab.slice(1).toLowerCase()}
+                    </button>
+                  ))}
+
+                  {!sheet.submission.is_readonly ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBulkReport(null);
+                        setBulkOpen((v) => !v);
+                      }}
+                      className="min-h-[44px] px-3.5 rounded-lg border border-slate-300 bg-slate-50 text-xs font-semibold text-[#0F294A] hover:bg-slate-100 inline-flex items-center gap-1.5 whitespace-nowrap"
+                    >
+                      <Upload className="h-4 w-4" />
+                      Bulk Entry
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+
+              {bulkOpen && !sheet.submission.is_readonly ? (
+                <div className="rounded-xl border border-slate-300 bg-slate-50 p-4 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h4 className="text-xs font-semibold text-slate-900">
+                      Bulk Entry Paste (One student per line: RollNo,{' '}
+                      {sheet.config.grading_mode === 'MARKS' ? `Marks 0–${sheet.config.max_marks} or ABSENT` : 'PASS / FAIL / ABSENT'})
+                    </h4>
+                    <button
+                      type="button"
+                      onClick={() => setBulkOpen(false)}
+                      className="text-xs text-slate-500 hover:text-slate-800"
+                    >
+                      Close
+                    </button>
+                  </div>
+                  <textarea
+                    rows={4}
+                    value={bulkText}
+                    onChange={(e) => setBulkText(e.target.value)}
+                    placeholder={
+                      sheet.config.grading_mode === 'MARKS'
+                        ? 'Example:\nSGD-1001, 74\nSGD-1002, ABSENT\nSGD-1003, 41'
+                        : 'Example:\nSGD-1001, PASS\nSGD-1002, FAIL\nSGD-1003, ABSENT'
+                    }
+                    className="w-full rounded-lg border border-slate-300 bg-white p-3 text-xs font-mono text-slate-800"
+                  />
+                  {bulkReport ? <p className="text-xs text-slate-700">{bulkReport}</p> : null}
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleApplyBulkPaste}
+                      className="min-h-[44px] px-4 py-2 rounded-lg bg-[#0F294A] text-xs font-semibold text-white hover:bg-[#1a3d6b]"
+                    >
+                      Apply to Sheet
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+            </section>
+
+            {/* Student Entry Rows */}
+            {filteredDraftRows.length === 0 ? (
+              <div className="bg-white border border-slate-200 rounded-xl p-6 text-sm text-slate-500">
+                {draftRows.length === 0
+                  ? 'No active students are enrolled in this class and subject.'
+                  : 'No students match the selected search or status filter.'}
+              </div>
+            ) : (
+              <>
+                {/* Mobile Android Card Layout (< md) */}
+                <div className="md:hidden space-y-3">
+                  {filteredDraftRows.map((row) => {
+                    const outcome = computeRowOutcome(row, sheet.config);
+                    const err = rowValidationErrors[row.student_id];
+                    return (
+                      <div
+                        key={row.student_id}
+                        className={`bg-white border rounded-xl p-4 space-y-3 ${
+                          err ? 'border-red-400' : 'border-slate-200'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="min-w-0">
+                            <p className="font-mono text-xs font-semibold text-[#0F294A]">Roll # {row.roll_no}</p>
+                            <p className="text-sm font-semibold text-slate-900 truncate">{row.student_name}</p>
+                            {row.father_name ? (
+                              <p className="text-xs text-slate-500 truncate">S/O or D/O {row.father_name}</p>
+                            ) : null}
+                          </div>
+                          <span
+                            className={`text-xs font-semibold shrink-0 ${
+                              outcome === 'PASS'
+                                ? 'text-[#15803D]'
+                                : outcome === 'FAIL'
+                                  ? 'text-red-700'
+                                  : outcome === 'ABSENT'
+                                    ? 'text-amber-700'
+                                    : 'text-slate-400'
+                            }`}
+                          >
+                            {outcome === 'PENDING' ? 'Pending' : outcome}
+                          </span>
+                        </div>
+
+                        {sheet.config.grading_mode === 'MARKS' ? (
+                          <div className="flex items-center gap-2.5">
+                            <input
+                              type="number"
+                              inputMode="decimal"
+                              step="0.5"
+                              min={0}
+                              max={sheet.config.max_marks}
+                              disabled={sheet.submission.is_readonly || row.is_absent}
+                              value={row.is_absent ? '' : row.marks_input}
+                              onChange={(e) => updateMarksInput(row.student_id, e.target.value)}
+                              placeholder={row.is_absent ? 'Absent' : `0–${sheet.config.max_marks}`}
+                              aria-label={`Marks for Roll ${row.roll_no}`}
+                              className="flex-1 min-h-[44px] rounded-lg border border-slate-300 bg-white px-3 text-base font-mono tabular-nums text-slate-900 disabled:bg-slate-100 disabled:text-slate-400"
+                            />
+                            <button
+                              type="button"
+                              disabled={sheet.submission.is_readonly}
+                              onClick={() => toggleAbsent(row.student_id)}
+                              aria-pressed={row.is_absent}
+                              className={`min-h-[44px] px-4 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                                row.is_absent
+                                  ? 'bg-amber-600 text-white'
+                                  : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                              } disabled:opacity-60`}
+                            >
+                              {row.is_absent ? 'Marked Absent' : 'Absent'}
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="grid grid-cols-3 gap-2">
+                            {(['PASS', 'FAIL', 'ABSENT'] as const).map((choice) => {
+                              const active =
+                                (choice === 'ABSENT' && row.is_absent) ||
+                                (choice !== 'ABSENT' && !row.is_absent && row.result_status === choice);
+                              return (
+                                <button
+                                  key={choice}
+                                  type="button"
+                                  disabled={sheet.submission.is_readonly}
+                                  onClick={() => setPassFailStatus(row.student_id, choice)}
+                                  className={`min-h-[44px] rounded-lg text-xs font-semibold transition-colors ${
+                                    active
+                                      ? choice === 'PASS'
+                                        ? 'bg-[#15803D] text-white'
+                                        : choice === 'FAIL'
+                                          ? 'bg-red-700 text-white'
+                                          : 'bg-amber-600 text-white'
+                                      : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                                  } disabled:opacity-60`}
+                                >
+                                  {choice.charAt(0) + choice.slice(1).toLowerCase()}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        {err ? <p className="text-xs font-medium text-red-700">{err}</p> : null}
+
+                        <input
+                          type="text"
+                          disabled={sheet.submission.is_readonly}
+                          value={row.teacher_remark}
+                          onChange={(e) => updateRemark(row.student_id, e.target.value)}
+                          placeholder="Optional teacher remark..."
+                          aria-label={`Remark for Roll ${row.roll_no}`}
+                          className="w-full min-h-[40px] rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs text-slate-700 disabled:bg-slate-100"
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Desktop Table Layout (md+) */}
+                <div className="hidden md:block bg-white border border-slate-200 rounded-xl overflow-hidden">
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-sm">
+                      <thead className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600">
+                        <tr>
+                          <th className="py-3 px-4">Roll No</th>
+                          <th className="py-3 px-4">Student Name</th>
+                          <th className="py-3 px-4">
+                            {sheet.config.grading_mode === 'MARKS'
+                              ? `Obtained Marks (Max ${sheet.config.max_marks})`
+                              : 'Pass / Fail / Absent'}
+                          </th>
+                          {sheet.config.grading_mode === 'MARKS' ? <th className="py-3 px-4">Attendance</th> : null}
+                          <th className="py-3 px-4">Auto Result</th>
+                          <th className="py-3 px-4">Remark</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {filteredDraftRows.map((row, idx) => {
+                          const outcome = computeRowOutcome(row, sheet.config);
+                          const err = rowValidationErrors[row.student_id];
+                          return (
+                            <tr key={row.student_id} className="hover:bg-slate-50/70">
+                              <td className="py-2.5 px-4 font-mono text-xs font-semibold text-[#0F294A] whitespace-nowrap">
+                                {row.roll_no}
+                              </td>
+                              <td className="py-2.5 px-4">
+                                <p className="font-medium text-slate-900">{row.student_name}</p>
+                                {row.father_name ? (
+                                  <p className="text-xs text-slate-500">{row.father_name}</p>
+                                ) : null}
+                              </td>
+                              <td className="py-2.5 px-4">
+                                {sheet.config.grading_mode === 'MARKS' ? (
+                                  <div className="space-y-1">
+                                    <input
+                                      ref={(el) => {
+                                        inputRefs.current[row.student_id] = el;
+                                      }}
+                                      type="number"
+                                      step="0.5"
+                                      min={0}
+                                      max={sheet.config.max_marks}
+                                      disabled={sheet.submission.is_readonly || row.is_absent}
+                                      value={row.is_absent ? '' : row.marks_input}
+                                      onChange={(e) => updateMarksInput(row.student_id, e.target.value)}
+                                      onKeyDown={(e) => {
+                                        if (e.key === 'Enter' || e.key === 'ArrowDown') {
+                                          e.preventDefault();
+                                          handleKeyNavigate(idx, 'NEXT');
+                                        } else if (e.key === 'ArrowUp') {
+                                          e.preventDefault();
+                                          handleKeyNavigate(idx, 'PREV');
+                                        }
+                                      }}
+                                      placeholder={row.is_absent ? 'Absent' : `0–${sheet.config.max_marks}`}
+                                      className={`w-32 min-h-[40px] rounded-lg border px-3 text-sm font-mono tabular-nums disabled:bg-slate-100 ${
+                                        err ? 'border-red-500 bg-red-50 text-red-900' : 'border-slate-300 bg-white'
+                                      }`}
+                                    />
+                                    {err ? <p className="text-[11px] text-red-700">{err}</p> : null}
+                                  </div>
+                                ) : (
+                                  <div className="inline-flex items-center gap-1.5">
+                                    {(['PASS', 'FAIL', 'ABSENT'] as const).map((choice) => {
+                                      const active =
+                                        (choice === 'ABSENT' && row.is_absent) ||
+                                        (choice !== 'ABSENT' && !row.is_absent && row.result_status === choice);
+                                      return (
+                                        <button
+                                          key={choice}
+                                          type="button"
+                                          disabled={sheet.submission.is_readonly}
+                                          onClick={() => setPassFailStatus(row.student_id, choice)}
+                                          className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold transition-colors ${
+                                            active
+                                              ? choice === 'PASS'
+                                                ? 'bg-[#15803D] text-white'
+                                                : choice === 'FAIL'
+                                                  ? 'bg-red-700 text-white'
+                                                  : 'bg-amber-600 text-white'
+                                              : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                                          } disabled:opacity-60`}
+                                        >
+                                          {choice.charAt(0) + choice.slice(1).toLowerCase()}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                )}
+                              </td>
+                              {sheet.config.grading_mode === 'MARKS' ? (
+                                <td className="py-2.5 px-4">
+                                  <button
+                                    type="button"
+                                    disabled={sheet.submission.is_readonly}
+                                    onClick={() => toggleAbsent(row.student_id)}
+                                    className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold transition-colors ${
+                                      row.is_absent
+                                        ? 'bg-amber-600 text-white'
+                                        : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                                    } disabled:opacity-60`}
+                                  >
+                                    {row.is_absent ? 'Absent' : 'Mark Absent'}
+                                  </button>
+                                </td>
+                              ) : null}
+                              <td className="py-2.5 px-4 whitespace-nowrap">
+                                <span
+                                  className={`text-xs font-semibold ${
+                                    outcome === 'PASS'
+                                      ? 'text-[#15803D]'
+                                      : outcome === 'FAIL'
+                                        ? 'text-red-700'
+                                        : outcome === 'ABSENT'
+                                          ? 'text-amber-700'
+                                          : 'text-slate-400'
+                                  }`}
+                                >
+                                  {outcome === 'PENDING' ? 'Pending' : outcome}
+                                </span>
+                              </td>
+                              <td className="py-2.5 px-4">
+                                <input
+                                  type="text"
+                                  disabled={sheet.submission.is_readonly}
+                                  value={row.teacher_remark}
+                                  onChange={(e) => updateRemark(row.student_id, e.target.value)}
+                                  placeholder="Optional remark..."
+                                  className="w-full min-w-[150px] min-h-[38px] rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs text-slate-700 disabled:bg-slate-100"
+                                />
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </>
+            )}
+
+            {/* Sticky Thumb-Zone Save Draft & Submit Bar */}
+            {!sheet.submission.is_readonly && draftRows.length > 0 ? (
+              <div className="sticky bottom-14 md:bottom-3 z-20 bg-white/95 backdrop-blur border border-slate-200 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <div className="text-xs text-slate-600">
+                  {hasErrors ? (
+                    <span className="text-red-700 font-semibold">
+                      Resolve highlighted mark validation errors before saving.
+                    </span>
+                  ) : !isComplete ? (
+                    <span>
+                      {liveStats.total_students - liveStats.entered_count} student(s) remaining. You can Save Draft now or
+                      complete all rows to Submit.
+                    </span>
+                  ) : (
+                    <span className="text-[#15803D] font-semibold">
+                      All {liveStats.total_students} students entered{dirty ? ' · Unsaved changes' : ''}. Ready to submit.
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-2.5">
+                  <button
+                    type="button"
+                    disabled={savingDraft || submittingSheet || hasErrors}
+                    onClick={handleSaveDraft}
+                    className="flex-1 sm:flex-none min-h-[44px] px-4 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-800 hover:bg-slate-50 inline-flex items-center justify-center gap-1.5 disabled:opacity-50 whitespace-nowrap"
+                  >
+                    <Save className="h-4 w-4" />
+                    {savingDraft ? 'Saving...' : 'Save Draft'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingDraft || submittingSheet || hasErrors || !isComplete}
+                    onClick={() => setConfirmSubmitOpen(true)}
+                    className="flex-1 sm:flex-none min-h-[44px] px-4 py-2 rounded-lg bg-[#15803D] text-xs font-semibold text-white hover:bg-[#126932] inline-flex items-center justify-center gap-1.5 disabled:opacity-50 whitespace-nowrap"
+                  >
+                    <Send className="h-4 w-4" />
+                    {sheet.submission.status === 'RETURNED' ? 'Resubmit Results' : 'Submit Results'}
+                  </button>
+                </div>
+              </div>
+            ) : null}
+
+            {/* Confirmation Modal before final Submit */}
+            {confirmSubmitOpen ? (
+              <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-end sm:items-center justify-center p-0 sm:p-4">
+                <div className="bg-white w-full sm:max-w-md rounded-t-2xl sm:rounded-xl border border-slate-200 p-6 space-y-4">
+                  <h3 className="text-base font-semibold text-slate-900">Confirm Result Submission</h3>
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    Submitting <strong>{sheet.assignment.class_name} · {sheet.assignment.subject_name}</strong> for{' '}
+                    <strong>{sheet.exam.exam_title}</strong> sends {liveStats.total_students} records to your College
+                    Controller. Once submitted, this sheet becomes locked unless returned or reopened.
+                  </p>
+                  <div className="grid grid-cols-3 gap-2 text-xs bg-slate-50 border border-slate-200 rounded-lg p-3 font-mono tabular-nums">
+                    <div>
+                      <span className="text-slate-500 block">Appeared</span>
+                      <span className="font-semibold text-slate-900">{liveStats.appeared_count}</span>
+                    </div>
+                    <div>
+                      <span className="text-slate-500 block">Passed</span>
+                      <span className="font-semibold text-[#15803D]">{liveStats.passed_count}</span>
+                    </div>
+                    <div>
+                      <span className="text-slate-500 block">Pass %</span>
+                      <span className="font-semibold text-[#0F294A]">{liveStats.pass_percentage}%</span>
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-end gap-2 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setConfirmSubmitOpen(false)}
+                      className="min-h-[44px] px-4 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={submittingSheet}
+                      onClick={handleSubmitSheet}
+                      className="min-h-[44px] px-4 py-2 rounded-lg bg-[#15803D] text-xs font-semibold text-white hover:bg-[#126932] disabled:opacity-50"
+                    >
+                      {submittingSheet ? 'Submitting...' : 'Confirm & Submit'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ) : null}
+          </>
+        )}
+      </div>
+    );
+  }
+
+  // OVERVIEW DASHBOARD VIEW
+  const returnedSheets = dashboard.active_sheets.filter((s) => s.status === 'RETURNED');
+  const kpiCards = [
+    { label: 'Assigned Classes', value: metrics.total_assigned_classes, icon: <GraduationCap className="h-4 w-4" /> },
+    { label: 'Assigned Subjects', value: metrics.total_assigned_subjects, icon: <BookOpen className="h-4 w-4" /> },
+    { label: 'Active Exams', value: metrics.active_examinations, icon: <ClipboardCheck className="h-4 w-4" /> },
+    { label: 'Pending Entries', value: metrics.pending_entries, icon: <FileSpreadsheet className="h-4 w-4" /> },
+    { label: 'Submitted', value: metrics.submitted_results, icon: <Send className="h-4 w-4" /> },
+    { label: 'Returned', value: metrics.returned_results, icon: <AlertTriangle className="h-4 w-4" /> },
+    { label: 'Approved', value: metrics.approved_results, icon: <CheckCircle2 className="h-4 w-4" /> },
+  ];
+
+  return (
+    <div className="space-y-6 pb-20 md:pb-6">
+      {/* Header Welcome Card */}
+      <section className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6">
+        <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+          <div>
+            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+              <span className="font-medium text-[#15803D]">{profile.designation}</span>
+              <span aria-hidden="true">·</span>
+              <span>{profile.college_name || profile.college_id}</span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono">{profile.teacher_id}</span>
+            </div>
+            <h2 className="mt-1.5 text-xl sm:text-2xl font-semibold text-slate-900">
+              Welcome, {profile.full_name}
+            </h2>
+            <p className="mt-1 text-sm text-slate-600">
+              Enter marks or Pass/Fail outcomes strictly for your assigned classes and subjects, save drafts on mobile or
+              desktop, and track College Controller verification.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => onSelectNav('teacher-profile')}
+              className="min-h-[44px] px-4 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <UserCheck className="h-4 w-4" />
+              Teacher Profile
+            </button>
+            <button
+              type="button"
+              onClick={() => onSelectNav('teacher-history')}
+              className="min-h-[44px] px-4 py-2 rounded-lg bg-[#0F294A] text-xs font-semibold text-white hover:bg-[#1a3d6b] inline-flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <History className="h-4 w-4" />
+              Submission History
+            </button>
+          </div>
+        </div>
+      </section>
+
+      {/* Returned Submissions Banner */}
+      {returnedSheets.length > 0 ? (
+        <section className="rounded-xl border border-amber-300 bg-amber-50 p-4 sm:p-5 space-y-3">
+          <div className="flex items-center gap-2 text-sm font-semibold text-amber-900">
+            <AlertTriangle className="h-4 w-4 text-amber-700" />
+            <span>Action Required: {returnedSheets.length} Submission(s) Returned by College Controller</span>
+          </div>
+          <div className="space-y-2">
+            {returnedSheets.map((item) => (
+              <div
+                key={`ret-${item.exam_id}-${item.assignment_id}`}
+                className="bg-white border border-amber-200 rounded-lg p-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
+              >
+                <div className="text-xs space-y-0.5">
+                  <p className="font-semibold text-slate-900">
+                    {item.class_name} · {item.subject_name} ({item.exam_code})
+                  </p>
+                  <p className="text-amber-800">Remarks: {item.controller_remarks || 'Corrections requested.'}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => openMarkSheet({ exam_id: item.exam_id, assignment_id: item.assignment_id }, true)}
+                  className="min-h-[44px] px-4 py-2 rounded-lg bg-amber-600 text-xs font-semibold text-white hover:bg-amber-700 whitespace-nowrap self-start sm:self-auto"
+                >
+                  Open &amp; Correct
+                </button>
+              </div>
+            ))}
+          </div>
+        </section>
+      ) : null}
+
+      {/* 7 Teacher Dashboard KPIs */}
+      <section className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-7 gap-3">
+        {kpiCards.map((card) => (
+          <div key={card.label} className="bg-white border border-slate-200 rounded-xl p-4">
+            <div className="flex items-center justify-between text-xs font-medium text-slate-500 gap-1">
+              <span className="truncate">{card.label}</span>
+              <span className="text-[#0F294A] shrink-0">{card.icon}</span>
+            </div>
+            <p className="mt-2.5 text-2xl font-semibold text-slate-900 font-mono tabular-nums">{card.value}</p>
+          </div>
+        ))}
+      </section>
+
+      {/* Assigned Classes & Subjects for Active Examinations */}
+      <section className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-4 border-b border-slate-200">
+          <div>
+            <h3 className="text-base font-semibold text-slate-900">Assigned Subjects &amp; Result Entry</h3>
+            <p className="mt-0.5 text-xs text-slate-500">
+              Showing only the class and subject combinations assigned to your account for active examinations.
+            </p>
+          </div>
+          {dashboard.active_exams.length > 1 ? (
+            <select
+              value={examFilter}
+              onChange={(e) => setExamFilter(e.target.value)}
+              className="min-h-[44px] rounded-lg border border-slate-300 bg-white px-3 text-xs font-medium text-slate-700"
+            >
+              <option value="ALL">All Active Examinations</option>
+              {dashboard.active_exams.map((ex) => (
+                <option key={ex.exam_id} value={ex.exam_id}>
+                  {ex.exam_title}
+                </option>
+              ))}
+            </select>
+          ) : null}
+        </div>
+
+        {filteredActiveSheets.length === 0 ? (
+          <div className="rounded-lg border border-slate-200 bg-slate-50 p-5 text-sm text-slate-600">
+            {profile.assignments.length === 0
+              ? 'No subjects or classes are assigned to your account yet. Contact your College Controller.'
+              : 'No active examinations currently include your assigned subjects.'}
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+            {filteredActiveSheets.map((item: TeacherDashboardSheetItem) => (
+              <div
+                key={`${item.exam_id}-${item.assignment_id}`}
+                className="border border-slate-200 rounded-xl p-4 flex flex-col justify-between gap-4 bg-white"
+              >
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2 text-xs text-slate-500">
+                    <span className="font-mono truncate">{item.exam_code}</span>
+                    <span className={statusTextClass(item.status)}>{statusLabel(item.status)}</span>
+                  </div>
+                  <h4 className="text-base font-semibold text-slate-900">
+                    {item.class_name} · {item.subject_name}
+                  </h4>
+                  <p className="text-xs text-slate-500">
+                    {item.grading_mode === 'MARKS'
+                      ? `Marks Entry · Max ${item.max_marks} · Pass ${item.pass_marks}`
+                      : 'Pass / Fail Entry'}
+                    {item.submission_deadline ? ` · Due ${item.submission_deadline}` : ''}
+                  </p>
+                  <div className="pt-1 flex items-center justify-between text-xs text-slate-600 font-mono tabular-nums">
+                    <span>
+                      Entered {item.entered_count}/{item.student_count}
+                    </span>
+                    {item.entered_count > 0 ? <span>Pass {item.pass_percentage}%</span> : null}
+                  </div>
+                  {item.controller_remarks ? (
+                    <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-2">
+                      {item.controller_remarks}
+                    </p>
+                  ) : null}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => openMarkSheet({ exam_id: item.exam_id, assignment_id: item.assignment_id }, true)}
+                  className={`w-full min-h-[44px] px-4 py-2 rounded-lg text-xs font-semibold transition-colors ${
+                    item.status === 'RETURNED'
+                      ? 'bg-amber-600 text-white hover:bg-amber-700'
+                      : item.is_readonly
+                        ? 'border border-slate-300 bg-slate-50 text-slate-800 hover:bg-slate-100'
+                        : 'bg-[#0F294A] text-white hover:bg-[#1a3d6b]'
+                  }`}
+                >
+                  {item.status === 'RETURNED'
+                    ? 'Correct & Resubmit'
+                    : item.is_readonly
+                      ? 'View Submitted Sheet'
+                      : item.status === 'DRAFT'
+                        ? 'Continue Draft'
+                        : 'Enter Marks'}
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* Notifications */}
+      <section className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6">
+        <div className="flex items-center justify-between pb-3 border-b border-slate-200">
+          <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+            <Bell className="h-4 w-4 text-[#0F294A]" />
+            Notifications &amp; Controller Updates
+          </h3>
+          <span className="text-xs text-slate-500 font-mono tabular-nums">
+            {dashboard.notifications.length} item(s)
+          </span>
+        </div>
+        {dashboard.notifications.length === 0 ? (
+          <p className="mt-4 text-sm text-slate-500">
+            No notifications yet. Controller approvals, return remarks, and exam updates will appear here.
+          </p>
+        ) : (
+          <ul className="divide-y divide-slate-100 mt-2">
+            {dashboard.notifications.map((n) => (
+              <li key={n.notification_id} className="py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1">
+                <div>
+                  <p className="text-sm font-medium text-slate-800">{n.title}</p>
+                  <p className="text-xs text-slate-600">{n.message}</p>
+                </div>
+                <time className="text-xs text-slate-400 font-mono tabular-nums shrink-0">
+                  {new Date(n.created_at).toLocaleString('en-PK', {
+                    month: 'short',
+                    day: 'numeric',
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  })}
+                </time>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+    </div>
+  );
+}

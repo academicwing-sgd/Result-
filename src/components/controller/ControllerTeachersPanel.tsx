@@ -1,0 +1,1114 @@
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import {
+  Activity,
+  BookOpen,
+  Edit3,
+  KeyRound,
+  Plus,
+  Search,
+  Unlock,
+  UserPlus,
+  X,
+} from 'lucide-react';
+import { apiClient } from '../../services/apiClient';
+import type {
+  AuthUser,
+  ClassRecord,
+  ControllerTeacherRecord,
+  SubjectRecord,
+  TeacherActivityResponse,
+  TeacherAssignmentRecord,
+} from '../../types/domain';
+
+interface ControllerTeachersPanelProps {
+  currentUser: AuthUser;
+}
+
+export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanelProps) {
+  const [subTab, setSubTab] = useState<'teachers' | 'assignments'>('teachers');
+  const [teachers, setTeachers] = useState<ControllerTeacherRecord[]>([]);
+  const [assignments, setAssignments] = useState<TeacherAssignmentRecord[]>([]);
+  const [classes, setClasses] = useState<ClassRecord[]>([]);
+  const [subjects, setSubjects] = useState<SubjectRecord[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<string | null>(null);
+  const [search, setSearch] = useState('');
+
+  // Create Teacher Modal
+  const [showCreateModal, setShowCreateModal] = useState(false);
+  const [createForm, setCreateForm] = useState({
+    username: '',
+    password: '',
+    full_name: '',
+    email: '',
+    phone: '',
+    employee_code: '',
+    designation: 'Lecturer',
+    department: '',
+    qualification: '',
+  });
+  const [submitting, setSubmitting] = useState(false);
+
+  // Edit Teacher Modal
+  const [editTeacher, setEditTeacher] = useState<ControllerTeacherRecord | null>(null);
+  const [editForm, setEditForm] = useState({
+    full_name: '',
+    email: '',
+    phone: '',
+    employee_code: '',
+    designation: 'Lecturer',
+    department: '',
+    qualification: '',
+  });
+
+  // Reset Password Modal
+  const [resetTarget, setResetTarget] = useState<ControllerTeacherRecord | null>(null);
+  const [newTempPassword, setNewTempPassword] = useState('');
+
+  // Teacher Activity Drawer/Modal
+  const [activityData, setActivityData] = useState<TeacherActivityResponse | null>(null);
+  const [activityLoading, setActivityLoading] = useState(false);
+
+  // Subject Assignment Form
+  const [assignForm, setAssignForm] = useState({
+    teacher_id: '',
+    class_id: '',
+    subject_id: '',
+    academic_session: '2026-2027',
+    section_name: '',
+    is_active: true,
+  });
+
+  async function loadAll() {
+    setLoading(true);
+    try {
+      const [tList, aList, cList, sList] = await Promise.all([
+        apiClient.listCollegeTeachers(),
+        apiClient.listTeacherAssignments(),
+        apiClient.listClasses(),
+        apiClient.listSubjects(),
+      ]);
+      setTeachers(tList);
+      setAssignments(aList);
+      setClasses(cList);
+      setSubjects(sList);
+      setError(null);
+      if (!assignForm.teacher_id && tList.length > 0) {
+        const firstActive = tList.find((t) => t.is_active) || tList[0];
+        setAssignForm((prev) => ({ ...prev, teacher_id: firstActive.teacher_id }));
+      }
+      if (!assignForm.class_id && cList.length > 0) {
+        setAssignForm((prev) => ({ ...prev, class_id: cList[0].class_id }));
+      }
+      if (!assignForm.subject_id && sList.length > 0) {
+        setAssignForm((prev) => ({ ...prev, subject_id: sList[0].subject_id }));
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load teachers and assignments.');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    void loadAll();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentUser.college_id]);
+
+  const filteredTeachers = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return teachers;
+    return teachers.filter(
+      (t) =>
+        t.full_name.toLowerCase().includes(q) ||
+        t.username.toLowerCase().includes(q) ||
+        t.department.toLowerCase().includes(q) ||
+        t.employee_code.toLowerCase().includes(q) ||
+        t.assignments.some(
+          (a) => a.subject_name.toLowerCase().includes(q) || a.class_name.toLowerCase().includes(q)
+        )
+    );
+  }, [teachers, search]);
+
+  const duplicateAssignMatch = useMemo(() => {
+    if (!assignForm.is_active) return null;
+    return (
+      assignments.find(
+        (a) =>
+          a.is_active &&
+          a.teacher_id === assignForm.teacher_id &&
+          a.class_id === assignForm.class_id &&
+          a.subject_id === assignForm.subject_id &&
+          a.academic_session.trim() === assignForm.academic_session.trim()
+      ) || null
+    );
+  }, [assignments, assignForm]);
+
+  async function handleCreateTeacher(e: FormEvent) {
+    e.preventDefault();
+    setSubmitting(true);
+    setError(null);
+    setFeedback(null);
+    try {
+      await apiClient.createUser({
+        username: createForm.username,
+        password: createForm.password,
+        full_name: createForm.full_name,
+        email: createForm.email,
+        phone: createForm.phone,
+        role: 'TEACHER',
+        college_id: currentUser.college_id,
+        employee_code: createForm.employee_code,
+        designation: createForm.designation,
+        department: createForm.department,
+      });
+      // Save qualification if provided
+      const refreshed = await apiClient.listCollegeTeachers();
+      const created = refreshed.find((t) => t.username === createForm.username.trim().toLowerCase());
+      if (created && createForm.qualification.trim()) {
+        await apiClient.updateCollegeTeacher(created.teacher_id, {
+          qualification: createForm.qualification.trim(),
+        });
+      }
+      setShowCreateModal(false);
+      setCreateForm({
+        username: '',
+        password: '',
+        full_name: '',
+        email: '',
+        phone: '',
+        employee_code: '',
+        designation: 'Lecturer',
+        department: '',
+        qualification: '',
+      });
+      setFeedback('Teacher account created. Mandatory password change is enabled for first sign-in.');
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to create teacher account.');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleEditTeacher(e: FormEvent) {
+    e.preventDefault();
+    if (!editTeacher) return;
+    setSubmitting(true);
+    setError(null);
+    setFeedback(null);
+    try {
+      await apiClient.updateCollegeTeacher(editTeacher.teacher_id, editForm);
+      setEditTeacher(null);
+      setFeedback(`Updated profile for ${editForm.full_name}.`);
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update teacher profile.');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleResetPassword(e: FormEvent) {
+    e.preventDefault();
+    if (!resetTarget) return;
+    setSubmitting(true);
+    setError(null);
+    setFeedback(null);
+    try {
+      await apiClient.resetUserPassword(resetTarget.user_id, newTempPassword);
+      setFeedback(
+        `Temporary password updated for ${resetTarget.full_name}. Active sessions revoked and reset required at next sign-in.`
+      );
+      setResetTarget(null);
+      setNewTempPassword('');
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to reset password.');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleToggleStatus(t: ControllerTeacherRecord) {
+    setError(null);
+    setFeedback(null);
+    try {
+      await apiClient.setUserStatus(t.user_id, !t.is_active);
+      setFeedback(`Teacher ${t.full_name} is now ${!t.is_active ? 'Active' : 'Deactivated'}.`);
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to change teacher status.');
+    }
+  }
+
+  async function handleUnlockTeacher(t: ControllerTeacherRecord) {
+    setError(null);
+    setFeedback(null);
+    try {
+      await apiClient.unlockUser(t.user_id);
+      setFeedback(`Login lockout cleared for ${t.full_name}.`);
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to unlock teacher.');
+    }
+  }
+
+  async function handleOpenActivity(t: ControllerTeacherRecord) {
+    setActivityLoading(true);
+    setError(null);
+    try {
+      const data = await apiClient.getTeacherActivity(t.teacher_id);
+      setActivityData(data);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load teacher activity.');
+    } finally {
+      setActivityLoading(false);
+    }
+  }
+
+  async function handleCreateAssignment(e: FormEvent) {
+    e.preventDefault();
+    setSubmitting(true);
+    setError(null);
+    setFeedback(null);
+    try {
+      await apiClient.createTeacherAssignment({
+        teacher_id: assignForm.teacher_id,
+        class_id: assignForm.class_id,
+        subject_id: assignForm.subject_id,
+        academic_session: assignForm.academic_session,
+        section_name: assignForm.section_name,
+        is_active: assignForm.is_active,
+      });
+      setAssignForm((prev) => ({ ...prev, section_name: '' }));
+      setFeedback('Subject and class assignment saved.');
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to assign subject.');
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleToggleAssignment(a: TeacherAssignmentRecord) {
+    setError(null);
+    setFeedback(null);
+    try {
+      await apiClient.setTeacherAssignmentStatus(a.assignment_id, !a.is_active);
+      setFeedback(`Assignment ${a.subject_name} (${a.class_name}) ${!a.is_active ? 'activated' : 'deactivated'}.`);
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update assignment status.');
+    }
+  }
+
+  return (
+    <div className="space-y-6">
+      {/* Header & Tabs */}
+      <section className="bg-white border border-slate-200 rounded-xl p-6">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+          <div>
+            <h2 className="text-lg font-semibold text-slate-900">
+              Teacher Accounts &amp; Subject Assignments
+            </h2>
+            <p className="mt-1 text-sm text-slate-600">
+              Create and manage college faculty accounts, reset credentials, inspect activity, and assign multiple subjects and classes.
+            </p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowCreateModal(true)}
+              className="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#0F294A] text-xs font-semibold text-white hover:bg-[#1a3d6b] transition-colors whitespace-nowrap"
+            >
+              <UserPlus className="h-4 w-4" />
+              Create Teacher
+            </button>
+          </div>
+        </div>
+
+        <div className="mt-5 flex flex-wrap items-center gap-2 border-t border-slate-200 pt-4">
+          <button
+            type="button"
+            onClick={() => setSubTab('teachers')}
+            className={`min-h-[40px] px-4 py-2 rounded-lg text-xs font-semibold transition-colors ${
+              subTab === 'teachers'
+                ? 'bg-[#0F294A] text-white'
+                : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+            }`}
+          >
+            Faculty Directory ({teachers.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubTab('assignments')}
+            className={`min-h-[40px] px-4 py-2 rounded-lg text-xs font-semibold transition-colors ${
+              subTab === 'assignments'
+                ? 'bg-[#15803D] text-white'
+                : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+            }`}
+          >
+            Subject &amp; Class Assignments ({assignments.filter((a) => a.is_active).length} Active)
+          </button>
+        </div>
+      </section>
+
+      {error ? (
+        <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">{error}</div>
+      ) : null}
+      {feedback ? (
+        <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
+          {feedback}
+        </div>
+      ) : null}
+
+      {subTab === 'teachers' ? (
+        <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div className="relative flex-1 max-w-md">
+              <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search by teacher name, username, department, or subject..."
+                className="w-full min-h-[40px] pl-9 pr-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-[#0F294A]"
+              />
+            </div>
+            <p className="text-xs text-slate-500 font-mono tabular-nums">
+              Showing {filteredTeachers.length} of {teachers.length} teacher(s)
+            </p>
+          </div>
+
+          {loading ? (
+            <p className="text-sm text-slate-500 py-4">Loading teachers...</p>
+          ) : filteredTeachers.length === 0 ? (
+            <div className="border border-slate-200 rounded-lg p-6 text-center text-sm text-slate-600">
+              No teachers found for this college yet. Click &ldquo;Create Teacher&rdquo; to register faculty accounts.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 text-xs font-semibold text-slate-500 uppercase tracking-wider">
+                    <th className="py-3 pr-4">Teacher &amp; Credentials</th>
+                    <th className="py-3 px-4">Designation / Dept</th>
+                    <th className="py-3 px-4">Assigned Subjects &amp; Classes</th>
+                    <th className="py-3 px-4">Status &amp; Activity</th>
+                    <th className="py-3 pl-4 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-sm">
+                  {filteredTeachers.map((t) => {
+                    const isLocked = Boolean(t.locked_until && new Date(t.locked_until).getTime() > Date.now());
+                    const activeAssigns = t.assignments.filter((a) => a.is_active);
+                    return (
+                      <tr key={t.teacher_id} className="hover:bg-slate-50/70 align-top">
+                        <td className="py-3.5 pr-4">
+                          <p className="font-semibold text-slate-900">{t.full_name}</p>
+                          <p className="text-xs font-mono text-slate-500 mt-0.5">
+                            {t.username}
+                            {t.employee_code ? ` · ${t.employee_code}` : ''}
+                          </p>
+                          <p className="text-xs text-slate-500 mt-0.5">
+                            {t.phone || '—'} {t.email ? `· ${t.email}` : ''}
+                          </p>
+                        </td>
+                        <td className="py-3.5 px-4">
+                          <p className="text-slate-800 font-medium">{t.designation || 'Lecturer'}</p>
+                          <p className="text-xs text-slate-500">{t.department || 'General'}</p>
+                          {t.qualification ? (
+                            <p className="text-xs text-slate-500 mt-0.5">{t.qualification}</p>
+                          ) : null}
+                        </td>
+                        <td className="py-3.5 px-4 max-w-xs">
+                          {activeAssigns.length > 0 ? (
+                            <div className="flex flex-wrap gap-1.5">
+                              {activeAssigns.map((a) => (
+                                <span
+                                  key={a.assignment_id}
+                                  className="inline-block px-2 py-0.5 text-xs bg-slate-100 text-slate-800 border border-slate-200 rounded"
+                                >
+                                  {a.subject_code || a.subject_name} · {a.class_name}
+                                </span>
+                              ))}
+                            </div>
+                          ) : (
+                            <span className="text-xs text-slate-400">No active subjects assigned</span>
+                          )}
+                        </td>
+                        <td className="py-3.5 px-4">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              className={`px-2 py-0.5 text-xs font-medium border rounded ${
+                                t.is_active
+                                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                  : 'bg-slate-100 text-slate-600 border-slate-200'
+                              }`}
+                            >
+                              {t.is_active ? 'Active' : 'Inactive'}
+                            </span>
+                            {t.must_change_password ? (
+                              <span className="px-2 py-0.5 text-xs font-medium border rounded bg-amber-50 text-amber-800 border-amber-200">
+                                Temp Password
+                              </span>
+                            ) : null}
+                            {isLocked ? (
+                              <span className="px-2 py-0.5 text-xs font-medium border rounded bg-red-50 text-red-800 border-red-200">
+                                Locked
+                              </span>
+                            ) : null}
+                          </div>
+                          <p className="mt-1.5 text-xs text-slate-500 font-mono">
+                            {t.last_login_at
+                              ? `Last login: ${new Date(t.last_login_at).toLocaleDateString('en-PK')}`
+                              : 'Never signed in'}
+                          </p>
+                          <p className="text-xs text-slate-500 font-mono tabular-nums">
+                            Submissions: {t.submitted_count}/{t.recent_submissions_count}
+                          </p>
+                        </td>
+                        <td className="py-3.5 pl-4 text-right">
+                          <div className="flex flex-wrap justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditTeacher(t);
+                                setEditForm({
+                                  full_name: t.full_name,
+                                  email: t.email,
+                                  phone: t.phone,
+                                  employee_code: t.employee_code,
+                                  designation: t.designation,
+                                  department: t.department,
+                                  qualification: t.qualification,
+                                });
+                              }}
+                              className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                            >
+                              <Edit3 className="h-3.5 w-3.5" />
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setResetTarget(t);
+                                setNewTempPassword('');
+                              }}
+                              className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                            >
+                              <KeyRound className="h-3.5 w-3.5" />
+                              Reset
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleOpenActivity(t)}
+                              className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                            >
+                              <Activity className="h-3.5 w-3.5" />
+                              Activity
+                            </button>
+                            {isLocked ? (
+                              <button
+                                type="button"
+                                onClick={() => void handleUnlockTeacher(t)}
+                                className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded border border-amber-300 bg-amber-50 text-xs font-medium text-amber-800 hover:bg-amber-100"
+                              >
+                                <Unlock className="h-3.5 w-3.5" />
+                                Unlock
+                              </button>
+                            ) : null}
+                            <button
+                              type="button"
+                              onClick={() => void handleToggleStatus(t)}
+                              className={`min-h-[34px] px-2.5 py-1 rounded border text-xs font-medium ${
+                                t.is_active
+                                  ? 'border-red-200 text-red-700 hover:bg-red-50'
+                                  : 'border-emerald-200 text-emerald-700 hover:bg-emerald-50'
+                              }`}
+                            >
+                              {t.is_active ? 'Deactivate' : 'Activate'}
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      ) : (
+        <div className="space-y-6">
+          {/* Assignment Creation Panel */}
+          <section className="bg-white border border-slate-200 rounded-xl p-6">
+            <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+              <BookOpen className="h-4 w-4 text-[#15803D]" />
+              Assign Subject &amp; Class to Teacher
+            </h3>
+            <p className="mt-1 text-xs text-slate-500">
+              One teacher may hold multiple subjects across First Year and Second Year classes. Duplicate active assignments are automatically blocked.
+            </p>
+
+            <form onSubmit={handleCreateAssignment} className="mt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end">
+              <div className="lg:col-span-2">
+                <label className="block text-xs font-medium text-slate-700 mb-1">Teacher</label>
+                <select
+                  value={assignForm.teacher_id}
+                  onChange={(e) => setAssignForm((p) => ({ ...p, teacher_id: e.target.value }))}
+                  required
+                  className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                >
+                  <option value="">Select Teacher</option>
+                  {teachers
+                    .filter((t) => t.is_active)
+                    .map((t) => (
+                      <option key={t.teacher_id} value={t.teacher_id}>
+                        {t.full_name} ({t.username})
+                      </option>
+                    ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Class</label>
+                <select
+                  value={assignForm.class_id}
+                  onChange={(e) => setAssignForm((p) => ({ ...p, class_id: e.target.value }))}
+                  required
+                  className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                >
+                  <option value="">Select Class</option>
+                  {classes.map((c) => (
+                    <option key={c.class_id} value={c.class_id}>
+                      {c.class_name} (Year {c.year_level})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Subject</label>
+                <select
+                  value={assignForm.subject_id}
+                  onChange={(e) => setAssignForm((p) => ({ ...p, subject_id: e.target.value }))}
+                  required
+                  className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                >
+                  <option value="">Select Subject</option>
+                  {subjects.map((s) => (
+                    <option key={s.subject_id} value={s.subject_id}>
+                      {s.subject_code} - {s.subject_name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Academic Session</label>
+                <input
+                  type="text"
+                  value={assignForm.academic_session}
+                  onChange={(e) => setAssignForm((p) => ({ ...p, academic_session: e.target.value }))}
+                  required
+                  placeholder="2026-2027"
+                  className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Status</label>
+                <select
+                  value={assignForm.is_active ? 'ACTIVE' : 'INACTIVE'}
+                  onChange={(e) => setAssignForm((p) => ({ ...p, is_active: e.target.value === 'ACTIVE' }))}
+                  className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                >
+                  <option value="ACTIVE">Active</option>
+                  <option value="INACTIVE">Inactive</option>
+                </select>
+              </div>
+
+              <div className="sm:col-span-2 lg:col-span-4">
+                <label className="block text-xs font-medium text-slate-700 mb-1">Section / Group (Optional)</label>
+                <input
+                  type="text"
+                  value={assignForm.section_name}
+                  onChange={(e) => setAssignForm((p) => ({ ...p, section_name: e.target.value }))}
+                  placeholder="e.g. Section A, Morning"
+                  className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                />
+              </div>
+
+              <div className="lg:col-span-2 flex justify-end">
+                <button
+                  type="submit"
+                  disabled={submitting || Boolean(duplicateAssignMatch)}
+                  className="w-full min-h-[40px] inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-[#15803D] text-xs font-semibold text-white hover:bg-[#166534] disabled:opacity-50 transition-colors"
+                >
+                  <Plus className="h-4 w-4" />
+                  Save Subject Assignment
+                </button>
+              </div>
+            </form>
+
+            {duplicateAssignMatch ? (
+              <p className="mt-3 text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+                Duplicate active assignment detected: this teacher is already actively assigned to this subject and class for session {assignForm.academic_session}.
+              </p>
+            ) : null}
+          </section>
+
+          {/* Assignments List */}
+          <section className="bg-white border border-slate-200 rounded-xl p-6">
+            <h3 className="text-sm font-semibold text-slate-900 mb-4">
+              College Subject Assignment Matrix ({assignments.length})
+            </h3>
+            {assignments.length === 0 ? (
+              <p className="text-sm text-slate-500">No subject assignments created yet.</p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-200 text-xs font-semibold text-slate-500 uppercase tracking-wider">
+                      <th className="py-3 pr-4">Teacher</th>
+                      <th className="py-3 px-4">Class</th>
+                      <th className="py-3 px-4">Subject</th>
+                      <th className="py-3 px-4">Session &amp; Section</th>
+                      <th className="py-3 px-4">Status</th>
+                      <th className="py-3 pl-4 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 text-sm">
+                    {assignments.map((a) => (
+                      <tr key={a.assignment_id} className="hover:bg-slate-50/70">
+                        <td className="py-3 pr-4">
+                          <p className="font-medium text-slate-900">{a.teacher_name}</p>
+                          <p className="text-xs font-mono text-slate-500">{a.teacher_username}</p>
+                        </td>
+                        <td className="py-3 px-4">
+                          <span className="text-slate-800">{a.class_name}</span>
+                          <span className="ml-1.5 text-xs text-slate-500">
+                            ({a.year_level === 2 ? 'Year II' : 'Year I'})
+                          </span>
+                        </td>
+                        <td className="py-3 px-4">
+                          <span className="font-mono text-xs text-slate-500 mr-1.5">{a.subject_code}</span>
+                          <span className="font-medium text-slate-900">{a.subject_name}</span>
+                        </td>
+                        <td className="py-3 px-4 font-mono text-xs text-slate-600">
+                          {a.academic_session} {a.section_name ? `· ${a.section_name}` : ''}
+                        </td>
+                        <td className="py-3 px-4">
+                          <span
+                            className={`px-2 py-0.5 text-xs font-medium border rounded ${
+                              a.is_active
+                                ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                : 'bg-slate-100 text-slate-600 border-slate-200'
+                            }`}
+                          >
+                            {a.is_active ? 'Active' : 'Inactive'}
+                          </span>
+                        </td>
+                        <td className="py-3 pl-4 text-right">
+                          <button
+                            type="button"
+                            onClick={() => void handleToggleAssignment(a)}
+                            className="min-h-[34px] px-3 py-1 rounded border border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                          >
+                            {a.is_active ? 'Deactivate' : 'Activate'}
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+
+      {/* Create Teacher Modal */}
+      {showCreateModal ? (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-lg max-h-[90vh] overflow-y-auto p-6">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-200">
+              <h3 className="text-base font-semibold text-slate-900">Create Teacher Account</h3>
+              <button
+                type="button"
+                onClick={() => setShowCreateModal(false)}
+                className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg hover:bg-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleCreateTeacher} className="mt-4 space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Full Name *</label>
+                  <input
+                    type="text"
+                    required
+                    value={createForm.full_name}
+                    onChange={(e) => setCreateForm((p) => ({ ...p, full_name: e.target.value }))}
+                    className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Username *</label>
+                  <input
+                    type="text"
+                    required
+                    value={createForm.username}
+                    onChange={(e) => setCreateForm((p) => ({ ...p, username: e.target.value }))}
+                    placeholder="e.g. tariq.phy"
+                    className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Temporary Password * (min 8 characters)
+                </label>
+                <input
+                  type="text"
+                  required
+                  minLength={8}
+                  value={createForm.password}
+                  onChange={(e) => setCreateForm((p) => ({ ...p, password: e.target.value }))}
+                  className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Email</label>
+                  <input
+                    type="email"
+                    value={createForm.email}
+                    onChange={(e) => setCreateForm((p) => ({ ...p, email: e.target.value }))}
+                    className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Phone</label>
+                  <input
+                    type="text"
+                    value={createForm.phone}
+                    onChange={(e) => setCreateForm((p) => ({ ...p, phone: e.target.value }))}
+                    className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Employee Code</label>
+                  <input
+                    type="text"
+                    value={createForm.employee_code}
+                    onChange={(e) => setCreateForm((p) => ({ ...p, employee_code: e.target.value }))}
+                    className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Designation</label>
+                  <input
+                    type="text"
+                    value={createForm.designation}
+                    onChange={(e) => setCreateForm((p) => ({ ...p, designation: e.target.value }))}
+                    className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Department</label>
+                  <input
+                    type="text"
+                    value={createForm.department}
+                    onChange={(e) => setCreateForm((p) => ({ ...p, department: e.target.value }))}
+                    placeholder="e.g. Physics"
+                    className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Qualification</label>
+                <input
+                  type="text"
+                  value={createForm.qualification}
+                  onChange={(e) => setCreateForm((p) => ({ ...p, qualification: e.target.value }))}
+                  placeholder="e.g. M.Phil Physics"
+                  className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                />
+              </div>
+
+              <div className="pt-3 flex justify-end gap-2 border-t border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setShowCreateModal(false)}
+                  className="min-h-[40px] px-4 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="min-h-[40px] px-4 py-2 rounded-lg bg-[#0F294A] text-xs font-semibold text-white hover:bg-[#1a3d6b] disabled:opacity-50"
+                >
+                  {submitting ? 'Creating...' : 'Create Account'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Edit Teacher Profile Modal */}
+      {editTeacher ? (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-lg p-6">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-200">
+              <h3 className="text-base font-semibold text-slate-900">
+                Edit Teacher Profile · <span className="font-mono text-sm">{editTeacher.username}</span>
+              </h3>
+              <button
+                type="button"
+                onClick={() => setEditTeacher(null)}
+                className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg hover:bg-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <form onSubmit={handleEditTeacher} className="mt-4 space-y-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Full Name *</label>
+                <input
+                  type="text"
+                  required
+                  value={editForm.full_name}
+                  onChange={(e) => setEditForm((p) => ({ ...p, full_name: e.target.value }))}
+                  className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Email</label>
+                  <input
+                    type="email"
+                    value={editForm.email}
+                    onChange={(e) => setEditForm((p) => ({ ...p, email: e.target.value }))}
+                    className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Phone</label>
+                  <input
+                    type="text"
+                    value={editForm.phone}
+                    onChange={(e) => setEditForm((p) => ({ ...p, phone: e.target.value }))}
+                    className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Employee Code</label>
+                  <input
+                    type="text"
+                    value={editForm.employee_code}
+                    onChange={(e) => setEditForm((p) => ({ ...p, employee_code: e.target.value }))}
+                    className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Designation</label>
+                  <input
+                    type="text"
+                    value={editForm.designation}
+                    onChange={(e) => setEditForm((p) => ({ ...p, designation: e.target.value }))}
+                    className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Department</label>
+                  <input
+                    type="text"
+                    value={editForm.department}
+                    onChange={(e) => setEditForm((p) => ({ ...p, department: e.target.value }))}
+                    className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Qualification</label>
+                <input
+                  type="text"
+                  value={editForm.qualification}
+                  onChange={(e) => setEditForm((p) => ({ ...p, qualification: e.target.value }))}
+                  className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                />
+              </div>
+              <div className="pt-3 flex justify-end gap-2 border-t border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setEditTeacher(null)}
+                  className="min-h-[40px] px-4 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="min-h-[40px] px-4 py-2 rounded-lg bg-[#0F294A] text-xs font-semibold text-white hover:bg-[#1a3d6b] disabled:opacity-50"
+                >
+                  {submitting ? 'Saving...' : 'Save Changes'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Reset Password Modal */}
+      {resetTarget ? (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-md p-6">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-200">
+              <h3 className="text-base font-semibold text-slate-900">Reset Teacher Password</h3>
+              <button
+                type="button"
+                onClick={() => setResetTarget(null)}
+                className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg hover:bg-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="mt-3 text-xs text-slate-600">
+              Issuing a new temporary password for <strong>{resetTarget.full_name}</strong> ({resetTarget.username}) revokes active sessions and enforces a password update at next login.
+            </p>
+            <form onSubmit={handleResetPassword} className="mt-4 space-y-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">New Temporary Password *</label>
+                <input
+                  type="text"
+                  required
+                  minLength={8}
+                  value={newTempPassword}
+                  onChange={(e) => setNewTempPassword(e.target.value)}
+                  className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono"
+                />
+              </div>
+              <div className="pt-2 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setResetTarget(null)}
+                  className="min-h-[40px] px-4 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="min-h-[40px] px-4 py-2 rounded-lg bg-[#0F294A] text-xs font-semibold text-white hover:bg-[#1a3d6b] disabled:opacity-50"
+                >
+                  Reset Password
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Teacher Activity Modal */}
+      {activityLoading || activityData ? (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-2xl max-h-[88vh] overflow-y-auto p-6">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-200">
+              <div>
+                <h3 className="text-base font-semibold text-slate-900">
+                  {activityData ? `Teacher Activity · ${activityData.teacher.full_name}` : 'Loading Teacher Activity...'}
+                </h3>
+                {activityData ? (
+                  <p className="text-xs text-slate-500 font-mono">
+                    {activityData.teacher.username} · Last login:{' '}
+                    {activityData.teacher.last_login_at
+                      ? new Date(activityData.teacher.last_login_at).toLocaleString('en-PK')
+                      : 'Never signed in'}
+                  </p>
+                ) : null}
+              </div>
+              <button
+                type="button"
+                onClick={() => setActivityData(null)}
+                className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg hover:bg-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {activityLoading ? (
+              <p className="py-6 text-sm text-slate-500">Loading teacher activity logs...</p>
+            ) : activityData ? (
+              <div className="mt-4 space-y-5">
+                <div>
+                  <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2">
+                    Recent Result Submissions ({activityData.submissions.length})
+                  </h4>
+                  {activityData.submissions.length === 0 ? (
+                    <p className="text-xs text-slate-500">No result sheets recorded yet.</p>
+                  ) : (
+                    <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg">
+                      {activityData.submissions.map((s) => (
+                        <div key={s.submission_id} className="px-3 py-2 flex items-center justify-between text-xs">
+                          <div>
+                            <span className="font-medium text-slate-900">{s.subject_name}</span>{' '}
+                            <span className="text-slate-500">({s.class_name})</span> · {s.exam_title}
+                          </div>
+                          <div className="font-mono flex items-center gap-3">
+                            <span>{s.pass_percentage}%</span>
+                            <span className="px-2 py-0.5 rounded border border-slate-200 bg-slate-50">
+                              {s.status}
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div>
+                  <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2">
+                    Audit Trail ({activityData.audit_logs.length})
+                  </h4>
+                  {activityData.audit_logs.length === 0 ? (
+                    <p className="text-xs text-slate-500">No audit events logged yet.</p>
+                  ) : (
+                    <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg">
+                      {activityData.audit_logs.map((l) => (
+                        <div key={l.audit_id} className="px-3 py-2 flex items-start justify-between gap-3 text-xs">
+                          <div>
+                            <p className="font-medium text-slate-800">{l.summary}</p>
+                            <p className="font-mono text-slate-400">{l.action}</p>
+                          </div>
+                          <time className="font-mono text-slate-400 shrink-0">
+                            {new Date(l.timestamp).toLocaleString('en-PK')}
+                          </time>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}

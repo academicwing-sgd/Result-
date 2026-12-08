@@ -1,0 +1,6 @@
+{
+  "name": "District Sargodha College Examination & Result Management System",
+  "description": "Centralized academic examination, result consolidation, and dynamic data collection system for Higher Education Department Punjab, District Sargodha.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

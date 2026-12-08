@@ -1,0 +1,1451 @@
+import * as XLSX from 'xlsx';
+import { jsPDF } from 'jspdf';
+import autoTable from 'jspdf-autotable';
+import type {
+  CollegeConsolidationReport,
+  ComprehensiveAnalyticsReport,
+  DistrictAnalyticsReport,
+  FormResponsesListResponse,
+  StudentRecord,
+  SubjectRecord,
+} from '../types/domain';
+
+export function exportDistrictReportExcel(report: DistrictAnalyticsReport): void {
+  const wb = XLSX.utils.book_new();
+
+  const summaryRows = [
+    ['Higher Education Department Punjab — District Sargodha'],
+    ['District Examination & Result Consolidated Report'],
+    ['Examination', report.selected_exam_title || 'All Examinations'],
+    ['Academic Session', report.active_academic_session],
+    ['Generated At', new Date().toLocaleString('en-PK')],
+    [],
+    ['Metric', 'Value'],
+    ['Active Colleges', report.summary.active_colleges],
+    ['Total Registered Teachers', report.summary.total_teachers],
+    ['Total Enrolled Students', report.summary.total_students],
+    ['Active Examinations', report.summary.active_examinations],
+    ['Approved Submissions', report.summary.approved_submissions],
+    ['Pending Review Submissions', report.summary.pending_review_submissions],
+    ['Returned Submissions', report.summary.returned_submissions],
+    ['Not Yet Submitted', report.summary.not_submitted_colleges],
+    ['Overall District Pass %', `${report.summary.district_pass_percentage}%`],
+    [],
+    ['Designed by Saif Ullah Khan · HED Academic Wing, District Sargodha.'],
+  ];
+  const wsSummary = XLSX.utils.aoa_to_sheet(summaryRows);
+  XLSX.utils.book_append_sheet(wb, wsSummary, 'District_Overview');
+
+  const collegeHeader = [
+    'Rank',
+    'College Code',
+    'College Name',
+    'Tehsil',
+    'Category',
+    'Teachers',
+    'Students',
+    'Submission Status',
+    'Candidates',
+    'Appeared',
+    'Absent',
+    'Passed',
+    'Failed',
+    'Pass %',
+  ];
+  const collegeData = report.college_rankings.map((c) => [
+    c.rank || '-',
+    c.college_code,
+    c.college_name,
+    c.tehsil,
+    c.gender_type,
+    c.teachers_count,
+    c.students_count,
+    c.submission_status,
+    c.total_candidates,
+    c.total_appeared,
+    c.total_absent,
+    c.total_passed,
+    c.total_failed,
+    c.pass_percentage,
+  ]);
+  const wsColleges = XLSX.utils.aoa_to_sheet([collegeHeader, ...collegeData]);
+  XLSX.utils.book_append_sheet(wb, wsColleges, 'College_Rankings');
+
+  const subjectHeader = [
+    'Subject Code',
+    'Subject Name',
+    'Class',
+    'Colleges Reported',
+    'Registered',
+    'Appeared',
+    'Absent',
+    'Passed',
+    'Failed',
+    'Pass %',
+  ];
+  const subjectData = report.subject_performance.map((s) => [
+    s.subject_code,
+    s.subject_name,
+    s.class_name,
+    s.colleges_reported,
+    s.total_registered,
+    s.appeared,
+    s.absent,
+    s.passed,
+    s.failed,
+    s.pass_percentage,
+  ]);
+  const wsSubjects = XLSX.utils.aoa_to_sheet([subjectHeader, ...subjectData]);
+  XLSX.utils.book_append_sheet(wb, wsSubjects, 'Subject_Performance');
+
+  const yearHeader = [
+    'Class Level',
+    'Colleges Reported',
+    'Candidates',
+    'Appeared',
+    'Absent',
+    'Passed',
+    'Failed',
+    'Pass %',
+  ];
+  const yearData = report.year_comparison.map((y) => [
+    y.label,
+    y.colleges_reported,
+    y.total_candidates,
+    y.total_appeared,
+    y.total_absent,
+    y.total_passed,
+    y.total_failed,
+    y.pass_percentage,
+  ]);
+  const wsYears = XLSX.utils.aoa_to_sheet([yearHeader, ...yearData]);
+  XLSX.utils.book_append_sheet(wb, wsYears, 'Year_Comparison');
+
+  const safeTitle = (report.selected_exam_title || 'District_Report').replace(/[^a-zA-Z0-9_-]+/g, '_');
+  XLSX.writeFile(wb, `HED_Sargodha_${safeTitle}.xlsx`);
+}
+
+export function exportDistrictReportPdf(report: DistrictAnalyticsReport): void {
+  const doc = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'a4' });
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+
+  // Official Navy Header
+  doc.setFillColor(15, 41, 74);
+  doc.rect(0, 0, pageWidth, 64, 'F');
+  doc.setTextColor(255, 255, 255);
+  doc.setFontSize(14);
+  doc.text('Higher Education Department Punjab — District Sargodha', 36, 26);
+  doc.setFontSize(10);
+  doc.text(
+    `District Examination Report · ${report.selected_exam_title || 'All Examinations'} · Session ${report.active_academic_session}`,
+    36,
+    45
+  );
+
+  doc.setTextColor(15, 23, 42);
+  doc.setFontSize(9);
+  doc.text(
+    `Colleges: ${report.summary.active_colleges} | Teachers: ${report.summary.total_teachers} | Students: ${report.summary.total_students} | Approved: ${report.summary.approved_submissions} | Pending Review: ${report.summary.pending_review_submissions} | District Pass %: ${report.summary.district_pass_percentage}%`,
+    36,
+    84
+  );
+
+  autoTable(doc, {
+    startY: 98,
+    head: [
+      ['Rank', 'Code', 'College Name', 'Tehsil', 'Status', 'Candidates', 'Appeared', 'Passed', 'Failed', 'Pass %'],
+    ],
+    body: report.college_rankings.map((c) => [
+      c.rank > 0 ? String(c.rank) : '—',
+      c.college_code,
+      c.college_name,
+      c.tehsil,
+      c.submission_status,
+      String(c.total_candidates),
+      String(c.total_appeared),
+      String(c.total_passed),
+      String(c.total_failed),
+      `${c.pass_percentage.toFixed(1)}%`,
+    ]),
+    styles: { fontSize: 8, cellPadding: 5 },
+    headStyles: { fillColor: [15, 41, 74], textColor: 255 },
+    alternateRowStyles: { fillColor: [248, 250, 252] },
+    margin: { left: 36, right: 36, bottom: 48 },
+  });
+
+  if (report.year_comparison.length > 0) {
+    const finalY = (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY || 220;
+    autoTable(doc, {
+      startY: finalY + 18,
+      head: [['Class Level', 'Colleges Reported', 'Candidates', 'Appeared', 'Absent', 'Passed', 'Failed', 'Pass %']],
+      body: report.year_comparison.map((y) => [
+        y.label,
+        String(y.colleges_reported),
+        String(y.total_candidates),
+        String(y.total_appeared),
+        String(y.total_absent),
+        String(y.total_passed),
+        String(y.total_failed),
+        `${y.pass_percentage.toFixed(1)}%`,
+      ]),
+      styles: { fontSize: 8, cellPadding: 5 },
+      headStyles: { fillColor: [21, 128, 61], textColor: 255 },
+      margin: { left: 36, right: 36, bottom: 48 },
+    });
+  }
+
+  const pageCount = doc.getNumberOfPages();
+  for (let i = 1; i <= pageCount; i++) {
+    doc.setPage(i);
+    doc.setFontSize(8);
+    doc.setTextColor(100, 116, 139);
+    doc.text('Designed by Saif Ullah Khan · HED Academic Wing, District Sargodha.', 36, pageHeight - 20);
+    doc.text(`Page ${i} of ${pageCount}`, pageWidth - 90, pageHeight - 20);
+  }
+
+  const safeTitle = (report.selected_exam_title || 'District_Report').replace(/[^a-zA-Z0-9_-]+/g, '_');
+  doc.save(`HED_Sargodha_${safeTitle}.pdf`);
+}
+
+export function downloadStudentImportTemplateExcel(sampleClassCode = 'FSC-1'): void {
+  const wb = XLSX.utils.book_new();
+  const rows = [
+    [
+      'roll_no',
+      'registration_no',
+      'student_name',
+      'father_name',
+      'class_code',
+      'section_name',
+      'enrolled_subjects',
+      'admission_year',
+    ],
+    [
+      '1001',
+      'SGD-2026-1001',
+      'Muhammad Bilal',
+      'Abdul Hameed',
+      sampleClassCode,
+      'A',
+      'ENG-101, URDU-101, PHY-101',
+      '2026',
+    ],
+  ];
+  const ws = XLSX.utils.aoa_to_sheet(rows);
+  XLSX.utils.book_append_sheet(wb, ws, 'Students_Import');
+  XLSX.writeFile(wb, 'HED_Sargodha_Student_Import_Template.xlsx');
+}
+
+export function exportCollegeStudentsExcel(
+  students: StudentRecord[],
+  collegeName: string,
+  subjects: SubjectRecord[]
+): void {
+  const wb = XLSX.utils.book_new();
+  const subjectCodeMap = new Map(subjects.map((s) => [s.subject_id, `${s.subject_code} (${s.subject_name})`]));
+  const header = [
+    'Roll No',
+    'Registration No',
+    'Student Name',
+    'Father Name',
+    'Class',
+    'Year',
+    'Section',
+    'Enrolled Subjects',
+    'Admission Year',
+    'Status',
+  ];
+  const rows = students.map((s) => [
+    s.roll_no,
+    s.registration_no || '',
+    s.student_name,
+    s.father_name || '',
+    s.class_name,
+    s.year_level === 2 ? 'Second Year' : 'First Year',
+    s.section_name || '',
+    s.enrolled_subject_ids.map((id) => subjectCodeMap.get(id) || id).join(', '),
+    s.admission_year || '',
+    s.is_active ? 'Active' : 'Inactive',
+  ]);
+  const ws = XLSX.utils.aoa_to_sheet([
+    ['Higher Education Department Punjab — District Sargodha'],
+    [`Student Roster — ${collegeName}`],
+    [`Exported At: ${new Date().toLocaleString('en-PK')}`],
+    [],
+    header,
+    ...rows,
+    [],
+    ['Designed by Saif Ullah Khan · HED Academic Wing, District Sargodha.'],
+  ]);
+  XLSX.utils.book_append_sheet(wb, ws, 'Students_Roster');
+  const safeName = collegeName.replace(/[^a-zA-Z0-9_-]+/g, '_');
+  XLSX.writeFile(wb, `${safeName}_Students_Roster.xlsx`);
+}
+
+export function exportCollegeConsolidationExcel(report: CollegeConsolidationReport, reportDate: string): void {
+  const wb = XLSX.utils.book_new();
+  const refNo = report.latest_submission?.college_submission_id || 'Draft Consolidation';
+  const workflowStatus =
+    report.workflow_status || report.latest_submission?.workflow_status || 'NOT_SUBMITTED';
+  const summarySheet = XLSX.utils.aoa_to_sheet([
+    ['Higher Education Department Punjab — District Sargodha'],
+    ['Consolidated College Examination Result Report'],
+    ['College', `${report.college.college_name} (${report.college.college_code})`],
+    ['Tehsil / District', `${report.college.tehsil} / ${report.college.district}`],
+    ['Examination', report.exam ? `${report.exam.exam_title} (${report.exam.exam_code})` : 'N/A'],
+    ['Academic Session', report.exam?.academic_session || ''],
+    ['Report Date', reportDate],
+    ['Submission Reference No.', refNo],
+    ['Workflow Status', workflowStatus],
+    ['Note', 'Unique registered students are counted distinctly per class/year and never summed across subjects.'],
+    [],
+    [
+      'Year Summary',
+      'Approved Subjects',
+      'Unique Registered Students',
+      'Subject Enrollments',
+      'Appeared',
+      'Absent',
+      'Passed',
+      'Failed',
+      'Pass %',
+    ],
+    ...report.year_summaries.map((y) => [
+      y.label,
+      y.approved_subjects_count,
+      y.unique_registered_students ?? 0,
+      y.total_candidates,
+      y.total_appeared,
+      y.total_absent,
+      y.total_passed,
+      y.total_failed,
+      y.pass_percentage,
+    ]),
+    [
+      'College Overall',
+      report.overall.approved_subjects_count,
+      report.overall.unique_registered_students ?? 0,
+      report.overall.total_candidates,
+      report.overall.total_appeared,
+      report.overall.total_absent,
+      report.overall.total_passed,
+      report.overall.total_failed,
+      report.overall.pass_percentage,
+    ],
+    [],
+    ['Designed by Saif Ullah Khan · HED Academic Wing, District Sargodha.'],
+  ]);
+  XLSX.utils.book_append_sheet(wb, summarySheet, 'College_Summary');
+
+  const subHeader = [
+    'Class',
+    'Subject Code',
+    'Subject Name',
+    'Teacher',
+    'Teacher Status',
+    'Registered',
+    'Appeared',
+    'Absent',
+    'Passed',
+    'Failed',
+    'Pass %',
+  ];
+  const mapRows = (rows: CollegeConsolidationReport['first_year_subjects']) =>
+    rows.map((r) => [
+      r.class_name,
+      r.subject_code,
+      r.subject_name,
+      r.teacher_name,
+      r.teacher_submission_status || 'CONTROLLER_APPROVED',
+      r.total_registered,
+      r.appeared,
+      r.absent,
+      r.passed,
+      r.failed,
+      r.pass_percentage,
+    ]);
+
+  XLSX.utils.book_append_sheet(
+    wb,
+    XLSX.utils.aoa_to_sheet([subHeader, ...mapRows(report.first_year_subjects)]),
+    'First_Year_HSSC_I'
+  );
+  XLSX.utils.book_append_sheet(
+    wb,
+    XLSX.utils.aoa_to_sheet([subHeader, ...mapRows(report.second_year_subjects)]),
+    'Second_Year_HSSC_II'
+  );
+
+  const safeCode = report.college.college_code.replace(/[^a-zA-Z0-9_-]+/g, '_');
+  XLSX.writeFile(wb, `${safeCode}_Consolidated_Result_${reportDate}.xlsx`);
+}
+
+function buildCollegeConsolidationPdfDoc(report: CollegeConsolidationReport, reportDate: string): jsPDF {
+  const doc = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'a4' });
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const refNo = report.latest_submission?.college_submission_id || 'Pending District Submission';
+  const wfStatus =
+    report.workflow_status || report.latest_submission?.workflow_status || 'NOT_SUBMITTED';
+
+  doc.setFillColor(15, 41, 74);
+  doc.rect(0, 0, pageWidth, 68, 'F');
+  doc.setTextColor(255, 255, 255);
+  doc.setFontSize(14);
+  doc.text('Higher Education Department Punjab — District Sargodha', 36, 26);
+  doc.setFontSize(10);
+  doc.text(
+    `${report.college.college_name} (${report.college.college_code}) · Tehsil ${report.college.tehsil} · Consolidated Exam Report`,
+    36,
+    46
+  );
+
+  doc.setTextColor(15, 23, 42);
+  doc.setFontSize(9);
+  doc.text(
+    `Exam: ${report.exam?.exam_title || 'N/A'} | Report Date: ${reportDate} | Reference: ${refNo} | Status: ${wfStatus}`,
+    36,
+    86
+  );
+  doc.setFontSize(8);
+  doc.setTextColor(71, 85, 105);
+  doc.text(
+    `Unique Registered Students — First Year: ${report.overall.first_year_registered_students ?? 0} | Second Year: ${report.overall.second_year_registered_students ?? 0} | College Total: ${report.overall.unique_registered_students ?? 0} (distinct students; never summed across subjects)`,
+    36,
+    99
+  );
+
+  autoTable(doc, {
+    startY: 110,
+    head: [
+      [
+        'Year Group',
+        'Approved Subjects',
+        'Unique Students',
+        'Subject Appeared',
+        'Subject Absent',
+        'Subject Passed',
+        'Subject Failed',
+        'Pass %',
+      ],
+    ],
+    body: [
+      ...report.year_summaries.map((y) => [
+        y.label,
+        String(y.approved_subjects_count),
+        String(y.unique_registered_students ?? 0),
+        String(y.total_appeared),
+        String(y.total_absent),
+        String(y.total_passed),
+        String(y.total_failed),
+        `${y.pass_percentage.toFixed(1)}%`,
+      ]),
+      [
+        'College Total',
+        String(report.overall.approved_subjects_count),
+        String(report.overall.unique_registered_students ?? 0),
+        String(report.overall.total_appeared),
+        String(report.overall.total_absent),
+        String(report.overall.total_passed),
+        String(report.overall.total_failed),
+        `${report.overall.pass_percentage.toFixed(1)}%`,
+      ],
+    ],
+    styles: { fontSize: 8, cellPadding: 5 },
+    headStyles: { fillColor: [15, 41, 74], textColor: 255 },
+    margin: { left: 36, right: 36, bottom: 48 },
+  });
+
+  const renderSubjectSection = (
+    title: string,
+    rows: CollegeConsolidationReport['first_year_subjects'],
+    color: [number, number, number]
+  ) => {
+    const startY = ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY || 180) + 20;
+    doc.setFontSize(10);
+    doc.setTextColor(15, 41, 74);
+    doc.text(title, 36, startY);
+    autoTable(doc, {
+      startY: startY + 8,
+      head: [
+        [
+          'Class',
+          'Subject',
+          'Teacher',
+          'Status',
+          'Registered',
+          'Appeared',
+          'Absent',
+          'Passed',
+          'Failed',
+          'Pass %',
+        ],
+      ],
+      body:
+        rows.length > 0
+          ? rows.map((r) => [
+              r.class_name,
+              `${r.subject_code} - ${r.subject_name}`,
+              r.teacher_name,
+              r.teacher_submission_status || 'CONTROLLER_APPROVED',
+              String(r.total_registered),
+              String(r.appeared),
+              String(r.absent),
+              String(r.passed),
+              String(r.failed),
+              `${r.pass_percentage.toFixed(1)}%`,
+            ])
+          : [['—', 'No approved subject results recorded yet', '—', '—', '0', '0', '0', '0', '0', '0.0%']],
+      styles: { fontSize: 8, cellPadding: 4 },
+      headStyles: { fillColor: color, textColor: 255 },
+      alternateRowStyles: { fillColor: [248, 250, 252] },
+      margin: { left: 36, right: 36, bottom: 48 },
+    });
+  };
+
+  renderSubjectSection('First Year (HSSC-I) Subject-Wise Results', report.first_year_subjects, [21, 128, 61]);
+  renderSubjectSection('Second Year (HSSC-II) Subject-Wise Results', report.second_year_subjects, [15, 41, 74]);
+
+  const pageCount = doc.getNumberOfPages();
+  for (let i = 1; i <= pageCount; i++) {
+    doc.setPage(i);
+    doc.setFontSize(8);
+    doc.setTextColor(100, 116, 139);
+    doc.text('Designed by Saif Ullah Khan · HED Academic Wing, District Sargodha.', 36, pageHeight - 20);
+    doc.text(`Page ${i} of ${pageCount}`, pageWidth - 90, pageHeight - 20);
+  }
+
+  return doc;
+}
+
+export function buildCollegeConsolidationPdfBlobUrl(
+  report: CollegeConsolidationReport,
+  reportDate: string
+): string {
+  const doc = buildCollegeConsolidationPdfDoc(report, reportDate);
+  const blob = doc.output('blob');
+  return URL.createObjectURL(blob);
+}
+
+export function exportCollegeConsolidationPdf(report: CollegeConsolidationReport, reportDate: string): void {
+  const doc = buildCollegeConsolidationPdfDoc(report, reportDate);
+  const safeCode = report.college.college_code.replace(/[^a-zA-Z0-9_-]+/g, '_');
+  doc.save(`${safeCode}_Consolidated_Result_${reportDate}.pdf`);
+}
+
+export function exportFormResponsesExcel(
+  data: FormResponsesListResponse,
+  format: 'xlsx' | 'csv' = 'xlsx'
+): void {
+  const { form, analytics, submissions } = data;
+  const inputFields = form.fields.filter(
+    (f) => f.field_type !== 'INSTRUCTIONS' && f.field_type !== 'SECTION_HEADING'
+  );
+
+  const header = [
+    'Submission ID',
+    'Status',
+    'Version',
+    'Respondent Name',
+    'Username',
+    'Role',
+    'College',
+    'Submitted At',
+    ...inputFields.map((f) => f.label),
+  ];
+
+  const rows = submissions.map((s) => [
+    s.form_submission_id,
+    s.status,
+    `v${s.form_version}`,
+    s.submitted_by_name,
+    s.submitted_by_username,
+    s.submitted_by_role,
+    s.college_name || form.owner_college_name || 'District',
+    s.submitted_at ? s.submitted_at.slice(0, 19).replace('T', ' ') : 'Draft',
+    ...inputFields.map((f) => s.answers[f.field_key]?.value_text || ''),
+  ]);
+
+  const safeTitle = form.title.replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 48);
+
+  if (format === 'csv') {
+    const csvLines = [header, ...rows].map((row) =>
+      row.map((cell) => `"${String(cell ?? '').replace(/"/g, '""')}"`).join(',')
+    );
+    const blob = new Blob([csvLines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${safeTitle}_Responses.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+    return;
+  }
+
+  const wb = XLSX.utils.book_new();
+  const summarySheet = XLSX.utils.aoa_to_sheet([
+    ['Higher Education Department Punjab — District Sargodha'],
+    [`Dynamic Form Analytics Report: ${form.title}`],
+    ['Form ID', form.form_id],
+    ['Scope Level', form.scope_level],
+    ['Status / Version', `${form.status} (v${form.version})`],
+    ['Deadline', form.deadline_at || 'No deadline'],
+    ['Generated At', new Date().toLocaleString('en-PK')],
+    [],
+    ['Total Assigned', analytics.total_assigned],
+    ['Total Submitted', analytics.total_submitted],
+    ['Total Drafts', analytics.total_drafts],
+    ['Total Pending', analytics.total_pending],
+    ['Completion Rate %', `${analytics.submission_percentage}%`],
+    [],
+    ['Designed by Saif Ullah Khan · HED Academic Wing, District Sargodha.'],
+  ]);
+  XLSX.utils.book_append_sheet(wb, summarySheet, 'Summary');
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([header, ...rows]), 'Responses');
+
+  if (analytics.college_stats.length > 0) {
+    XLSX.utils.book_append_sheet(
+      wb,
+      XLSX.utils.aoa_to_sheet([
+        ['College Code', 'College Name', 'Tehsil', 'Status', 'Submitted Count', 'Draft Count', 'Last Submitted At'],
+        ...analytics.college_stats.map((c) => [
+          c.college_code,
+          c.college_name,
+          c.tehsil,
+          c.status,
+          c.submitted_count,
+          c.draft_count,
+          c.last_submitted_at || '—',
+        ]),
+      ]),
+      'College_Stats'
+    );
+  }
+
+  XLSX.writeFile(wb, `${safeTitle}_Responses.xlsx`);
+}
+
+export function exportFormResponsesPdf(data: FormResponsesListResponse): void {
+  const { form, analytics, submissions } = data;
+  const doc = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'a4' });
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+
+  doc.setFillColor(15, 41, 74);
+  doc.rect(0, 0, pageWidth, 64, 'F');
+  doc.setTextColor(255, 255, 255);
+  doc.setFontSize(14);
+  doc.text('Higher Education Department Punjab — District Sargodha', 36, 25);
+  doc.setFontSize(10);
+  doc.text(`Form Report: ${form.title} (${form.scope_level} · v${form.version} · ${form.status})`, 36, 44);
+
+  doc.setTextColor(15, 23, 42);
+  doc.setFontSize(9);
+  doc.text(
+    `Assigned: ${analytics.total_assigned} | Submitted: ${analytics.total_submitted} | Pending: ${analytics.total_pending} | Completion: ${analytics.submission_percentage}%`,
+    36,
+    82
+  );
+
+  const previewFields = form.fields
+    .filter((f) => f.field_type !== 'INSTRUCTIONS' && f.field_type !== 'SECTION_HEADING')
+    .slice(0, 6);
+
+  autoTable(doc, {
+    startY: 96,
+    head: [['Submission ID', 'Respondent', 'College', 'Status', 'Submitted At', ...previewFields.map((f) => f.label)]],
+    body:
+      submissions.length > 0
+        ? submissions.map((s) => [
+            s.form_submission_id,
+            s.submitted_by_name,
+            s.college_name || form.owner_college_name || 'District',
+            `${s.status} (v${s.form_version})`,
+            s.submitted_at ? s.submitted_at.slice(0, 16).replace('T', ' ') : 'Draft',
+            ...previewFields.map((f) => String(s.answers[f.field_key]?.value_text || '—').slice(0, 40)),
+          ])
+        : [['—', 'No responses recorded', '—', '—', '—', ...previewFields.map(() => '—')]],
+    styles: { fontSize: 8, cellPadding: 4 },
+    headStyles: { fillColor: [15, 41, 74], textColor: 255 },
+    alternateRowStyles: { fillColor: [248, 250, 252] },
+    margin: { left: 36, right: 36, bottom: 44 },
+  });
+
+  const pageCount = doc.getNumberOfPages();
+  for (let i = 1; i <= pageCount; i++) {
+    doc.setPage(i);
+    doc.setFontSize(8);
+    doc.setTextColor(100, 116, 139);
+    doc.text('Designed by Saif Ullah Khan · HED Academic Wing, District Sargodha.', 36, pageHeight - 20);
+    doc.text(`Page ${i} of ${pageCount}`, pageWidth - 90, pageHeight - 20);
+  }
+
+  const safeTitle = form.title.replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 48);
+  doc.save(`${safeTitle}_Responses.pdf`);
+}
+
+function downloadCsvRows(filename: string, header: string[], rows: Array<Array<string | number>>): void {
+  const csvLines = [header, ...rows].map((row) =>
+    row.map((cell) => `"${String(cell ?? '').replace(/"/g, '""')}"`).join(',')
+  );
+  const blob = new Blob(['\uFEFF' + csvLines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
+function resolveCollegeDisplay(report: ComprehensiveAnalyticsReport): string {
+  if (report.viewer.college_name) return report.viewer.college_name;
+  if (report.applied_filters.college_id) {
+    const found = report.filter_options.colleges.find(
+      (c) => c.college_id === report.applied_filters.college_id
+    );
+    if (found) return `${found.college_name} (${found.college_code})`;
+  }
+  return report.scope === 'DISTRICT' ? 'All District Sargodha Colleges' : 'College Scope';
+}
+
+export function exportComprehensiveReportExcel(
+  report: ComprehensiveAnalyticsReport,
+  format: 'xlsx' | 'csv' = 'xlsx',
+  customTitle?: string
+): void {
+  const scopeDefaultTitle =
+    report.scope === 'TEACHER'
+      ? 'Teacher Subject Results & Marks Report'
+      : report.scope === 'COLLEGE'
+        ? 'College Controller Academic & Consolidation Report'
+        : 'District Sargodha Examination & Analytics Report';
+  const reportTitle = customTitle || scopeDefaultTitle;
+  const examLabel = report.selected_exam
+    ? `${report.selected_exam.exam_title} (${report.selected_exam.exam_code} · ${report.selected_exam.academic_session})`
+    : 'All Examinations';
+  const collegeDisplay = resolveCollegeDisplay(report);
+  const safeBase = reportTitle.replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 48);
+
+  if (format === 'csv') {
+    if (report.scope === 'TEACHER' || (report.student_results.length > 0 && report.applied_filters.subject_id)) {
+      const header = [
+        'Roll No',
+        'Student Name',
+        'Father Name',
+        'Class',
+        'Subject',
+        'Marks Obtained',
+        'Max Marks',
+        'Pass Marks',
+        'Status',
+        'Submission Status',
+        'Remark',
+      ];
+      const rows = report.student_results.map((r) => [
+        r.roll_no,
+        r.student_name,
+        r.father_name,
+        r.class_name,
+        `${r.subject_code ? `${r.subject_code} - ` : ''}${r.subject_name}`,
+        r.is_absent ? 'ABSENT' : r.marks_obtained ?? '',
+        r.max_marks,
+        r.pass_marks,
+        r.computed_status,
+        r.submission_status,
+        r.teacher_remark,
+      ]);
+      downloadCsvRows(`${safeBase}_Student_Marks.csv`, header, rows);
+      return;
+    }
+
+    if (report.scope === 'DISTRICT' && report.college_performance.length > 0) {
+      const header = [
+        'Rank',
+        'College Code',
+        'College Name',
+        'Tehsil',
+        'Unique Students',
+        'Appeared',
+        'Absent',
+        'Passed',
+        'Failed',
+        'Pass %',
+        'Approved Subjects',
+        'Total Assigned',
+        'District Status',
+        'Submission Ref',
+      ];
+      const rows = report.college_performance.map((c) => [
+        c.rank,
+        c.college_code,
+        c.college_name,
+        c.tehsil,
+        c.unique_registered_students,
+        c.appeared,
+        c.absent,
+        c.passed,
+        c.failed,
+        c.pass_percentage,
+        c.approved_subjects,
+        c.total_assigned_subjects,
+        c.district_status,
+        c.submission_ref || '',
+      ]);
+      downloadCsvRows(`${safeBase}_College_Performance.csv`, header, rows);
+      return;
+    }
+
+    const header = [
+      'Examination',
+      'College',
+      'Class',
+      'Year Level',
+      'Subject',
+      'Teacher',
+      'Total Students',
+      'Appeared',
+      'Absent',
+      'Passed',
+      'Failed',
+      'Pass %',
+      'Avg Marks',
+      'Status',
+    ];
+    const rows = report.subject_performance.map((s) => [
+      s.exam_title,
+      s.college_name,
+      s.class_name,
+      s.year_level === 2 ? 'Second Year' : 'First Year',
+      s.subject_name,
+      s.teacher_name,
+      s.total_students,
+      s.appeared,
+      s.absent,
+      s.passed,
+      s.failed,
+      s.pass_percentage,
+      s.average_marks ?? '',
+      s.workflow_status,
+    ]);
+    downloadCsvRows(`${safeBase}_Subject_Performance.csv`, header, rows);
+    return;
+  }
+
+  const wb = XLSX.utils.book_new();
+  const generatedStr = new Date(report.generated_at || Date.now()).toLocaleString('en-PK');
+  const summaryRows = [
+    ['Higher Education Department Punjab · HED Academic Wing'],
+    ['District Sargodha'],
+    [reportTitle],
+    [],
+    ['Examination', examLabel],
+    ['College / Scope', collegeDisplay],
+    ['Generated By', `${report.viewer.full_name} (${report.viewer.role})`],
+    ['Generated At', generatedStr],
+    ['Tehsil Filter', report.applied_filters.tehsil || 'All Tehsils'],
+    ['Status Filter', report.applied_filters.status || 'All Statuses'],
+    [],
+    ['Summary Metric', 'Value'],
+    ['Unique Registered / Evaluated Students', report.kpis.unique_students],
+    ['Total Subject Appearances', report.kpis.total_appeared],
+    ['Total Absent', report.kpis.total_absent],
+    ['Total Passed', report.kpis.total_passed],
+    ['Total Failed', report.kpis.total_failed],
+    ['Overall Pass Percentage', `${report.kpis.pass_percentage}%`],
+    ['Total Submissions', report.kpis.total_submissions],
+    ['Approved / Accepted', report.kpis.approved_or_accepted],
+    ['Pending Actions / Forms', report.kpis.pending_count],
+    ['Forms Completion Rate', `${report.kpis.forms_completion_percentage}%`],
+    [],
+    ['Designed by Saif Ullah Khan · HED Academic Wing, District Sargodha.'],
+  ];
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(summaryRows), 'Summary');
+
+  if (report.college_performance.length > 0) {
+    XLSX.utils.book_append_sheet(
+      wb,
+      XLSX.utils.aoa_to_sheet([
+        [
+          'Rank',
+          'Code',
+          'College Name',
+          'Tehsil',
+          'Unique Students',
+          '1st Year',
+          '2nd Year',
+          'Appeared',
+          'Absent',
+          'Passed',
+          'Failed',
+          'Pass %',
+          'Approved Subjects',
+          'Assigned Subjects',
+          'District Status',
+          'Submission Ref',
+        ],
+        ...report.college_performance.map((c) => [
+          c.rank,
+          c.college_code,
+          c.college_name,
+          c.tehsil,
+          c.unique_registered_students,
+          c.first_year_students,
+          c.second_year_students,
+          c.appeared,
+          c.absent,
+          c.passed,
+          c.failed,
+          c.pass_percentage,
+          c.approved_subjects,
+          c.total_assigned_subjects,
+          c.district_status,
+          c.submission_ref || '',
+        ]),
+      ]),
+      'College_Rankings'
+    );
+  }
+
+  XLSX.utils.book_append_sheet(
+    wb,
+    XLSX.utils.aoa_to_sheet([
+      ['Year Level', 'Unique Students', 'Subject Sheets', 'Appeared', 'Absent', 'Passed', 'Failed', 'Pass %'],
+      [
+        report.year_comparison.first_year.label,
+        report.year_comparison.first_year.unique_students,
+        report.year_comparison.first_year.subject_entries,
+        report.year_comparison.first_year.appeared,
+        report.year_comparison.first_year.absent,
+        report.year_comparison.first_year.passed,
+        report.year_comparison.first_year.failed,
+        report.year_comparison.first_year.pass_percentage,
+      ],
+      [
+        report.year_comparison.second_year.label,
+        report.year_comparison.second_year.unique_students,
+        report.year_comparison.second_year.subject_entries,
+        report.year_comparison.second_year.appeared,
+        report.year_comparison.second_year.absent,
+        report.year_comparison.second_year.passed,
+        report.year_comparison.second_year.failed,
+        report.year_comparison.second_year.pass_percentage,
+      ],
+    ]),
+    'Year_Comparison'
+  );
+
+  if (report.subject_performance.length > 0) {
+    XLSX.utils.book_append_sheet(
+      wb,
+      XLSX.utils.aoa_to_sheet([
+        [
+          'Exam',
+          'College',
+          'Class',
+          'Year',
+          'Subject Code',
+          'Subject',
+          'Teacher',
+          'Students',
+          'Appeared',
+          'Absent',
+          'Passed',
+          'Failed',
+          'Pass %',
+          'Avg Marks',
+          'Highest',
+          'Lowest',
+          'Status',
+        ],
+        ...report.subject_performance.map((s) => [
+          s.exam_title,
+          s.college_name,
+          s.class_name,
+          s.year_level === 2 ? 'Second Year' : 'First Year',
+          s.subject_code,
+          s.subject_name,
+          s.teacher_name,
+          s.total_students,
+          s.appeared,
+          s.absent,
+          s.passed,
+          s.failed,
+          s.pass_percentage,
+          s.average_marks ?? '',
+          s.highest_marks ?? '',
+          s.lowest_marks ?? '',
+          s.workflow_status,
+        ]),
+      ]),
+      'Subject_Performance'
+    );
+  }
+
+  if (report.teacher_progress.length > 0) {
+    XLSX.utils.book_append_sheet(
+      wb,
+      XLSX.utils.aoa_to_sheet([
+        [
+          'Teacher',
+          'Designation',
+          'College',
+          'Exam',
+          'Class',
+          'Subject',
+          'Status',
+          'Version',
+          'Students',
+          'Appeared',
+          'Passed',
+          'Failed',
+          'Pass %',
+          'Submitted At',
+          'Remarks',
+        ],
+        ...report.teacher_progress.map((t) => [
+          t.teacher_name,
+          t.designation,
+          t.college_name,
+          t.exam_title,
+          t.class_name,
+          t.subject_name,
+          t.workflow_status,
+          t.version_no,
+          t.total_students,
+          t.appeared,
+          t.passed,
+          t.failed,
+          t.pass_percentage,
+          t.submitted_at || '',
+          t.remarks,
+        ]),
+      ]),
+      'Teacher_Progress'
+    );
+  }
+
+  if (report.student_results.length > 0) {
+    XLSX.utils.book_append_sheet(
+      wb,
+      XLSX.utils.aoa_to_sheet([
+        [
+          'Roll No',
+          'Student Name',
+          'Father Name',
+          'College',
+          'Class',
+          'Subject',
+          'Marks Obtained',
+          'Max Marks',
+          'Pass Marks',
+          'Status',
+          'Submission Status',
+          'Teacher Remark',
+        ],
+        ...report.student_results.map((r) => [
+          r.roll_no,
+          r.student_name,
+          r.father_name,
+          r.college_name,
+          r.class_name,
+          r.subject_name,
+          r.is_absent ? 'ABSENT' : r.marks_obtained ?? '',
+          r.max_marks,
+          r.pass_marks,
+          r.computed_status,
+          r.submission_status,
+          r.teacher_remark,
+        ]),
+      ]),
+      'Student_Marks'
+    );
+  }
+
+  if (report.exam_history.length > 0) {
+    XLSX.utils.book_append_sheet(
+      wb,
+      XLSX.utils.aoa_to_sheet([
+        [
+          'Exam Code',
+          'Title',
+          'Type',
+          'Session',
+          'Status',
+          'Colleges Submitted',
+          'Accepted',
+          'Returned',
+          'Appeared',
+          'Passed',
+          'Pass %',
+        ],
+        ...report.exam_history.map((e) => [
+          e.exam_code,
+          e.exam_title,
+          e.exam_type,
+          e.academic_session,
+          e.status,
+          e.colleges_submitted,
+          e.colleges_accepted,
+          e.colleges_returned,
+          e.total_appeared,
+          e.total_passed,
+          e.pass_percentage,
+        ]),
+      ]),
+      'Exam_History'
+    );
+  }
+
+  if (report.form_reports.length > 0) {
+    XLSX.utils.book_append_sheet(
+      wb,
+      XLSX.utils.aoa_to_sheet([
+        ['Form Title', 'Scope', 'Status', 'Mandatory', 'Deadline', 'Assigned', 'Submitted', 'Drafts', 'Pending', 'Completion %'],
+        ...report.form_reports.map((f) => [
+          f.title,
+          f.scope_level,
+          f.status,
+          f.is_mandatory ? 'Yes' : 'No',
+          f.deadline_at || '—',
+          f.total_assigned,
+          f.total_submitted,
+          f.total_drafts,
+          f.total_pending,
+          f.completion_percentage,
+        ]),
+      ]),
+      'Dynamic_Forms'
+    );
+  }
+
+  if (report.pending_items.length > 0) {
+    XLSX.utils.book_append_sheet(
+      wb,
+      XLSX.utils.aoa_to_sheet([
+        ['Type', 'Title', 'Context', 'Assigned To', 'College', 'Status', 'Deadline'],
+        ...report.pending_items.map((p) => [
+          p.item_type,
+          p.title,
+          p.context,
+          p.assigned_to,
+          p.college_name,
+          p.status,
+          p.deadline || '—',
+        ]),
+      ]),
+      'Pending_Data'
+    );
+  }
+
+  XLSX.writeFile(wb, `HED_Sargodha_${safeBase}.xlsx`);
+}
+
+export function exportComprehensiveReportPdf(
+  report: ComprehensiveAnalyticsReport,
+  customTitle?: string
+): void {
+  const doc = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'a4' });
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+
+  const reportTitle =
+    customTitle ||
+    (report.scope === 'TEACHER'
+      ? 'Official Teacher Subject Result & Marks Report'
+      : report.scope === 'COLLEGE'
+        ? 'Official College Controller Academic & Consolidation Report'
+        : 'Official District Sargodha Examination & Analytics Report');
+
+  const examText = report.selected_exam
+    ? `${report.selected_exam.exam_title} (${report.selected_exam.exam_code} · Session ${report.selected_exam.academic_session} · ${report.selected_exam.status})`
+    : 'All Recorded Examinations';
+  const collegeText = resolveCollegeDisplay(report);
+  const generatedText = new Date(report.generated_at || Date.now()).toLocaleString('en-PK');
+
+  // Official Government Navy Banner
+  doc.setFillColor(15, 41, 74);
+  doc.rect(0, 0, pageWidth, 72, 'F');
+  doc.setFillColor(21, 128, 61);
+  doc.rect(0, 72, pageWidth, 4, 'F');
+
+  doc.setTextColor(255, 255, 255);
+  doc.setFontSize(13);
+  doc.text('Higher Education Department Punjab · HED Academic Wing', 36, 25);
+  doc.setFontSize(11);
+  doc.text(`District Sargodha — ${reportTitle}`, 36, 44);
+  doc.setFontSize(8.5);
+  doc.setTextColor(226, 232, 240);
+  doc.text(`Generated: ${generatedText} · Prepared By: ${report.viewer.full_name} (${report.viewer.role})`, 36, 61);
+
+  // Examination & College Metadata Grid
+  autoTable(doc, {
+    startY: 88,
+    head: [['Report Metadata', 'Official Value', 'Active Scope & Filters', 'Applied Setting']],
+    body: [
+      ['Examination', examText, 'College / Scope', collegeText],
+      [
+        'District',
+        'District Sargodha, Punjab',
+        'Tehsil / Status',
+        `${report.applied_filters.tehsil || 'All Tehsils'} · ${report.applied_filters.status || 'All Statuses'}`,
+      ],
+      [
+        'Unique Students',
+        String(report.kpis.unique_students),
+        'Date Window',
+        report.applied_filters.date_from || report.applied_filters.date_to
+          ? `${report.applied_filters.date_from || '...'} to ${report.applied_filters.date_to || '...'}`
+          : 'All Dates',
+      ],
+    ],
+    styles: { fontSize: 8, cellPadding: 4 },
+    headStyles: { fillColor: [241, 245, 249], textColor: [15, 41, 74], fontStyle: 'bold' },
+    margin: { left: 36, right: 36, bottom: 54 },
+  });
+
+  const getNextY = (fallback = 170) =>
+    ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY || fallback) + 16;
+
+  // Executive KPI Summary Table
+  autoTable(doc, {
+    startY: getNextY(),
+    head: [
+      [
+        'Unique Students',
+        'Subject Appearances',
+        'Passed',
+        'Failed',
+        'Absent',
+        'Overall Pass %',
+        'Submissions',
+        'Approved / Accepted',
+        'Pending Items',
+        'Forms Completion',
+      ],
+    ],
+    body: [
+      [
+        String(report.kpis.unique_students),
+        String(report.kpis.total_appeared),
+        String(report.kpis.total_passed),
+        String(report.kpis.total_failed),
+        String(report.kpis.total_absent),
+        `${report.kpis.pass_percentage.toFixed(1)}%`,
+        String(report.kpis.total_submissions),
+        String(report.kpis.approved_or_accepted),
+        String(report.kpis.pending_count),
+        `${report.kpis.forms_completion_percentage.toFixed(1)}%`,
+      ],
+    ],
+    styles: { fontSize: 8, cellPadding: 5, halign: 'center' },
+    headStyles: { fillColor: [15, 41, 74], textColor: 255 },
+    margin: { left: 36, right: 36, bottom: 54 },
+  });
+
+  // First Year vs Second Year Comparison
+  if (report.year_comparison.first_year.subject_entries > 0 || report.year_comparison.second_year.subject_entries > 0) {
+    autoTable(doc, {
+      startY: getNextY(),
+      head: [['Class Level', 'Unique Students', 'Subject Sheets', 'Appeared', 'Absent', 'Passed', 'Failed', 'Pass %']],
+      body: [
+        [
+          report.year_comparison.first_year.label,
+          String(report.year_comparison.first_year.unique_students),
+          String(report.year_comparison.first_year.subject_entries),
+          String(report.year_comparison.first_year.appeared),
+          String(report.year_comparison.first_year.absent),
+          String(report.year_comparison.first_year.passed),
+          String(report.year_comparison.first_year.failed),
+          `${report.year_comparison.first_year.pass_percentage.toFixed(1)}%`,
+        ],
+        [
+          report.year_comparison.second_year.label,
+          String(report.year_comparison.second_year.unique_students),
+          String(report.year_comparison.second_year.subject_entries),
+          String(report.year_comparison.second_year.appeared),
+          String(report.year_comparison.second_year.absent),
+          String(report.year_comparison.second_year.passed),
+          String(report.year_comparison.second_year.failed),
+          `${report.year_comparison.second_year.pass_percentage.toFixed(1)}%`,
+        ],
+      ],
+      styles: { fontSize: 8, cellPadding: 4 },
+      headStyles: { fillColor: [21, 128, 61], textColor: 255 },
+      margin: { left: 36, right: 36, bottom: 54 },
+    });
+  }
+
+  // District College Rankings
+  if (report.scope === 'DISTRICT' && report.college_performance.length > 0) {
+    autoTable(doc, {
+      startY: getNextY(),
+      head: [['Rank', 'Code', 'College Name', 'Tehsil', 'Unique Students', 'Appeared', 'Passed', 'Failed', 'Pass %', 'Status']],
+      body: report.college_performance.map((c) => [
+        String(c.rank),
+        c.college_code,
+        c.college_name,
+        c.tehsil,
+        String(c.unique_registered_students),
+        String(c.appeared),
+        String(c.passed),
+        String(c.failed),
+        `${c.pass_percentage.toFixed(1)}%`,
+        c.district_status,
+      ]),
+      styles: { fontSize: 8, cellPadding: 4 },
+      headStyles: { fillColor: [15, 41, 74], textColor: 255 },
+      alternateRowStyles: { fillColor: [248, 250, 252] },
+      margin: { left: 36, right: 36, bottom: 54 },
+    });
+  }
+
+  // Subject Performance Table
+  if (report.subject_performance.length > 0) {
+    autoTable(doc, {
+      startY: getNextY(),
+      head: [['Class', 'Subject', 'Teacher', 'College', 'Appeared', 'Absent', 'Passed', 'Failed', 'Avg Marks', 'Pass %', 'Status']],
+      body: report.subject_performance.map((s) => [
+        s.class_name,
+        `${s.subject_code ? `${s.subject_code} ` : ''}${s.subject_name}`,
+        s.teacher_name,
+        s.college_name,
+        String(s.appeared),
+        String(s.absent),
+        String(s.passed),
+        String(s.failed),
+        s.average_marks !== null ? String(s.average_marks) : '—',
+        `${s.pass_percentage.toFixed(1)}%`,
+        s.workflow_status,
+      ]),
+      styles: { fontSize: 7.5, cellPadding: 4 },
+      headStyles: { fillColor: [15, 41, 74], textColor: 255 },
+      alternateRowStyles: { fillColor: [248, 250, 252] },
+      margin: { left: 36, right: 36, bottom: 54 },
+    });
+  }
+
+  // Teacher Progress Table (Controller & District)
+  if (report.scope !== 'TEACHER' && report.teacher_progress.length > 0) {
+    autoTable(doc, {
+      startY: getNextY(),
+      head: [['Teacher', 'Class', 'Subject', 'Exam', 'Status', 'Version', 'Appeared', 'Passed', 'Pass %', 'Submitted At']],
+      body: report.teacher_progress.slice(0, 60).map((t) => [
+        t.teacher_name,
+        t.class_name,
+        t.subject_name,
+        t.exam_title,
+        t.workflow_status,
+        t.version_no > 0 ? `v${t.version_no}` : '—',
+        String(t.appeared),
+        String(t.passed),
+        `${t.pass_percentage.toFixed(1)}%`,
+        t.submitted_at ? t.submitted_at.slice(0, 10) : 'Pending',
+      ]),
+      styles: { fontSize: 7.5, cellPadding: 4 },
+      headStyles: { fillColor: [30, 58, 138], textColor: 255 },
+      alternateRowStyles: { fillColor: [248, 250, 252] },
+      margin: { left: 36, right: 36, bottom: 54 },
+    });
+  }
+
+  // Individual Student Marks (Teacher always; Controller when records <= 150 or subject filtered)
+  if (
+    report.student_results.length > 0 &&
+    (report.scope === 'TEACHER' || report.applied_filters.subject_id || report.student_results.length <= 120)
+  ) {
+    autoTable(doc, {
+      startY: getNextY(),
+      head: [['Roll No', 'Student Name', 'Father Name', 'Class', 'Subject', 'Marks', 'Max', 'Pass', 'Result', 'Remark']],
+      body: report.student_results.slice(0, 250).map((r) => [
+        r.roll_no,
+        r.student_name,
+        r.father_name || '—',
+        r.class_name,
+        r.subject_name,
+        r.is_absent ? 'ABSENT' : String(r.marks_obtained ?? '—'),
+        String(r.max_marks),
+        String(r.pass_marks),
+        r.computed_status,
+        r.teacher_remark || '—',
+      ]),
+      styles: { fontSize: 7.5, cellPadding: 3.5 },
+      headStyles: { fillColor: [21, 128, 61], textColor: 255 },
+      alternateRowStyles: { fillColor: [248, 250, 252] },
+      margin: { left: 36, right: 36, bottom: 54 },
+    });
+  }
+
+  // Dynamic Forms Summary (Controller & District)
+  if (report.scope !== 'TEACHER' && report.form_reports.length > 0) {
+    autoTable(doc, {
+      startY: getNextY(),
+      head: [['Dynamic Form Title', 'Scope', 'Status', 'Mandatory', 'Assigned', 'Submitted', 'Pending', 'Completion %']],
+      body: report.form_reports.map((f) => [
+        f.title,
+        f.scope_level,
+        f.status,
+        f.is_mandatory ? 'Mandatory' : 'Optional',
+        String(f.total_assigned),
+        String(f.total_submitted),
+        String(f.total_pending),
+        `${f.completion_percentage.toFixed(1)}%`,
+      ]),
+      styles: { fontSize: 8, cellPadding: 4 },
+      headStyles: { fillColor: [15, 41, 74], textColor: 255 },
+      margin: { left: 36, right: 36, bottom: 54 },
+    });
+  }
+
+  // Official Verification & Signatures Block
+  let sigY = getNextY(pageHeight - 160);
+  if (sigY + 95 > pageHeight - 36) {
+    doc.addPage();
+    sigY = 54;
+  }
+
+  doc.setDrawColor(203, 213, 225);
+  doc.setFillColor(248, 250, 252);
+  doc.roundedRect(36, sigY, pageWidth - 72, 82, 4, 4, 'FD');
+
+  doc.setTextColor(15, 41, 74);
+  doc.setFontSize(9);
+  doc.text('OFFICIAL VERIFICATION & SIGNATURES', 48, sigY + 18);
+
+  const colW = (pageWidth - 96) / 3;
+  const sigLabels =
+    report.scope === 'TEACHER'
+      ? ['Subject Teacher Signature & Date', 'Controller of Examinations Verification', 'Principal Countersignature & Stamp']
+      : report.scope === 'COLLEGE'
+        ? ['Prepared By (Data / Exam Clerk)', 'College Controller of Examinations', 'Principal Signature & Official Stamp']
+        : ['Prepared By (District MIS Cell)', 'District Focal Person Verification', 'Director Colleges / Competent Authority'];
+
+  sigLabels.forEach((lbl, idx) => {
+    const x = 48 + idx * colW;
+    doc.setDrawColor(100, 116, 139);
+    doc.line(x, sigY + 56, x + colW - 24, sigY + 56);
+    doc.setFontSize(8);
+    doc.setTextColor(51, 65, 85);
+    doc.text(lbl, x, sigY + 70);
+  });
+
+  // Page numbers & attribution footer on every page
+  const pageCount = doc.getNumberOfPages();
+  for (let i = 1; i <= pageCount; i++) {
+    doc.setPage(i);
+    doc.setFontSize(8);
+    doc.setTextColor(100, 116, 139);
+    doc.text('Designed by Saif Ullah Khan · HED Academic Wing, District Sargodha.', 36, pageHeight - 18);
+    doc.text(`Page ${i} of ${pageCount}`, pageWidth - 92, pageHeight - 18);
+  }
+
+  const safeBase = reportTitle.replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 48);
+  doc.save(`HED_Sargodha_${safeBase}.pdf`);
+}
+
+
+

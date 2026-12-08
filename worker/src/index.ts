@@ -1,0 +1,266 @@
+import { forwardToGas, type WorkerEnv } from './gasProxy';
+
+const STATIC_ROUTE_ACTION_MAP: Record<string, string> = {
+  'GET /api/auth/bootstrap-status': 'auth.bootstrapStatus',
+  'POST /api/auth/claim-admin': 'auth.claimAdmin',
+  'POST /api/auth/login': 'auth.login',
+  'POST /api/auth/logout': 'auth.logout',
+  'GET /api/auth/me': 'auth.me',
+  'POST /api/auth/change-password': 'auth.changePassword',
+  'GET /api/dashboard/summary': 'dashboard.summary',
+  'GET /api/colleges': 'colleges.list',
+  'POST /api/colleges': 'colleges.create',
+  'GET /api/classes': 'classes.list',
+  'POST /api/classes': 'classes.create',
+  'GET /api/subjects': 'subjects.list',
+  'POST /api/subjects': 'subjects.create',
+  'GET /api/examinations': 'examinations.list',
+  'POST /api/examinations': 'examinations.create',
+  'GET /api/district/analytics': 'district.analytics',
+  'GET /api/workflow/audit-trail': 'workflow.auditTrail',
+  'GET /api/settings': 'settings.list',
+  'PUT /api/settings': 'settings.update',
+  'GET /api/backups': 'backups.list',
+  'POST /api/backups/run': 'backups.run',
+  'POST /api/backups/run-daily': 'backups.runDaily',
+  'GET /api/governance/security-status': 'governance.securityStatus',
+  'GET /api/notifications': 'notifications.list',
+  'POST /api/notifications/read-all': 'notifications.markAllRead',
+  'POST /api/notifications/check-deadlines': 'notifications.checkDeadlines',
+  'GET /api/audit-logs': 'audit.list',
+  'GET /api/users': 'users.list',
+  'POST /api/users': 'users.create',
+  'GET /api/sessions/active': 'sessions.active',
+  'GET /api/system/gas-status': 'system.gasStatus',
+  'POST /api/system/bootstrap-sheets': 'system.bootstrapSheets',
+  'GET /api/controller/profile': 'controller.profile',
+  'GET /api/controller/teachers': 'controller.teachers.list',
+  'GET /api/controller/assignments': 'controller.assignments.list',
+  'POST /api/controller/assignments': 'controller.assignments.create',
+  'GET /api/controller/students': 'controller.students.list',
+  'POST /api/controller/students': 'controller.students.create',
+  'POST /api/controller/students/import': 'controller.students.import',
+  'GET /api/controller/imports': 'controller.imports.list',
+  'GET /api/controller/monitoring': 'controller.monitoring.list',
+  'GET /api/controller/consolidation': 'controller.consolidation.get',
+  'POST /api/controller/consolidation/submit': 'controller.consolidation.submit',
+  'GET /api/teacher/dashboard': 'teacher.portal.dashboard',
+  'GET /api/teacher/sheet': 'teacher.portal.sheet',
+  'POST /api/teacher/sheet/draft': 'teacher.portal.saveDraft',
+  'POST /api/teacher/sheet/submit': 'teacher.portal.submit',
+  'GET /api/forms/catalogs': 'forms.catalogs',
+  'GET /api/forms': 'forms.list',
+  'POST /api/forms': 'forms.save',
+  'GET /api/reports/overview': 'reports.generate',
+  'POST /api/reports/audit-export': 'reports.logExport',
+};
+
+function corsHeaders(origin: string | null, allowedOriginConfig: string): Record<string, string> {
+  const allowedList = String(allowedOriginConfig || '')
+    .split(',')
+    .map((s) => s.trim().replace(/\/+$/, ''))
+    .filter(Boolean);
+  const normalizedOrigin = origin ? origin.replace(/\/+$/, '') : '';
+  const baseHeaders: Record<string, string> = {
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    'Access-Control-Max-Age': '86400',
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'strict-origin-when-cross-origin',
+    'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+  };
+  if (normalizedOrigin && allowedList.includes(normalizedOrigin)) {
+    baseHeaders['Access-Control-Allow-Origin'] = normalizedOrigin;
+    baseHeaders['Vary'] = 'Origin';
+  }
+  return baseHeaders;
+}
+
+export default {
+  async fetch(request: Request, env: WorkerEnv): Promise<Response> {
+    const origin = request.headers.get('Origin');
+    const headers = corsHeaders(origin, env.ALLOWED_ORIGIN || '');
+
+    if (request.method === 'OPTIONS') {
+      return new Response(null, { status: 204, headers });
+    }
+
+    const url = new URL(request.url);
+    if (url.pathname === '/api/health') {
+      return Response.json({ ok: true, gateway: 'cloudflare-worker' }, { headers });
+    }
+
+    const bodyPayload: Record<string, unknown> =
+      request.method === 'POST' || request.method === 'PUT' || request.method === 'PATCH'
+        ? ((await request.json().catch(() => ({}))) as Record<string, unknown>)
+        : {};
+
+    if (request.method === 'GET') {
+      url.searchParams.forEach((v: string, k: string) => {
+        bodyPayload[k] = v;
+      });
+    }
+
+    let action = STATIC_ROUTE_ACTION_MAP[`${request.method} ${url.pathname}`];
+    if (!action) {
+      const resetMatch = url.pathname.match(/^\/api\/users\/([^/]+)\/reset-password$/);
+      const userStatusMatch = url.pathname.match(/^\/api\/users\/([^/]+)\/status$/);
+      const userUnlockMatch = url.pathname.match(/^\/api\/users\/([^/]+)\/unlock$/);
+      const collegeUpdateMatch = url.pathname.match(/^\/api\/colleges\/([^/]+)$/);
+      const collegeStatusMatch = url.pathname.match(/^\/api\/colleges\/([^/]+)\/status$/);
+      const classUpdateMatch = url.pathname.match(/^\/api\/classes\/([^/]+)$/);
+      const classStatusMatch = url.pathname.match(/^\/api\/classes\/([^/]+)\/status$/);
+      const subjectUpdateMatch = url.pathname.match(/^\/api\/subjects\/([^/]+)$/);
+      const subjectStatusMatch = url.pathname.match(/^\/api\/subjects\/([^/]+)\/status$/);
+      const examUpdateMatch = url.pathname.match(/^\/api\/examinations\/([^/]+)$/);
+      const examStatusMatch = url.pathname.match(/^\/api\/examinations\/([^/]+)\/status$/);
+      const distSubDetailMatch = url.pathname.match(/^\/api\/district\/submissions\/([^/]+)$/);
+      const reviewSubMatch = url.pathname.match(/^\/api\/district\/submissions\/([^/]+)\/review$/);
+      const revokeSessionMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/revoke$/);
+      const ctrlTeacherUpdateMatch = url.pathname.match(/^\/api\/controller\/teachers\/([^/]+)$/);
+      const ctrlTeacherActivityMatch = url.pathname.match(/^\/api\/controller\/teachers\/([^/]+)\/activity$/);
+      const ctrlAssignStatusMatch = url.pathname.match(/^\/api\/controller\/assignments\/([^/]+)\/status$/);
+      const ctrlStudentUpdateMatch = url.pathname.match(/^\/api\/controller\/students\/([^/]+)$/);
+      const ctrlStudentStatusMatch = url.pathname.match(/^\/api\/controller\/students\/([^/]+)\/status$/);
+      const ctrlSubEntriesMatch = url.pathname.match(/^\/api\/controller\/submissions\/([^/]+)\/entries$/);
+      const ctrlSubReviewMatch = url.pathname.match(/^\/api\/controller\/submissions\/([^/]+)\/review$/);
+      const formFileMatch = url.pathname.match(/^\/api\/forms\/files\/([^/]+)$/);
+      const formGetOrUpdateMatch = url.pathname.match(/^\/api\/forms\/([^/]+)$/);
+      const formStatusMatch = url.pathname.match(/^\/api\/forms\/([^/]+)\/status$/);
+      const formUploadMatch = url.pathname.match(/^\/api\/forms\/([^/]+)\/upload$/);
+      const formDraftMatch = url.pathname.match(/^\/api\/forms\/([^/]+)\/draft$/);
+      const formSubmitMatch = url.pathname.match(/^\/api\/forms\/([^/]+)\/submit$/);
+      const formResponsesMatch = url.pathname.match(/^\/api\/forms\/([^/]+)\/responses$/);
+      const backupRestoreMatch = url.pathname.match(/^\/api\/backups\/([^/]+)\/restore$/);
+      const notifReadMatch = url.pathname.match(/^\/api\/notifications\/([^/]+)\/read$/);
+
+      if (request.method === 'POST' && backupRestoreMatch) {
+        action = 'backups.restore';
+        bodyPayload.backup_id = backupRestoreMatch[1];
+      } else if (request.method === 'POST' && notifReadMatch) {
+        action = 'notifications.markRead';
+        bodyPayload.notification_id = notifReadMatch[1];
+      } else if (request.method === 'POST' && resetMatch) {
+        action = 'users.resetPassword';
+        bodyPayload.user_id = resetMatch[1];
+      } else if (request.method === 'PATCH' && userStatusMatch) {
+        action = 'users.setStatus';
+        bodyPayload.user_id = userStatusMatch[1];
+      } else if (request.method === 'POST' && userUnlockMatch) {
+        action = 'users.unlock';
+        bodyPayload.user_id = userUnlockMatch[1];
+      } else if (request.method === 'PUT' && collegeUpdateMatch) {
+        action = 'colleges.update';
+        bodyPayload.college_id = collegeUpdateMatch[1];
+      } else if (request.method === 'PATCH' && collegeStatusMatch) {
+        action = 'colleges.setStatus';
+        bodyPayload.college_id = collegeStatusMatch[1];
+      } else if (request.method === 'PUT' && classUpdateMatch) {
+        action = 'classes.update';
+        bodyPayload.class_id = classUpdateMatch[1];
+      } else if (request.method === 'PATCH' && classStatusMatch) {
+        action = 'classes.setStatus';
+        bodyPayload.class_id = classStatusMatch[1];
+      } else if (request.method === 'PUT' && subjectUpdateMatch) {
+        action = 'subjects.update';
+        bodyPayload.subject_id = subjectUpdateMatch[1];
+      } else if (request.method === 'PATCH' && subjectStatusMatch) {
+        action = 'subjects.setStatus';
+        bodyPayload.subject_id = subjectStatusMatch[1];
+      } else if (request.method === 'PUT' && examUpdateMatch) {
+        action = 'examinations.update';
+        bodyPayload.exam_id = examUpdateMatch[1];
+      } else if (request.method === 'PATCH' && examStatusMatch) {
+        action = 'examinations.setStatus';
+        bodyPayload.exam_id = examStatusMatch[1];
+      } else if (request.method === 'GET' && distSubDetailMatch) {
+        action = 'district.submissionDetail';
+        bodyPayload.submission_id = distSubDetailMatch[1];
+      } else if (request.method === 'POST' && reviewSubMatch) {
+        action = 'district.reviewSubmission';
+        bodyPayload.submission_id = reviewSubMatch[1];
+      } else if (request.method === 'POST' && revokeSessionMatch) {
+        action = 'sessions.revoke';
+        bodyPayload.session_id = revokeSessionMatch[1];
+      } else if (request.method === 'PUT' && ctrlTeacherUpdateMatch) {
+        action = 'controller.teachers.update';
+        bodyPayload.teacher_id = ctrlTeacherUpdateMatch[1];
+      } else if (request.method === 'GET' && ctrlTeacherActivityMatch) {
+        action = 'controller.teachers.activity';
+        bodyPayload.teacher_id = ctrlTeacherActivityMatch[1];
+      } else if (request.method === 'PATCH' && ctrlAssignStatusMatch) {
+        action = 'controller.assignments.setStatus';
+        bodyPayload.assignment_id = ctrlAssignStatusMatch[1];
+      } else if (request.method === 'PUT' && ctrlStudentUpdateMatch) {
+        action = 'controller.students.update';
+        bodyPayload.student_id = ctrlStudentUpdateMatch[1];
+      } else if (request.method === 'PATCH' && ctrlStudentStatusMatch) {
+        action = 'controller.students.setStatus';
+        bodyPayload.student_id = ctrlStudentStatusMatch[1];
+      } else if (request.method === 'GET' && ctrlSubEntriesMatch) {
+        action = 'controller.monitoring.entries';
+        bodyPayload.submission_id = ctrlSubEntriesMatch[1];
+      } else if (request.method === 'POST' && ctrlSubReviewMatch) {
+        action = 'controller.monitoring.review';
+        bodyPayload.submission_id = ctrlSubReviewMatch[1];
+      } else if (request.method === 'GET' && formFileMatch) {
+        action = 'forms.getFile';
+        bodyPayload.file_id = formFileMatch[1];
+      } else if (request.method === 'PATCH' && formStatusMatch) {
+        action = 'forms.setStatus';
+        bodyPayload.form_id = formStatusMatch[1];
+      } else if (request.method === 'POST' && formUploadMatch) {
+        action = 'forms.uploadFile';
+        bodyPayload.form_id = formUploadMatch[1];
+      } else if (request.method === 'POST' && formDraftMatch) {
+        action = 'forms.submit';
+        bodyPayload.form_id = formDraftMatch[1];
+        bodyPayload.mode = 'DRAFT';
+      } else if (request.method === 'POST' && formSubmitMatch) {
+        action = 'forms.submit';
+        bodyPayload.form_id = formSubmitMatch[1];
+        bodyPayload.mode = 'SUBMIT';
+      } else if (request.method === 'GET' && formResponsesMatch) {
+        action = 'forms.responses';
+        bodyPayload.form_id = formResponsesMatch[1];
+      } else if (request.method === 'GET' && formGetOrUpdateMatch) {
+        action = 'forms.get';
+        bodyPayload.form_id = formGetOrUpdateMatch[1];
+      } else if (request.method === 'PUT' && formGetOrUpdateMatch) {
+        action = 'forms.save';
+        bodyPayload.form_id = formGetOrUpdateMatch[1];
+      }
+    }
+
+    if (!action) {
+      return Response.json({ ok: false, error: 'Route not found' }, { status: 404, headers });
+    }
+
+    const authHeader = request.headers.get('Authorization') || '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
+    const clientIp = request.headers.get('CF-Connecting-IP') || 'unknown';
+
+    const proxied = await forwardToGas(env, action, bodyPayload, token, clientIp);
+    const mergedHeaders = new Headers(proxied.headers);
+    Object.entries(headers).forEach(([k, v]) => mergedHeaders.set(k, v));
+
+    if (action === 'forms.getFile' && proxied.ok) {
+      const parsed = (await proxied.json()) as {
+        ok: boolean;
+        data?: { file_name: string; mime_type: string; data_base64: string };
+      };
+      if (parsed.ok && parsed.data) {
+        const binStr = atob(parsed.data.data_base64 || '');
+        const bytes = new Uint8Array(binStr.length);
+        for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
+        const safeName = String(parsed.data.file_name || 'attachment').replace(/["\r\n]/g, '_');
+        mergedHeaders.set('Content-Type', parsed.data.mime_type || 'application/octet-stream');
+        mergedHeaders.set('Content-Disposition', `attachment; filename="${safeName}"`);
+        mergedHeaders.set('X-Content-Type-Options', 'nosniff');
+        return new Response(bytes, { status: 200, headers: mergedHeaders });
+      }
+    }
+
+    return new Response(proxied.body, { status: proxied.status, headers: mergedHeaders });
+  },
+};
