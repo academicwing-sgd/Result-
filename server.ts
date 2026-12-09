@@ -1537,9 +1537,14 @@ export async function createApp(options: { attachFrontend?: boolean } = {}) {
 
   if (attachFrontend) {
     if (process.env.NODE_ENV !== 'production') {
+      const enableHmr = process.env.ENABLE_HMR === 'true';
       let viteServer: ViteDevServer | null = null;
       const viteReady = createViteServer({
-        server: { middlewareMode: true },
+        server: {
+          middlewareMode: true,
+          hmr: enableHmr,
+          ws: enableHmr ? undefined : false,
+        },
         appType: 'spa',
       }).then((server) => {
         viteServer = server;
@@ -1548,6 +1553,36 @@ export async function createApp(options: { attachFrontend?: boolean } = {}) {
 
       app.use(async (req: Request, res: Response, next: NextFunction) => {
         const vite = viteServer || (await viteReady);
+        if (!enableHmr && req.path === '/@vite/client') {
+          try {
+            const transformed = await vite.transformRequest('/@vite/client');
+            if (transformed?.code) {
+              const patchedCode = transformed.code
+                .replace(
+                  'transport.connect(createHMRHandler(handleMessage));',
+                  '/* HMR WebSocket disabled in preview */'
+                )
+                .replace(
+                  'else throw new SendBeforeConnectError("send was called before connect");',
+                  'else return;'
+                )
+                .replace(
+                  'else throw new SendBeforeConnectError("invoke was called before connect");',
+                  'else return;'
+                )
+                .replace(
+                  'setupForwardConsoleHandler(transport, forwardConsole);',
+                  '/* Console forwarding disabled in preview */'
+                );
+              res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+              res.setHeader('Cache-Control', 'no-cache');
+              res.send(patchedCode);
+              return;
+            }
+          } catch {
+            // Fall through to standard Vite middleware on transform edge case
+          }
+        }
         vite.middlewares(req, res, next);
       });
     } else {
