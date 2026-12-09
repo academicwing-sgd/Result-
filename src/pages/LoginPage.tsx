@@ -1,12 +1,29 @@
-import { Suspense, lazy, useState, type FormEvent } from 'react';
 import {
+  Suspense,
+  lazy,
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+} from 'react';
+import { AnimatePresence, MotionConfig, motion } from 'motion/react';
+import {
+  ArrowRight,
+  Building2,
+  Check,
   ChevronDown,
   ChevronUp,
   Code2,
   Eye,
   EyeOff,
+  GraduationCap,
+  Landmark,
+  Loader2,
   Lock,
+  Shield,
   UserCheck,
+  UserRound,
 } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth';
 import { GovtFooter } from '../components/layout/GovtFooter';
@@ -17,28 +34,66 @@ const GasCodeExporter = lazy(() =>
   import('../components/admin/GasCodeExporter').then((m) => ({ default: m.GasCodeExporter }))
 );
 
-const LOGIN_ROLES: Array<{ value: UserRole; label: string; usernamePlaceholder: string }> = [
+const LAST_ROLE_STORAGE_KEY = 'hed_sargodha_last_login_role';
+
+interface LoginRoleOption {
+  value: UserRole;
+  label: string;
+  subtitle: string;
+  usernamePlaceholder: string;
+  icon: typeof Building2;
+}
+
+const LOGIN_ROLES: LoginRoleOption[] = [
   {
     value: 'COLLEGE_CONTROLLER',
     label: ROLE_LABELS.COLLEGE_CONTROLLER,
+    subtitle: 'Consolidation & staff',
     usernamePlaceholder: 'e.g. ctrl.ggc.shahpur',
+    icon: Building2,
   },
   {
     value: 'TEACHER',
     label: ROLE_LABELS.TEACHER,
+    subtitle: 'Subject marks entry',
     usernamePlaceholder: 'Enter teacher username',
+    icon: GraduationCap,
   },
   {
     value: 'DISTRICT_FOCAL_PERSON',
     label: ROLE_LABELS.DISTRICT_FOCAL_PERSON,
+    subtitle: 'District review & forms',
     usernamePlaceholder: 'Enter focal person username',
+    icon: Landmark,
   },
   {
     value: 'SYSTEM_ADMIN',
     label: ROLE_LABELS.SYSTEM_ADMIN,
+    subtitle: 'Portal & user governance',
     usernamePlaceholder: 'Enter administrator username',
+    icon: Shield,
   },
 ];
+
+function readSavedRole(): UserRole | '' {
+  try {
+    const saved = window.localStorage.getItem(LAST_ROLE_STORAGE_KEY);
+    if (saved && LOGIN_ROLES.some((r) => r.value === saved)) {
+      return saved as UserRole;
+    }
+  } catch {
+    // Ignore storage unavailability
+  }
+  return '';
+}
+
+function saveSelectedRole(role: UserRole): void {
+  try {
+    window.localStorage.setItem(LAST_ROLE_STORAGE_KEY, role);
+  } catch {
+    // Ignore storage unavailability
+  }
+}
 
 function HedAcademicCrest() {
   return (
@@ -46,7 +101,7 @@ function HedAcademicCrest() {
       viewBox="0 0 48 48"
       fill="none"
       aria-hidden="true"
-      className="h-11 w-11 shrink-0"
+      className="h-10 w-10 sm:h-11 sm:w-11 shrink-0"
     >
       <path
         d="M24 4L40 10V23C40 33.4 33.1 41.7 24 44.5C14.9 41.7 8 33.4 8 23V10L24 4Z"
@@ -66,11 +121,13 @@ function HedAcademicCrest() {
   );
 }
 
+const EASE_OUT_EXPO: [number, number, number, number] = [0.16, 1, 0.3, 1];
+
 export function LoginPage() {
   const { bootstrap, login, claimAdmin } = useAuth();
   const isSetupMode = Boolean(bootstrap?.needsAdminSetup);
 
-  const [selectedRole, setSelectedRole] = useState<UserRole | ''>('');
+  const [selectedRole, setSelectedRole] = useState<UserRole | ''>(() => readSavedRole());
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [fullName, setFullName] = useState('');
@@ -80,14 +137,51 @@ export function LoginPage() {
   const [showSetupCodeCopy, setShowSetupCodeCopy] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [roleNudgeCount, setRoleNudgeCount] = useState(0);
+
+  const usernameInputRef = useRef<HTMLInputElement>(null);
+  const roleButtonRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   const activeRoleMeta = LOGIN_ROLES.find((r) => r.value === selectedRole);
+
+  useEffect(() => {
+    if (selectedRole) {
+      saveSelectedRole(selectedRole);
+    }
+  }, [selectedRole]);
+
+  const handleSelectRole = (role: UserRole, focusUsername = false) => {
+    setSelectedRole(role);
+    setError(null);
+    if (focusUsername && username.trim() === '') {
+      requestAnimationFrame(() => {
+        usernameInputRef.current?.focus();
+      });
+    }
+  };
+
+  const handleRoleKeyDown = (e: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    let nextIndex: number | null = null;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+      nextIndex = (index + 1) % LOGIN_ROLES.length;
+    } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+      nextIndex = (index - 1 + LOGIN_ROLES.length) % LOGIN_ROLES.length;
+    }
+    if (nextIndex !== null) {
+      e.preventDefault();
+      const nextRole = LOGIN_ROLES[nextIndex];
+      handleSelectRole(nextRole.value, false);
+      roleButtonRefs.current[nextIndex]?.focus();
+    }
+  };
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
     if (!isSetupMode && !selectedRole) {
-      setError('Please select your role from "Log in as" first.');
+      setRoleNudgeCount((c) => c + 1);
+      setError('Select your role above before signing in.');
+      roleButtonRefs.current[0]?.focus();
       return;
     }
     setSubmitting(true);
@@ -111,269 +205,426 @@ export function LoginPage() {
   };
 
   return (
-    <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
-      {/* Official Government Header */}
-      <header className="bg-[#0F294A] text-white border-b border-slate-800">
-        <div className="max-w-5xl mx-auto px-4 sm:px-8 py-3.5 flex items-center justify-between gap-4">
-          <span className="text-sm sm:text-base font-semibold tracking-tight text-white whitespace-nowrap truncate">
-            Higher Education Department Punjab
-          </span>
-          <div className="flex items-center gap-3 shrink-0">
-            <span className="hidden sm:inline text-xs font-medium text-slate-300 whitespace-nowrap">
-              Academic Wing · District Sargodha
+    <MotionConfig reducedMotion="user">
+      <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
+        {/* Top Institutional Bar */}
+        <header className="bg-[#0F294A] text-white border-b border-white/10">
+          <div className="max-w-5xl mx-auto px-4 sm:px-8 h-14 flex items-center justify-between gap-4">
+            <span className="text-sm sm:text-base font-semibold tracking-tight text-white whitespace-nowrap truncate">
+              Higher Education Department Punjab
             </span>
-            <PWAInstallButton variant="header-dark" />
-          </div>
-        </div>
-      </header>
-
-      <main className="flex-1 flex flex-col justify-center px-4 sm:px-8 py-8 lg:py-12">
-        <div className="w-full max-w-5xl mx-auto grid grid-cols-1 lg:grid-cols-12 items-stretch bg-white border border-slate-200 rounded-xl overflow-hidden">
-          {/* Clean Institutional Heading Panel */}
-          <section className="lg:col-span-5 bg-[#0F294A] text-white p-6 sm:p-10 flex flex-col justify-center">
-            <div className="space-y-5">
-              <div className="flex items-center gap-3.5">
-                <HedAcademicCrest />
-                <div className="text-xs leading-snug">
-                  <div className="font-semibold text-emerald-300">Higher Education Department</div>
-                  <div className="text-slate-300">District Sargodha Academic Wing</div>
-                </div>
-              </div>
-
-              <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-white leading-tight [text-wrap:balance]">
-                College Examination &amp; Result Management Portal
-              </h1>
-
-              <p className="text-sm text-slate-300 leading-relaxed">
-                Centralized examination results, college consolidation, and district reporting for
-                government colleges of District Sargodha.
-              </p>
+            <div className="flex items-center gap-3 shrink-0">
+              <PWAInstallButton variant="header-dark" />
             </div>
-          </section>
+          </div>
+        </header>
 
-          {/* Clean Sign-In Panel */}
-          <section className="lg:col-span-7 p-6 sm:p-10 flex flex-col justify-center bg-white">
-            <div className="w-full max-w-md mx-auto">
-              <div className="mb-6">
-                <div className="inline-flex items-center justify-center h-11 w-11 rounded-lg bg-slate-100 text-[#0F294A] mb-4">
-                  {isSetupMode ? <UserCheck className="h-5 w-5" /> : <Lock className="h-5 w-5" />}
+        <main className="flex-1 flex flex-col justify-center px-4 sm:px-8 py-5 sm:py-8 lg:py-12">
+          <motion.div
+            initial={{ opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.22, ease: EASE_OUT_EXPO }}
+            className="w-full max-w-5xl mx-auto grid grid-cols-1 lg:grid-cols-12 items-stretch bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-sm"
+          >
+            {/* Institutional Context Panel */}
+            <section className="relative lg:col-span-5 bg-[#0F294A] text-white p-5 sm:p-8 lg:p-10 flex flex-col justify-between gap-6 overflow-hidden">
+              {/* Subtle geometric architectural grid backdrop */}
+              <svg
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 h-full w-full opacity-[0.06]"
+              >
+                <defs>
+                  <pattern id="hed-grid" width="32" height="32" patternUnits="userSpaceOnUse">
+                    <path d="M 32 0 L 0 0 0 32" fill="none" stroke="white" strokeWidth="1" />
+                  </pattern>
+                </defs>
+                <rect width="100%" height="100%" fill="url(#hed-grid)" />
+              </svg>
+
+              <div className="relative z-10 space-y-4 sm:space-y-5">
+                <div className="flex items-center gap-3">
+                  <HedAcademicCrest />
+                  <div className="text-xs leading-snug min-w-0">
+                    <div className="font-semibold text-emerald-300 tracking-wide">
+                      Higher Education Department
+                    </div>
+                    <div className="text-slate-300 truncate">District Sargodha Academic Wing</div>
+                  </div>
                 </div>
-                <h2 className="text-xl sm:text-2xl font-semibold text-slate-900 tracking-tight">
-                  {isSetupMode ? 'Initialize System Administrator' : 'Sign In to Your Account'}
-                </h2>
-                <p className="mt-1.5 text-sm text-slate-600">
-                  {isSetupMode
-                    ? 'Create the primary System Administrator account to initialize the portal.'
-                    : 'Select your role to enter your username and password.'}
+
+                <h1 className="text-xl sm:text-2xl lg:text-[1.85rem] font-semibold tracking-tight text-white leading-snug [text-wrap:balance]">
+                  College Examination &amp; Result Management Portal
+                </h1>
+
+                <p className="hidden sm:block text-sm text-slate-300 leading-relaxed">
+                  Centralized examination results, college consolidation, and district reporting for
+                  government colleges of District Sargodha.
                 </p>
               </div>
 
-              {error ? (
-                <div
-                  role="alert"
-                  className="mb-5 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800"
-                >
-                  {error}
+              <div className="relative z-10 hidden lg:block border-t border-white/15 pt-5 space-y-2">
+                <div className="text-xs font-medium text-slate-200">
+                  District Sargodha Workflow
                 </div>
-              ) : null}
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-300">
+                  <span>Subject Marks Entry</span>
+                  <span aria-hidden="true">·</span>
+                  <span>College Consolidation</span>
+                  <span aria-hidden="true">·</span>
+                  <span>District Review</span>
+                </div>
+              </div>
+            </section>
 
-              <form onSubmit={handleSubmit} className="space-y-4">
-                {!isSetupMode ? (
+            {/* Sign-In & Role Selection Panel */}
+            <section className="lg:col-span-7 p-5 sm:p-8 lg:p-10 flex flex-col justify-center bg-white">
+              <div className="w-full max-w-md mx-auto">
+                <div className="flex items-start gap-3.5 mb-5 sm:mb-6">
+                  <div className="inline-flex items-center justify-center h-11 w-11 rounded-xl bg-slate-100 text-[#0F294A] shrink-0">
+                    {isSetupMode ? <UserCheck className="h-5 w-5" /> : <Lock className="h-5 w-5" />}
+                  </div>
+                  <div className="min-w-0">
+                    <h2 className="text-lg sm:text-2xl font-semibold text-slate-900 tracking-tight leading-snug">
+                      {isSetupMode ? 'Initialize System Administrator' : 'Sign In to Your Account'}
+                    </h2>
+                    <p className="mt-1 text-xs sm:text-sm text-slate-600">
+                      {isSetupMode
+                        ? 'Create the primary System Administrator account to initialize the portal.'
+                        : 'Choose your role and enter your credentials.'}
+                    </p>
+                  </div>
+                </div>
+
+                <AnimatePresence mode="wait">
+                  {error ? (
+                    <motion.div
+                      key={error}
+                      role="alert"
+                      initial={{ opacity: 0, y: -6 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, y: -4 }}
+                      transition={{ duration: 0.16, ease: EASE_OUT_EXPO }}
+                      className="mb-4 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-800"
+                    >
+                      {error}
+                    </motion.div>
+                  ) : null}
+                </AnimatePresence>
+
+                <form onSubmit={handleSubmit} className="space-y-4">
+                  {!isSetupMode ? (
+                    <div>
+                      <div className="flex items-center justify-between gap-2 mb-2">
+                        <span
+                          id="login-role-label"
+                          className="text-xs sm:text-sm font-medium text-slate-700"
+                        >
+                          Log in as
+                        </span>
+                        <AnimatePresence mode="wait">
+                          {activeRoleMeta ? (
+                            <motion.span
+                              key={activeRoleMeta.value}
+                              initial={{ opacity: 0, y: -3 }}
+                              animate={{ opacity: 1, y: 0 }}
+                              exit={{ opacity: 0, y: 3 }}
+                              transition={{ duration: 0.14 }}
+                              className="text-xs font-medium text-[#15803D] truncate"
+                            >
+                              {activeRoleMeta.label} selected
+                            </motion.span>
+                          ) : (
+                            <span className="text-xs text-slate-500">Tap a role</span>
+                          )}
+                        </AnimatePresence>
+                      </div>
+
+                      <motion.div
+                        key={roleNudgeCount}
+                        animate={
+                          roleNudgeCount > 0 ? { x: [0, -6, 6, -4, 4, 0] } : { x: 0 }
+                        }
+                        transition={{ duration: 0.28 }}
+                        role="radiogroup"
+                        aria-labelledby="login-role-label"
+                        className="grid grid-cols-1 sm:grid-cols-2 gap-2.5"
+                      >
+                        {LOGIN_ROLES.map((roleOpt, idx) => {
+                          const Icon = roleOpt.icon;
+                          const isSelected = selectedRole === roleOpt.value;
+                          return (
+                            <motion.button
+                              key={roleOpt.value}
+                              ref={(el) => {
+                                roleButtonRefs.current[idx] = el;
+                              }}
+                              type="button"
+                              role="radio"
+                              aria-checked={isSelected}
+                              whileTap={{ scale: 0.985 }}
+                              transition={{ duration: 0.12 }}
+                              onClick={() => handleSelectRole(roleOpt.value, true)}
+                              onKeyDown={(e) => handleRoleKeyDown(e, idx)}
+                              className={`group relative flex items-center gap-3 rounded-xl border px-3 py-2.5 min-h-[54px] text-left transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F294A] focus-visible:ring-offset-1 ${
+                                isSelected
+                                  ? 'border-[#0F294A] bg-[#0F294A]/[0.04] text-[#0F294A] ring-1 ring-[#0F294A]'
+                                  : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50/80'
+                              }`}
+                            >
+                              <span
+                                className={`inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg transition-colors duration-150 ${
+                                  isSelected
+                                    ? 'bg-[#0F294A] text-white'
+                                    : 'bg-slate-100 text-slate-600 group-hover:bg-slate-200/70 group-hover:text-slate-900'
+                                }`}
+                              >
+                                <Icon className="h-4 w-4" />
+                              </span>
+
+                              <span className="min-w-0 flex-1">
+                                <span
+                                  className={`block text-[13px] font-semibold leading-tight whitespace-nowrap truncate ${
+                                    isSelected ? 'text-[#0F294A]' : 'text-slate-900'
+                                  }`}
+                                >
+                                  {roleOpt.label}
+                                </span>
+                                <span className="block mt-0.5 text-[11px] text-slate-500 whitespace-nowrap truncate">
+                                  {roleOpt.subtitle}
+                                </span>
+                              </span>
+
+                              <span
+                                className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border transition-colors duration-150 ${
+                                  isSelected
+                                    ? 'border-[#15803D] bg-[#15803D] text-white'
+                                    : 'border-slate-300 bg-white'
+                                }`}
+                                aria-hidden="true"
+                              >
+                                {isSelected ? (
+                                  <motion.span
+                                    initial={{ scale: 0.5, opacity: 0 }}
+                                    animate={{ scale: 1, opacity: 1 }}
+                                    transition={{ duration: 0.15, ease: EASE_OUT_EXPO }}
+                                  >
+                                    <Check className="h-3 w-3 stroke-[2.75]" />
+                                  </motion.span>
+                                ) : null}
+                              </span>
+                            </motion.button>
+                          );
+                        })}
+                      </motion.div>
+                    </div>
+                  ) : null}
+
+                  {isSetupMode ? (
+                    <>
+                      <div>
+                        <label
+                          htmlFor="fullName"
+                          className="block text-sm font-medium text-slate-700 mb-1.5"
+                        >
+                          Administrator Full Name
+                        </label>
+                        <input
+                          id="fullName"
+                          type="text"
+                          required
+                          value={fullName}
+                          onChange={(e) => setFullName(e.target.value)}
+                          placeholder="e.g. Saif Ullah Khan"
+                          className="w-full min-h-[46px] rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus:border-[#0F294A] focus:outline-none focus:ring-2 focus:ring-[#0F294A]/20"
+                        />
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label
+                            htmlFor="email"
+                            className="block text-sm font-medium text-slate-700 mb-1.5"
+                          >
+                            Official Email
+                          </label>
+                          <input
+                            id="email"
+                            type="email"
+                            value={email}
+                            onChange={(e) => setEmail(e.target.value)}
+                            placeholder="admin@hed.punjab.pk"
+                            className="w-full min-h-[46px] rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus:border-[#0F294A] focus:outline-none focus:ring-2 focus:ring-[#0F294A]/20"
+                          />
+                        </div>
+                        <div>
+                          <label
+                            htmlFor="phone"
+                            className="block text-sm font-medium text-slate-700 mb-1.5"
+                          >
+                            Contact Phone
+                          </label>
+                          <input
+                            id="phone"
+                            type="tel"
+                            value={phone}
+                            onChange={(e) => setPhone(e.target.value)}
+                            placeholder="0300-0000000"
+                            className="w-full min-h-[46px] rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus:border-[#0F294A] focus:outline-none focus:ring-2 focus:ring-[#0F294A]/20"
+                          />
+                        </div>
+                      </div>
+                    </>
+                  ) : null}
+
                   <div>
                     <label
-                      htmlFor="loginAsRole"
-                      className="block text-sm font-medium text-slate-700 mb-1.5"
+                      htmlFor="username"
+                      className="block text-xs sm:text-sm font-medium text-slate-700 mb-1.5"
                     >
-                      Log in as
+                      Username
                     </label>
-                    <select
-                      id="loginAsRole"
-                      value={selectedRole}
-                      onChange={(e) => {
-                        setSelectedRole(e.target.value as UserRole | '');
-                        setError(null);
-                      }}
-                      className="w-full min-h-[46px] rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 focus:border-[#0F294A] focus:outline-none focus:ring-2 focus:ring-[#0F294A]/20"
-                    >
-                      <option value="">— Select your role —</option>
-                      {LOGIN_ROLES.map((roleOpt) => (
-                        <option key={roleOpt.value} value={roleOpt.value}>
-                          {roleOpt.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                ) : null}
-
-                {isSetupMode ? (
-                  <>
-                    <div>
-                      <label
-                        htmlFor="fullName"
-                        className="block text-sm font-medium text-slate-700 mb-1.5"
-                      >
-                        Administrator Full Name
-                      </label>
-                      <input
-                        id="fullName"
-                        type="text"
-                        required
-                        value={fullName}
-                        onChange={(e) => setFullName(e.target.value)}
-                        placeholder="e.g. Saif Ullah Khan"
-                        className="w-full min-h-[44px] rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#0F294A] focus:outline-none focus:ring-2 focus:ring-[#0F294A]/20"
+                    <div className="relative group">
+                      <UserRound
+                        className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 group-focus-within:text-[#0F294A] transition-colors duration-150"
+                        aria-hidden="true"
                       />
-                    </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div>
-                        <label
-                          htmlFor="email"
-                          className="block text-sm font-medium text-slate-700 mb-1.5"
-                        >
-                          Official Email
-                        </label>
-                        <input
-                          id="email"
-                          type="email"
-                          value={email}
-                          onChange={(e) => setEmail(e.target.value)}
-                          placeholder="admin@hed.punjab.pk"
-                          className="w-full min-h-[44px] rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#0F294A] focus:outline-none focus:ring-2 focus:ring-[#0F294A]/20"
-                        />
-                      </div>
-                      <div>
-                        <label
-                          htmlFor="phone"
-                          className="block text-sm font-medium text-slate-700 mb-1.5"
-                        >
-                          Contact Phone
-                        </label>
-                        <input
-                          id="phone"
-                          type="tel"
-                          value={phone}
-                          onChange={(e) => setPhone(e.target.value)}
-                          placeholder="0300-0000000"
-                          className="w-full min-h-[44px] rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#0F294A] focus:outline-none focus:ring-2 focus:ring-[#0F294A]/20"
-                        />
-                      </div>
-                    </div>
-                  </>
-                ) : null}
-
-                {(isSetupMode || selectedRole !== '') ? (
-                  <>
-                    <div>
-                      <label
-                        htmlFor="username"
-                        className="block text-sm font-medium text-slate-700 mb-1.5"
-                      >
-                        Username
-                      </label>
                       <input
+                        ref={usernameInputRef}
                         id="username"
                         type="text"
                         required
                         autoComplete="username"
+                        autoCapitalize="none"
+                        autoCorrect="off"
+                        spellCheck={false}
                         value={username}
                         onChange={(e) => setUsername(e.target.value)}
                         placeholder={
                           isSetupMode
                             ? 'e.g. sysadmin'
-                            : activeRoleMeta?.usernamePlaceholder || 'Enter your username'
+                            : activeRoleMeta?.usernamePlaceholder || 'Select a role & enter username'
                         }
-                        className="w-full min-h-[44px] rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#0F294A] focus:outline-none focus:ring-2 focus:ring-[#0F294A]/20"
+                        className="w-full min-h-[46px] rounded-xl border border-slate-300 bg-white pl-10 pr-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus:border-[#0F294A] focus:outline-none focus:ring-2 focus:ring-[#0F294A]/20"
                       />
                     </div>
+                  </div>
 
-                    <div>
-                      <label
-                        htmlFor="password"
-                        className="block text-sm font-medium text-slate-700 mb-1.5"
-                      >
-                        Password
-                      </label>
-                      <div className="relative">
-                        <input
-                          id="password"
-                          type={showPassword ? 'text' : 'password'}
-                          required
-                          minLength={isSetupMode ? 8 : 1}
-                          autoComplete={isSetupMode ? 'new-password' : 'current-password'}
-                          value={password}
-                          onChange={(e) => setPassword(e.target.value)}
-                          placeholder={
-                            isSetupMode ? 'Minimum 8 characters' : 'Enter password or initial PIN'
-                          }
-                          className="w-full min-h-[44px] rounded-lg border border-slate-300 bg-white pl-3.5 pr-11 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#0F294A] focus:outline-none focus:ring-2 focus:ring-[#0F294A]/20"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setShowPassword((prev) => !prev)}
-                          className="absolute right-1 top-1 min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-md text-slate-500 hover:text-slate-700"
-                          aria-label={showPassword ? 'Hide password' : 'Show password'}
-                        >
-                          {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                        </button>
-                      </div>
-                    </div>
-
-                    <button
-                      type="submit"
-                      disabled={submitting}
-                      className="w-full min-h-[46px] rounded-lg bg-[#0F294A] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#1a3d6b] disabled:opacity-60 transition-colors"
+                  <div>
+                    <label
+                      htmlFor="password"
+                      className="block text-xs sm:text-sm font-medium text-slate-700 mb-1.5"
                     >
-                      {submitting
-                        ? isSetupMode
-                          ? 'Creating Administrator Account...'
-                          : 'Verifying Credentials...'
-                        : isSetupMode
-                          ? 'Create Administrator Account'
-                          : 'Sign In to Portal'}
-                    </button>
-                  </>
-                ) : null}
-              </form>
+                      Password
+                    </label>
+                    <div className="relative group">
+                      <Lock
+                        className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 group-focus-within:text-[#0F294A] transition-colors duration-150"
+                        aria-hidden="true"
+                      />
+                      <input
+                        id="password"
+                        type={showPassword ? 'text' : 'password'}
+                        required
+                        minLength={isSetupMode ? 8 : 1}
+                        autoComplete={isSetupMode ? 'new-password' : 'current-password'}
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        placeholder={
+                          isSetupMode ? 'Minimum 8 characters' : 'Enter password or initial PIN'
+                        }
+                        className="w-full min-h-[46px] rounded-xl border border-slate-300 bg-white pl-10 pr-12 py-2 text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus:border-[#0F294A] focus:outline-none focus:ring-2 focus:ring-[#0F294A]/20"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword((prev) => !prev)}
+                        className="absolute right-0.5 top-1/2 -translate-y-1/2 min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-lg text-slate-500 hover:text-slate-800 hover:bg-slate-100 active:scale-95 transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F294A]"
+                        aria-label={showPassword ? 'Hide password' : 'Show password'}
+                      >
+                        {showPassword ? (
+                          <EyeOff className="h-4 w-4" />
+                        ) : (
+                          <Eye className="h-4 w-4" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
 
-              {isSetupMode ? (
-                <div className="mt-4 pt-4 border-t border-slate-200">
-                  <button
-                    type="button"
-                    onClick={() => setShowSetupCodeCopy((v) => !v)}
-                    className="w-full min-h-[44px] inline-flex items-center justify-between gap-2 rounded-lg border border-slate-300 bg-slate-50 px-3.5 py-2 text-xs font-semibold text-[#0F294A] hover:bg-slate-100"
+                  <motion.button
+                    type="submit"
+                    disabled={submitting}
+                    whileTap={submitting ? undefined : { scale: 0.99 }}
+                    transition={{ duration: 0.12 }}
+                    className="group w-full min-h-[48px] rounded-xl bg-[#0F294A] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#1a3d6b] disabled:opacity-65 transition-colors duration-150 inline-flex items-center justify-center gap-2 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F294A] focus-visible:ring-offset-2"
                   >
-                    <span className="inline-flex items-center gap-2">
-                      <Code2 className="h-4 w-4" />
-                      Need to copy/update Apps Script files on mobile?
-                    </span>
-                    {showSetupCodeCopy ? (
-                      <ChevronUp className="h-4 w-4" />
+                    {submitting ? (
+                      <>
+                        <Loader2 className="h-4 w-4 animate-spin shrink-0" />
+                        <span>
+                          {isSetupMode
+                            ? 'Creating Administrator Account...'
+                            : 'Verifying Credentials...'}
+                        </span>
+                      </>
                     ) : (
-                      <ChevronDown className="h-4 w-4" />
+                      <>
+                        <span>
+                          {isSetupMode ? 'Create Administrator Account' : 'Sign In to Portal'}
+                        </span>
+                        <ArrowRight className="h-4 w-4 shrink-0 transition-transform duration-150 group-hover:translate-x-0.5" />
+                      </>
                     )}
-                  </button>
-                </div>
-              ) : null}
-            </div>
-          </section>
-        </div>
+                  </motion.button>
+                </form>
 
-        {isSetupMode && showSetupCodeCopy ? (
-          <div className="w-full max-w-5xl mx-auto mt-6">
-            <Suspense
-              fallback={
-                <div className="bg-white border border-slate-200 rounded-xl p-6 text-sm text-slate-600">
-                  Loading Google Apps Script Mobile Copy Center...
-                </div>
-              }
-            >
-              <GasCodeExporter />
-            </Suspense>
-          </div>
-        ) : null}
-      </main>
+                {isSetupMode ? (
+                  <div className="mt-5 pt-4 border-t border-slate-200">
+                    <button
+                      type="button"
+                      onClick={() => setShowSetupCodeCopy((v) => !v)}
+                      className="w-full min-h-[44px] inline-flex items-center justify-between gap-2 rounded-xl border border-slate-300 bg-slate-50 px-3.5 py-2 text-xs font-semibold text-[#0F294A] hover:bg-slate-100 transition-colors"
+                    >
+                      <span className="inline-flex items-center gap-2 min-w-0 truncate">
+                        <Code2 className="h-4 w-4 shrink-0" />
+                        <span className="truncate">
+                          Need to copy/update Apps Script files on mobile?
+                        </span>
+                      </span>
+                      {showSetupCodeCopy ? (
+                        <ChevronUp className="h-4 w-4 shrink-0" />
+                      ) : (
+                        <ChevronDown className="h-4 w-4 shrink-0" />
+                      )}
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+            </section>
+          </motion.div>
 
-      <GovtFooter />
-    </div>
+          <AnimatePresence>
+            {isSetupMode && showSetupCodeCopy ? (
+              <motion.div
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: 6 }}
+                transition={{ duration: 0.18, ease: EASE_OUT_EXPO }}
+                className="w-full max-w-5xl mx-auto mt-6"
+              >
+                <Suspense
+                  fallback={
+                    <div className="bg-white border border-slate-200 rounded-2xl p-6 text-sm text-slate-600">
+                      Loading Google Apps Script Mobile Copy Center...
+                    </div>
+                  }
+                >
+                  <GasCodeExporter />
+                </Suspense>
+              </motion.div>
+            ) : null}
+          </AnimatePresence>
+        </main>
+
+        <GovtFooter />
+      </div>
+    </MotionConfig>
   );
 }
