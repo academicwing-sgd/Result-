@@ -1,6 +1,4 @@
-import * as XLSX from 'xlsx';
-import { jsPDF } from 'jspdf';
-import autoTable from 'jspdf-autotable';
+import type { jsPDF as JsPdfType } from 'jspdf';
 import type {
   CollegeConsolidationReport,
   ComprehensiveAnalyticsReport,
@@ -10,7 +8,40 @@ import type {
   SubjectRecord,
 } from '../types/domain';
 
-export function exportDistrictReportExcel(report: DistrictAnalyticsReport): void {
+let xlsxPromise: Promise<typeof import('xlsx')> | null = null;
+function loadXlsx(): Promise<typeof import('xlsx')> {
+  if (!xlsxPromise) {
+    xlsxPromise = import('xlsx');
+  }
+  return xlsxPromise;
+}
+
+let pdfDepsPromise: Promise<{
+  jsPDF: typeof import('jspdf').jsPDF;
+  autoTable: typeof import('jspdf-autotable').default;
+}> | null = null;
+function loadPdfDeps() {
+  if (!pdfDepsPromise) {
+    pdfDepsPromise = Promise.all([import('jspdf'), import('jspdf-autotable')]).then(
+      ([jspdfMod, autoTableMod]) => ({
+        jsPDF: jspdfMod.jsPDF,
+        autoTable: autoTableMod.default,
+      })
+    );
+  }
+  return pdfDepsPromise;
+}
+
+export async function parseSpreadsheetBuffer(buffer: ArrayBuffer): Promise<Record<string, unknown>[]> {
+  const XLSX = await loadXlsx();
+  const wb = XLSX.read(buffer, { type: 'array' });
+  const firstSheet = wb.Sheets[wb.SheetNames[0]];
+  if (!firstSheet) return [];
+  return XLSX.utils.sheet_to_json<Record<string, unknown>>(firstSheet, { defval: '' });
+}
+
+export async function exportDistrictReportExcel(report: DistrictAnalyticsReport): Promise<void> {
+  const XLSX = await loadXlsx();
   const wb = XLSX.utils.book_new();
 
   const summaryRows = [
@@ -125,7 +156,8 @@ export function exportDistrictReportExcel(report: DistrictAnalyticsReport): void
   XLSX.writeFile(wb, `HED_Sargodha_${safeTitle}.xlsx`);
 }
 
-export function exportDistrictReportPdf(report: DistrictAnalyticsReport): void {
+export async function exportDistrictReportPdf(report: DistrictAnalyticsReport): Promise<void> {
+  const { jsPDF, autoTable } = await loadPdfDeps();
   const doc = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'a4' });
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
@@ -208,7 +240,8 @@ export function exportDistrictReportPdf(report: DistrictAnalyticsReport): void {
   doc.save(`HED_Sargodha_${safeTitle}.pdf`);
 }
 
-export function downloadStudentImportTemplateExcel(sampleClassCode = 'FSC-1'): void {
+export async function downloadStudentImportTemplateExcel(sampleClassCode = 'FSC-1'): Promise<void> {
+  const XLSX = await loadXlsx();
   const wb = XLSX.utils.book_new();
   const rows = [
     [
@@ -237,11 +270,12 @@ export function downloadStudentImportTemplateExcel(sampleClassCode = 'FSC-1'): v
   XLSX.writeFile(wb, 'HED_Sargodha_Student_Import_Template.xlsx');
 }
 
-export function exportCollegeStudentsExcel(
+export async function exportCollegeStudentsExcel(
   students: StudentRecord[],
   collegeName: string,
   subjects: SubjectRecord[]
-): void {
+): Promise<void> {
+  const XLSX = await loadXlsx();
   const wb = XLSX.utils.book_new();
   const subjectCodeMap = new Map(subjects.map((s) => [s.subject_id, `${s.subject_code} (${s.subject_name})`]));
   const header = [
@@ -283,7 +317,11 @@ export function exportCollegeStudentsExcel(
   XLSX.writeFile(wb, `${safeName}_Students_Roster.xlsx`);
 }
 
-export function exportCollegeConsolidationExcel(report: CollegeConsolidationReport, reportDate: string): void {
+export async function exportCollegeConsolidationExcel(
+  report: CollegeConsolidationReport,
+  reportDate: string
+): Promise<void> {
+  const XLSX = await loadXlsx();
   const wb = XLSX.utils.book_new();
   const refNo = report.latest_submission?.college_submission_id || 'Draft Consolidation';
   const workflowStatus =
@@ -381,7 +419,11 @@ export function exportCollegeConsolidationExcel(report: CollegeConsolidationRepo
   XLSX.writeFile(wb, `${safeCode}_Consolidated_Result_${reportDate}.xlsx`);
 }
 
-function buildCollegeConsolidationPdfDoc(report: CollegeConsolidationReport, reportDate: string): jsPDF {
+async function buildCollegeConsolidationPdfDoc(
+  report: CollegeConsolidationReport,
+  reportDate: string
+): Promise<JsPdfType> {
+  const { jsPDF, autoTable } = await loadPdfDeps();
   const doc = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'a4' });
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
@@ -519,25 +561,28 @@ function buildCollegeConsolidationPdfDoc(report: CollegeConsolidationReport, rep
   return doc;
 }
 
-export function buildCollegeConsolidationPdfBlobUrl(
+export async function buildCollegeConsolidationPdfBlobUrl(
   report: CollegeConsolidationReport,
   reportDate: string
-): string {
-  const doc = buildCollegeConsolidationPdfDoc(report, reportDate);
+): Promise<string> {
+  const doc = await buildCollegeConsolidationPdfDoc(report, reportDate);
   const blob = doc.output('blob');
   return URL.createObjectURL(blob);
 }
 
-export function exportCollegeConsolidationPdf(report: CollegeConsolidationReport, reportDate: string): void {
-  const doc = buildCollegeConsolidationPdfDoc(report, reportDate);
+export async function exportCollegeConsolidationPdf(
+  report: CollegeConsolidationReport,
+  reportDate: string
+): Promise<void> {
+  const doc = await buildCollegeConsolidationPdfDoc(report, reportDate);
   const safeCode = report.college.college_code.replace(/[^a-zA-Z0-9_-]+/g, '_');
   doc.save(`${safeCode}_Consolidated_Result_${reportDate}.pdf`);
 }
 
-export function exportFormResponsesExcel(
+export async function exportFormResponsesExcel(
   data: FormResponsesListResponse,
   format: 'xlsx' | 'csv' = 'xlsx'
-): void {
+): Promise<void> {
   const { form, analytics, submissions } = data;
   const inputFields = form.fields.filter(
     (f) => f.field_type !== 'INSTRUCTIONS' && f.field_type !== 'SECTION_HEADING'
@@ -585,6 +630,7 @@ export function exportFormResponsesExcel(
     return;
   }
 
+  const XLSX = await loadXlsx();
   const wb = XLSX.utils.book_new();
   const summarySheet = XLSX.utils.aoa_to_sheet([
     ['Higher Education Department Punjab — District Sargodha'],
@@ -628,8 +674,9 @@ export function exportFormResponsesExcel(
   XLSX.writeFile(wb, `${safeTitle}_Responses.xlsx`);
 }
 
-export function exportFormResponsesPdf(data: FormResponsesListResponse): void {
+export async function exportFormResponsesPdf(data: FormResponsesListResponse): Promise<void> {
   const { form, analytics, submissions } = data;
+  const { jsPDF, autoTable } = await loadPdfDeps();
   const doc = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'a4' });
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
@@ -713,11 +760,11 @@ function resolveCollegeDisplay(report: ComprehensiveAnalyticsReport): string {
   return report.scope === 'DISTRICT' ? 'All District Sargodha Colleges' : 'College Scope';
 }
 
-export function exportComprehensiveReportExcel(
+export async function exportComprehensiveReportExcel(
   report: ComprehensiveAnalyticsReport,
   format: 'xlsx' | 'csv' = 'xlsx',
   customTitle?: string
-): void {
+): Promise<void> {
   const scopeDefaultTitle =
     report.scope === 'TEACHER'
       ? 'Teacher Subject Results & Marks Report'
@@ -836,6 +883,7 @@ export function exportComprehensiveReportExcel(
     return;
   }
 
+  const XLSX = await loadXlsx();
   const wb = XLSX.utils.book_new();
   const generatedStr = new Date(report.generated_at || Date.now()).toLocaleString('en-PK');
   const summaryRows = [
@@ -1145,10 +1193,11 @@ export function exportComprehensiveReportExcel(
   XLSX.writeFile(wb, `HED_Sargodha_${safeBase}.xlsx`);
 }
 
-export function exportComprehensiveReportPdf(
+export async function exportComprehensiveReportPdf(
   report: ComprehensiveAnalyticsReport,
   customTitle?: string
-): void {
+): Promise<void> {
+  const { jsPDF, autoTable } = await loadPdfDeps();
   const doc = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'a4' });
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();

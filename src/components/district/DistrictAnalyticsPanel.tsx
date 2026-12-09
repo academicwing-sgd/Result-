@@ -262,7 +262,7 @@ export function DistrictAnalyticsPanel({ onNavigate }: DistrictAnalyticsPanelPro
             <button
               type="button"
               disabled={!report}
-              onClick={() => report && exportDistrictReportExcel(report)}
+              onClick={() => report && void exportDistrictReportExcel(report)}
               className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
             >
               <FileSpreadsheet className="h-4 w-4 text-[#15803D]" />
@@ -272,7 +272,7 @@ export function DistrictAnalyticsPanel({ onNavigate }: DistrictAnalyticsPanelPro
             <button
               type="button"
               disabled={!report}
-              onClick={() => report && exportDistrictReportPdf(report)}
+              onClick={() => report && void exportDistrictReportPdf(report)}
               className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg bg-[#0F294A] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#1a3d6b] disabled:opacity-50 whitespace-nowrap"
             >
               <Download className="h-4 w-4" />

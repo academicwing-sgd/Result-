@@ -51,11 +51,33 @@ export default defineConfig(() => {
         },
         workbox: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          globIgnores: [
+            '**/GasCodeExporter-*.js',
+            '**/xlsx-*.js',
+            '**/jspdf.*.js',
+            '**/html2canvas-*.js',
+            '**/purify.es-*.js',
+            '**/index.es-*.js',
+          ],
           navigateFallbackDenylist: [/^\/api\//],
           runtimeCaching: [
             {
               urlPattern: /\/api\/.*/i,
               handler: 'NetworkOnly',
+            },
+            {
+              urlPattern: /\/assets\/.*\.(?:js|css)$/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'lazy-assets-cache',
+                expiration: {
+                  maxEntries: 60,
+                  maxAgeSeconds: 60 * 60 * 24 * 30,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
             },
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
@@ -116,17 +138,18 @@ export default defineConfig(() => {
       rollupOptions: {
         output: {
           manualChunks(id) {
-            if (id.includes('node_modules/react') || id.includes('node_modules/react-dom')) {
+            if (!id.includes('node_modules') || id.startsWith('\0')) {
+              return undefined;
+            }
+            const normalized = id.replace(/\\/g, '/');
+            if (/\/node_modules\/(react|react-dom|scheduler)\//.test(normalized)) {
               return 'vendor-react';
             }
-            if (id.includes('node_modules/lucide-react')) {
+            if (/\/node_modules\/(motion|framer-motion|motion-dom|motion-utils)\//.test(normalized)) {
+              return 'vendor-motion';
+            }
+            if (/\/node_modules\/lucide-react\//.test(normalized)) {
               return 'vendor-icons';
-            }
-            if (id.includes('node_modules/xlsx')) {
-              return 'vendor-xlsx';
-            }
-            if (id.includes('node_modules/jspdf')) {
-              return 'vendor-jspdf';
             }
             return undefined;
           },

@@ -262,7 +262,7 @@ export function ReportsAnalyticsPanel({ user }: ReportsAnalyticsPanelProps) {
               disabled={!report || loading}
               onClick={() => {
                 if (!report) return;
-                exportComprehensiveReportExcel(report, 'csv');
+                void exportComprehensiveReportExcel(report, 'csv');
                 apiClient
                   .logReportExport({
                     format: 'CSV',
@@ -281,7 +281,7 @@ export function ReportsAnalyticsPanel({ user }: ReportsAnalyticsPanelProps) {
               disabled={!report || loading}
               onClick={() => {
                 if (!report) return;
-                exportComprehensiveReportExcel(report, 'xlsx');
+                void exportComprehensiveReportExcel(report, 'xlsx');
                 apiClient
                   .logReportExport({
                     format: 'XLSX',
@@ -300,7 +300,7 @@ export function ReportsAnalyticsPanel({ user }: ReportsAnalyticsPanelProps) {
               disabled={!report || loading}
               onClick={() => {
                 if (!report) return;
-                exportComprehensiveReportPdf(report);
+                void exportComprehensiveReportPdf(report);
                 apiClient
                   .logReportExport({
                     format: 'PDF',

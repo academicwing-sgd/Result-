@@ -176,10 +176,28 @@ export function ControllerConsolidationPanel() {
     if (!wizardOpen || wizardStep !== 2 || !report) {
       return;
     }
-    const url = buildCollegeConsolidationPdfBlobUrl(report, reportDate);
-    setPdfPreviewUrl(url);
+    let cancelled = false;
+    let activeUrl: string | null = null;
+    setPdfPreviewUrl(null);
+    void buildCollegeConsolidationPdfBlobUrl(report, reportDate)
+      .then((url) => {
+        if (cancelled) {
+          URL.revokeObjectURL(url);
+          return;
+        }
+        activeUrl = url;
+        setPdfPreviewUrl(url);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : 'Unable to generate PDF preview.');
+        }
+      });
     return () => {
-      URL.revokeObjectURL(url);
+      cancelled = true;
+      if (activeUrl) {
+        URL.revokeObjectURL(activeUrl);
+      }
       setPdfPreviewUrl(null);
     };
   }, [wizardOpen, wizardStep, report, reportDate]);
@@ -289,7 +307,7 @@ export function ControllerConsolidationPanel() {
             <button
               type="button"
               disabled={!report}
-              onClick={() => report && exportCollegeConsolidationExcel(report, reportDate)}
+              onClick={() => report && void exportCollegeConsolidationExcel(report, reportDate)}
               className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
             >
               <Download className="h-4 w-4" />
@@ -298,7 +316,7 @@ export function ControllerConsolidationPanel() {
             <button
               type="button"
               disabled={!report}
-              onClick={() => report && exportCollegeConsolidationPdf(report, reportDate)}
+              onClick={() => report && void exportCollegeConsolidationPdf(report, reportDate)}
               className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
             >
               <FileText className="h-4 w-4" />
@@ -816,7 +834,7 @@ export function ControllerConsolidationPanel() {
                     </p>
                     <button
                       type="button"
-                      onClick={() => exportCollegeConsolidationPdf(report, reportDate)}
+                      onClick={() => void exportCollegeConsolidationPdf(report, reportDate)}
                       className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50"
                     >
                       <Download className="h-3.5 w-3.5" />

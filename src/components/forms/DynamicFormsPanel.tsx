@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
 import {
   AlertCircle,
   BarChart3,
@@ -16,9 +16,24 @@ import type {
   FormSubmissionRecord,
   FormTemplateRecord,
 } from '../../types/domain';
-import { DynamicFormBuilder } from './DynamicFormBuilder';
-import { DynamicFormRunner } from './DynamicFormRunner';
-import { FormResponsesAnalytics } from './FormResponsesAnalytics';
+
+const DynamicFormBuilder = lazy(() =>
+  import('./DynamicFormBuilder').then((m) => ({ default: m.DynamicFormBuilder }))
+);
+const DynamicFormRunner = lazy(() =>
+  import('./DynamicFormRunner').then((m) => ({ default: m.DynamicFormRunner }))
+);
+const FormResponsesAnalytics = lazy(() =>
+  import('./FormResponsesAnalytics').then((m) => ({ default: m.FormResponsesAnalytics }))
+);
+
+function SubViewSkeleton() {
+  return (
+    <div className="rounded-lg border border-slate-200 bg-white p-8 text-center text-sm text-slate-500 animate-pulse">
+      Loading form workspace...
+    </div>
+  );
+}
 
 interface DynamicFormsPanelProps {
   currentUser: AuthUser;
@@ -103,49 +118,55 @@ export const DynamicFormsPanel: React.FC<DynamicFormsPanelProps> = ({ currentUse
 
   if (subView.view === 'builder') {
     return (
-      <DynamicFormBuilder
-        currentUser={currentUser}
-        catalogs={catalogs}
-        initialForm={subView.form}
-        onBack={() => {
-          setSubView({ view: 'list' });
-          loadAll();
-        }}
-        onSaved={() => {
-          loadAll();
-        }}
-      />
+      <Suspense fallback={<SubViewSkeleton />}>
+        <DynamicFormBuilder
+          currentUser={currentUser}
+          catalogs={catalogs}
+          initialForm={subView.form}
+          onBack={() => {
+            setSubView({ view: 'list' });
+            loadAll();
+          }}
+          onSaved={() => {
+            loadAll();
+          }}
+        />
+      </Suspense>
     );
   }
 
   if (subView.view === 'runner') {
     return (
-      <DynamicFormRunner
-        form={subView.form}
-        catalogs={subView.catalogs}
-        initialSubmission={subView.activeDraft || subView.mySubmissions[0] || null}
-        mySubmissions={subView.mySubmissions}
-        onBack={() => {
-          setSubView({ view: 'list' });
-          loadAll();
-        }}
-        onSubmitted={() => {
-          loadAll();
-        }}
-      />
+      <Suspense fallback={<SubViewSkeleton />}>
+        <DynamicFormRunner
+          form={subView.form}
+          catalogs={subView.catalogs}
+          initialSubmission={subView.activeDraft || subView.mySubmissions[0] || null}
+          mySubmissions={subView.mySubmissions}
+          onBack={() => {
+            setSubView({ view: 'list' });
+            loadAll();
+          }}
+          onSubmitted={() => {
+            loadAll();
+          }}
+        />
+      </Suspense>
     );
   }
 
   if (subView.view === 'responses') {
     return (
-      <FormResponsesAnalytics
-        formId={subView.formId}
-        catalogs={catalogs}
-        onBack={() => {
-          setSubView({ view: 'list' });
-          loadAll();
-        }}
-      />
+      <Suspense fallback={<SubViewSkeleton />}>
+        <FormResponsesAnalytics
+          formId={subView.formId}
+          catalogs={catalogs}
+          onBack={() => {
+            setSubView({ view: 'list' });
+            loadAll();
+          }}
+        />
+      </Suspense>
     );
   }
 

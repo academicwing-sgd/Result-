@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
-import * as XLSX from 'xlsx';
 import {
   CheckCircle2,
   Download,
@@ -12,7 +11,11 @@ import {
   X,
 } from 'lucide-react';
 import { apiClient } from '../../services/apiClient';
-import { downloadStudentImportTemplateExcel, exportCollegeStudentsExcel } from '../../services/reportExport';
+import {
+  downloadStudentImportTemplateExcel,
+  exportCollegeStudentsExcel,
+  parseSpreadsheetBuffer,
+} from '../../services/reportExport';
 import type { AuthUser, ClassRecord, ImportLogRecord, StudentRecord, SubjectRecord } from '../../types/domain';
 
 interface ControllerStudentsPanelProps {
@@ -252,12 +255,14 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
     setImportFileName(file.name);
 
     const reader = new FileReader();
-    reader.onload = (evt) => {
+    reader.onload = async (evt) => {
       try {
         const buffer = evt.target?.result;
-        const wb = XLSX.read(buffer, { type: 'array' });
-        const firstSheet = wb.Sheets[wb.SheetNames[0]];
-        const rawJson = XLSX.utils.sheet_to_json<Record<string, unknown>>(firstSheet, { defval: '' });
+        if (!(buffer instanceof ArrayBuffer)) {
+          setError('Could not read uploaded file contents.');
+          return;
+        }
+        const rawJson = await parseSpreadsheetBuffer(buffer);
         if (rawJson.length === 0) {
           setError('Uploaded file contains no data rows.');
           return;
@@ -342,7 +347,7 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => downloadStudentImportTemplateExcel(classes[0]?.class_code || 'FSC-1')}
+              onClick={() => void downloadStudentImportTemplateExcel(classes[0]?.class_code || 'FSC-1')}
               className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50"
             >
               <FileSpreadsheet className="h-4 w-4 text-[#15803D]" />
@@ -366,7 +371,7 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
             <button
               type="button"
               onClick={() =>
-                exportCollegeStudentsExcel(filteredStudents, currentUser.college_name || 'College', subjects)
+                void exportCollegeStudentsExcel(filteredStudents, currentUser.college_name || 'College', subjects)
               }
               disabled={filteredStudents.length === 0}
               className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"

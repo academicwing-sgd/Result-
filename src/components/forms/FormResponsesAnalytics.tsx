@@ -126,7 +126,7 @@ export const FormResponsesAnalytics: React.FC<FormResponsesAnalyticsProps> = ({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => exportFormResponsesExcel(data, 'xlsx')}
+              onClick={() => void exportFormResponsesExcel(data, 'xlsx')}
               className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3.5 text-xs font-semibold text-slate-800 hover:bg-slate-50"
             >
               <FileSpreadsheet className="h-4 w-4 text-[#15803D]" />
@@ -134,7 +134,7 @@ export const FormResponsesAnalytics: React.FC<FormResponsesAnalyticsProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => exportFormResponsesExcel(data, 'csv')}
+              onClick={() => void exportFormResponsesExcel(data, 'csv')}
               className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3.5 text-xs font-semibold text-slate-800 hover:bg-slate-50"
             >
               <Download className="h-4 w-4" />
@@ -142,7 +142,7 @@ export const FormResponsesAnalytics: React.FC<FormResponsesAnalyticsProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => exportFormResponsesPdf(data)}
+              onClick={() => void exportFormResponsesPdf(data)}
               className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md bg-[#0F294A] px-3.5 text-xs font-semibold text-white hover:bg-[#173B6A]"
             >
               <FileText className="h-4 w-4" />
