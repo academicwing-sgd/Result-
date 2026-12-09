@@ -1,4 +1,4 @@
-name = "hed-sargodha-exam-portal"
+name = "result"
 main = "worker/src/index.ts"
 compatibility_date = "2026-01-15"
 
