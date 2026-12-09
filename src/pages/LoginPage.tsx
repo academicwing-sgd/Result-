@@ -6,7 +6,6 @@ import {
   Eye,
   EyeOff,
   Lock,
-  ShieldCheck,
   UserCheck,
 } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth';
@@ -131,7 +130,7 @@ export function LoginPage() {
       <main className="flex-1 flex flex-col justify-center px-4 sm:px-8 py-8 lg:py-12">
         <div className="w-full max-w-5xl mx-auto grid grid-cols-1 lg:grid-cols-12 items-stretch bg-white border border-slate-200 rounded-xl overflow-hidden">
           {/* Clean Institutional Heading Panel */}
-          <section className="lg:col-span-5 bg-[#0F294A] text-white p-6 sm:p-10 flex flex-col justify-between gap-8">
+          <section className="lg:col-span-5 bg-[#0F294A] text-white p-6 sm:p-10 flex flex-col justify-center">
             <div className="space-y-5">
               <div className="flex items-center gap-3.5">
                 <HedAcademicCrest />
@@ -149,10 +148,6 @@ export function LoginPage() {
                 Centralized examination results, college consolidation, and district reporting for
                 government colleges of District Sargodha.
               </p>
-            </div>
-
-            <div className="border-t border-white/15 pt-4 text-xs text-slate-300">
-              Official Academic Wing Portal
             </div>
           </section>
 
@@ -339,13 +334,6 @@ export function LoginPage() {
                   </>
                 ) : null}
               </form>
-
-              <div className="mt-6 pt-5 border-t border-slate-200 flex items-start gap-2.5 text-xs text-slate-500">
-                <ShieldCheck className="h-4 w-4 text-[#15803D] shrink-0 mt-0.5" />
-                <p className="leading-relaxed">
-                  Secured with salted PBKDF2 password protection and college-isolated access control.
-                </p>
-              </div>
 
               {isSetupMode ? (
                 <div className="mt-4 pt-4 border-t border-slate-200">
