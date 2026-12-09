@@ -2,6 +2,9 @@ export interface WorkerEnv {
   GAS_WEB_APP_URL: string;
   GAS_SHARED_SECRET: string;
   ALLOWED_ORIGIN: string;
+  ASSETS?: {
+    fetch: (request: Request) => Promise<Response>;
+  };
 }
 
 async function hmacSha256Hex(secret: string, message: string): Promise<string> {
