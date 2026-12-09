@@ -50,15 +50,30 @@ function initializeWorkbook28Sheets() {
   }
 }
 
+let _cachedCentralSpreadsheet = null;
+let _cachedCentralSpreadsheetId = '';
+
+function clearCentralSpreadsheetCache_() {
+  _cachedCentralSpreadsheet = null;
+  _cachedCentralSpreadsheetId = '';
+}
+
 function getCentralSpreadsheet_() {
   const props = PropertiesService.getScriptProperties();
-  const ssId = props.getProperty(CONFIG.PROP_SPREADSHEET_ID);
+  const ssId = props.getProperty(CONFIG.PROP_SPREADSHEET_ID) || '';
   if (ssId) {
-    return SpreadsheetApp.openById(ssId);
+    if (_cachedCentralSpreadsheet && _cachedCentralSpreadsheetId === ssId) {
+      return _cachedCentralSpreadsheet;
+    }
+    _cachedCentralSpreadsheet = SpreadsheetApp.openById(ssId);
+    _cachedCentralSpreadsheetId = ssId;
+    return _cachedCentralSpreadsheet;
   }
   const active = SpreadsheetApp.getActiveSpreadsheet();
   if (active) {
     props.setProperty(CONFIG.PROP_SPREADSHEET_ID, active.getId());
+    _cachedCentralSpreadsheet = active;
+    _cachedCentralSpreadsheetId = active.getId();
     return active;
   }
   throw new Error('SPREADSHEET_ID is not configured in ScriptProperties.');

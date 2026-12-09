@@ -1,0 +1,10 @@
+name = "hed-sargodha-exam-gateway"
+main = "src/index.ts"
+compatibility_date = "2026-01-15"
+
+[vars]
+ALLOWED_ORIGIN = "https://hed-sargodha-exams.pages.dev,https://*.hed-sargodha-exams.pages.dev"
+
+# Configure secrets via `wrangler secret put`:
+# - GAS_WEB_APP_URL
+# - GAS_SHARED_SECRET

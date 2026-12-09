@@ -1,11 +1,21 @@
-import { useCallback, useEffect, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 import { AuthProvider, useAuth } from './hooks/useAuth';
 import { AppShell, ROLE_NAV_ITEMS } from './components/layout/AppShell';
+import { OfflineIndicator } from './components/layout/OfflineIndicator';
 import { LoginPage } from './pages/LoginPage';
-import { RoleDashboard } from './pages/RoleDashboard';
-import { ChangePasswordModal } from './components/auth/ChangePasswordModal';
-import { ForcePasswordChangePage } from './components/auth/ForcePasswordChangePage';
 import { ROLE_HOME_PATHS } from './types/domain';
+
+const RoleDashboard = lazy(() =>
+  import('./pages/RoleDashboard').then((m) => ({ default: m.RoleDashboard }))
+);
+const ChangePasswordModal = lazy(() =>
+  import('./components/auth/ChangePasswordModal').then((m) => ({ default: m.ChangePasswordModal }))
+);
+const ForcePasswordChangePage = lazy(() =>
+  import('./components/auth/ForcePasswordChangePage').then((m) => ({
+    default: m.ForcePasswordChangePage,
+  }))
+);
 
 function resolveNavFromHash(hashValue: string, userRole: string): string | null {
   const path = hashValue.replace(/^#/, '') || '/';
@@ -123,14 +133,22 @@ function PortalRouter() {
 
   if (user.must_change_password) {
     return (
-      <ForcePasswordChangePage
-        user={user}
-        onPasswordUpdated={(updated) => {
-          updateUser(updated);
-          setBannerMessage('Password updated successfully. Your account is now active.');
-        }}
-        onLogout={logout}
-      />
+      <Suspense
+        fallback={
+          <div className="min-h-screen flex items-center justify-center bg-slate-50 px-4 text-sm text-slate-600">
+            Loading password security screen...
+          </div>
+        }
+      >
+        <ForcePasswordChangePage
+          user={user}
+          onPasswordUpdated={(updated) => {
+            updateUser(updated);
+            setBannerMessage('Password updated successfully. Your account is now active.');
+          }}
+          onLogout={logout}
+        />
+      </Suspense>
     );
   }
 
@@ -169,14 +187,27 @@ function PortalRouter() {
           </div>
         ) : null}
 
-        <RoleDashboard user={user} activeNav={activeNav} onSelectNav={navigateToNav} />
+        <Suspense
+          fallback={
+            <div className="space-y-4 animate-pulse" aria-busy="true">
+              <div className="h-24 rounded-xl bg-white border border-slate-200" />
+              <div className="h-48 rounded-xl bg-white border border-slate-200" />
+            </div>
+          }
+        >
+          <RoleDashboard user={user} activeNav={activeNav} onSelectNav={navigateToNav} />
+        </Suspense>
       </AppShell>
 
-      <ChangePasswordModal
-        open={passwordModalOpen}
-        onClose={() => setPasswordModalOpen(false)}
-        onSuccess={() => setBannerMessage('Account password updated successfully.')}
-      />
+      {passwordModalOpen ? (
+        <Suspense fallback={null}>
+          <ChangePasswordModal
+            open={passwordModalOpen}
+            onClose={() => setPasswordModalOpen(false)}
+            onSuccess={() => setBannerMessage('Account password updated successfully.')}
+          />
+        </Suspense>
+      ) : null}
     </>
   );
 }
@@ -185,6 +216,7 @@ export default function App() {
   return (
     <AuthProvider>
       <PortalRouter />
+      <OfflineIndicator />
     </AuthProvider>
   );
 }

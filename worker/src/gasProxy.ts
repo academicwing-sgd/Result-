@@ -26,6 +26,17 @@ async function sha256Hex(input: string): Promise<string> {
     .join('');
 }
 
+function mapErrorStatus(message: string): number {
+  if (message.startsWith('UNAUTHORIZED:')) return 401;
+  if (message.startsWith('PASSWORD_CHANGE_REQUIRED:')) return 403;
+  if (message.startsWith('FORBIDDEN:')) return 403;
+  if (message.startsWith('NOT_FOUND:')) return 404;
+  if (message.startsWith('LOCKED:')) return 423;
+  if (message.startsWith('VALIDATION:')) return 400;
+  if (message.startsWith('GAS_GATEWAY_ERROR:')) return 502;
+  return 500;
+}
+
 export async function forwardToGas(
   env: WorkerEnv,
   action: string,
@@ -54,6 +65,7 @@ export async function forwardToGas(
 
   const gasRes = await fetch(env.GAS_WEB_APP_URL, {
     method: 'POST',
+    redirect: 'follow',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       action,
@@ -63,6 +75,27 @@ export async function forwardToGas(
     }),
   });
 
-  const data = await gasRes.json();
-  return Response.json(data, { status: gasRes.ok ? 200 : 502 });
+  const rawText = await gasRes.text();
+  let data: { ok?: boolean; error?: string; [key: string]: unknown };
+  try {
+    data = JSON.parse(rawText) as { ok?: boolean; error?: string; [key: string]: unknown };
+  } catch {
+    return Response.json(
+      {
+        ok: false,
+        error: `GAS_GATEWAY_ERROR: Apps Script returned HTTP ${gasRes.status} non-JSON response.`,
+      },
+      { status: 502 }
+    );
+  }
+
+  if (!gasRes.ok) {
+    return Response.json(data, { status: 502 });
+  }
+
+  if (data && data.ok === false && typeof data.error === 'string') {
+    return Response.json(data, { status: mapErrorStatus(data.error) });
+  }
+
+  return Response.json(data, { status: 200 });
 }

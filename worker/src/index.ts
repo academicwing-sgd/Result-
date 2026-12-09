@@ -55,7 +55,24 @@ const STATIC_ROUTE_ACTION_MAP: Record<string, string> = {
   'POST /api/reports/audit-export': 'reports.logExport',
 };
 
-function corsHeaders(origin: string | null, allowedOriginConfig: string): Record<string, string> {
+function isOriginAllowed(normalizedOrigin: string, allowedList: string[], requestOrigin: string): boolean {
+  if (!normalizedOrigin) return false;
+  if (normalizedOrigin === requestOrigin) return true;
+  return allowedList.some((pattern) => {
+    if (pattern === '*') return true;
+    if (pattern.includes('*')) {
+      const escaped = pattern.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[^/]+');
+      return new RegExp(`^${escaped}$`).test(normalizedOrigin);
+    }
+    return pattern === normalizedOrigin;
+  });
+}
+
+function corsHeaders(
+  origin: string | null,
+  allowedOriginConfig: string,
+  requestOrigin: string
+): Record<string, string> {
   const allowedList = String(allowedOriginConfig || '')
     .split(',')
     .map((s) => s.trim().replace(/\/+$/, ''))
@@ -69,7 +86,7 @@ function corsHeaders(origin: string | null, allowedOriginConfig: string): Record
     'Referrer-Policy': 'strict-origin-when-cross-origin',
     'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
   };
-  if (normalizedOrigin && allowedList.includes(normalizedOrigin)) {
+  if (isOriginAllowed(normalizedOrigin, allowedList, requestOrigin)) {
     baseHeaders['Access-Control-Allow-Origin'] = normalizedOrigin;
     baseHeaders['Vary'] = 'Origin';
   }
@@ -78,16 +95,23 @@ function corsHeaders(origin: string | null, allowedOriginConfig: string): Record
 
 export default {
   async fetch(request: Request, env: WorkerEnv): Promise<Response> {
+    const url = new URL(request.url);
     const origin = request.headers.get('Origin');
-    const headers = corsHeaders(origin, env.ALLOWED_ORIGIN || '');
+    const headers = corsHeaders(origin, env.ALLOWED_ORIGIN || '', url.origin);
 
     if (request.method === 'OPTIONS') {
       return new Response(null, { status: 204, headers });
     }
 
-    const url = new URL(request.url);
     if (url.pathname === '/api/health') {
-      return Response.json({ ok: true, gateway: 'cloudflare-worker' }, { headers });
+      return Response.json(
+        {
+          ok: true,
+          gateway: 'cloudflare',
+          gasConfigured: Boolean(env.GAS_WEB_APP_URL && env.GAS_SHARED_SECRET),
+        },
+        { headers }
+      );
     }
 
     const bodyPayload: Record<string, unknown> =

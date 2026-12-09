@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { Suspense, lazy, useEffect, useState } from 'react';
 import {
   Bell,
   Building2,
@@ -11,23 +11,76 @@ import {
 } from 'lucide-react';
 import { apiClient } from '../services/apiClient';
 import { ROLE_LABELS, type AuthUser, type DashboardSummary } from '../types/domain';
-import { SystemIntegrationPanel } from '../components/admin/SystemIntegrationPanel';
-import { UsersManagementPanel } from '../components/admin/UsersManagementPanel';
-import { BackupsAndAuditPanel, SystemSettingsPoliciesPanel } from '../components/admin/AdminGovernancePanels';
-import { CollegesQuickPanel } from '../components/district/CollegesQuickPanel';
-import { SubjectsClassesPanel } from '../components/academics/SubjectsClassesPanel';
-import { ExaminationManagerPanel } from '../components/district/ExaminationManagerPanel';
-import { DistrictAnalyticsPanel } from '../components/district/DistrictAnalyticsPanel';
-import { SessionsPanel } from '../components/auth/SessionsPanel';
-import { ControllerProfilePanel } from '../components/controller/ControllerProfilePanel';
-import { ControllerTeachersPanel } from '../components/controller/ControllerTeachersPanel';
-import { ControllerStudentsPanel } from '../components/controller/ControllerStudentsPanel';
-import { ControllerMonitoringPanel } from '../components/controller/ControllerMonitoringPanel';
-import { ControllerConsolidationPanel } from '../components/controller/ControllerConsolidationPanel';
-import { TeacherPortalPanel } from '../components/teacher/TeacherPortalPanel';
-import { DynamicFormsPanel } from '../components/forms/DynamicFormsPanel';
-import { ReportsAnalyticsPanel } from '../components/reports/ReportsAnalyticsPanel';
-import { NotificationCenterPanel } from '../components/notifications/NotificationCenterPanel';
+
+const SystemIntegrationPanel = lazy(() =>
+  import('../components/admin/SystemIntegrationPanel').then((m) => ({ default: m.SystemIntegrationPanel }))
+);
+const UsersManagementPanel = lazy(() =>
+  import('../components/admin/UsersManagementPanel').then((m) => ({ default: m.UsersManagementPanel }))
+);
+const SystemSettingsPoliciesPanel = lazy(() =>
+  import('../components/admin/AdminGovernancePanels').then((m) => ({ default: m.SystemSettingsPoliciesPanel }))
+);
+const BackupsAndAuditPanel = lazy(() =>
+  import('../components/admin/AdminGovernancePanels').then((m) => ({ default: m.BackupsAndAuditPanel }))
+);
+const CollegesQuickPanel = lazy(() =>
+  import('../components/district/CollegesQuickPanel').then((m) => ({ default: m.CollegesQuickPanel }))
+);
+const SubjectsClassesPanel = lazy(() =>
+  import('../components/academics/SubjectsClassesPanel').then((m) => ({ default: m.SubjectsClassesPanel }))
+);
+const ExaminationManagerPanel = lazy(() =>
+  import('../components/district/ExaminationManagerPanel').then((m) => ({ default: m.ExaminationManagerPanel }))
+);
+const DistrictAnalyticsPanel = lazy(() =>
+  import('../components/district/DistrictAnalyticsPanel').then((m) => ({ default: m.DistrictAnalyticsPanel }))
+);
+const SessionsPanel = lazy(() =>
+  import('../components/auth/SessionsPanel').then((m) => ({ default: m.SessionsPanel }))
+);
+const ControllerProfilePanel = lazy(() =>
+  import('../components/controller/ControllerProfilePanel').then((m) => ({ default: m.ControllerProfilePanel }))
+);
+const ControllerTeachersPanel = lazy(() =>
+  import('../components/controller/ControllerTeachersPanel').then((m) => ({ default: m.ControllerTeachersPanel }))
+);
+const ControllerStudentsPanel = lazy(() =>
+  import('../components/controller/ControllerStudentsPanel').then((m) => ({ default: m.ControllerStudentsPanel }))
+);
+const ControllerMonitoringPanel = lazy(() =>
+  import('../components/controller/ControllerMonitoringPanel').then((m) => ({ default: m.ControllerMonitoringPanel }))
+);
+const ControllerConsolidationPanel = lazy(() =>
+  import('../components/controller/ControllerConsolidationPanel').then((m) => ({ default: m.ControllerConsolidationPanel }))
+);
+const TeacherPortalPanel = lazy(() =>
+  import('../components/teacher/TeacherPortalPanel').then((m) => ({ default: m.TeacherPortalPanel }))
+);
+const DynamicFormsPanel = lazy(() =>
+  import('../components/forms/DynamicFormsPanel').then((m) => ({ default: m.DynamicFormsPanel }))
+);
+const ReportsAnalyticsPanel = lazy(() =>
+  import('../components/reports/ReportsAnalyticsPanel').then((m) => ({ default: m.ReportsAnalyticsPanel }))
+);
+const NotificationCenterPanel = lazy(() =>
+  import('../components/notifications/NotificationCenterPanel').then((m) => ({ default: m.NotificationCenterPanel }))
+);
+
+function PanelSkeleton() {
+  return (
+    <div className="space-y-4 animate-pulse" aria-busy="true" aria-label="Loading module">
+      <div className="h-24 rounded-xl bg-white border border-slate-200" />
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="h-24 rounded-xl bg-white border border-slate-200" />
+        <div className="h-24 rounded-xl bg-white border border-slate-200" />
+        <div className="h-24 rounded-xl bg-white border border-slate-200" />
+        <div className="h-24 rounded-xl bg-white border border-slate-200" />
+      </div>
+      <div className="h-64 rounded-xl bg-white border border-slate-200" />
+    </div>
+  );
+}
 
 interface RoleDashboardProps {
   user: AuthUser;
@@ -40,7 +93,13 @@ export function RoleDashboard({ user, activeNav, onSelectNav }: RoleDashboardPro
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
+  const needsAdminOverviewSummary = activeNav === 'overview' && user.role === 'SYSTEM_ADMIN';
+
   useEffect(() => {
+    if (!needsAdminOverviewSummary) {
+      setLoading(false);
+      return;
+    }
     let active = true;
     setLoading(true);
     apiClient
@@ -62,30 +121,34 @@ export function RoleDashboard({ user, activeNav, onSelectNav }: RoleDashboardPro
     return () => {
       active = false;
     };
-  }, [user.user_id]);
+  }, [user.user_id, needsAdminOverviewSummary]);
+
+  const withSuspense = (node: React.ReactNode) => (
+    <Suspense fallback={<PanelSkeleton />}>{node}</Suspense>
+  );
 
   if (activeNav === 'system-backend' && user.role === 'SYSTEM_ADMIN') {
-    return <SystemIntegrationPanel />;
+    return withSuspense(<SystemIntegrationPanel />);
   }
 
   if (activeNav === 'admin-settings' && user.role === 'SYSTEM_ADMIN') {
-    return <SystemSettingsPoliciesPanel />;
+    return withSuspense(<SystemSettingsPoliciesPanel />);
   }
 
   if (activeNav === 'admin-governance' && user.role === 'SYSTEM_ADMIN') {
-    return <BackupsAndAuditPanel />;
+    return withSuspense(<BackupsAndAuditPanel />);
   }
 
   if (activeNav === 'forms') {
-    return <DynamicFormsPanel currentUser={user} />;
+    return withSuspense(<DynamicFormsPanel currentUser={user} />);
   }
 
   if (activeNav === 'reports') {
-    return <ReportsAnalyticsPanel user={user} />;
+    return withSuspense(<ReportsAnalyticsPanel user={user} />);
   }
 
   if (activeNav === 'notifications') {
-    return <NotificationCenterPanel user={user} />;
+    return withSuspense(<NotificationCenterPanel user={user} />);
   }
 
   if (
@@ -94,78 +157,78 @@ export function RoleDashboard({ user, activeNav, onSelectNav }: RoleDashboardPro
       user.role === 'DISTRICT_FOCAL_PERSON' ||
       user.role === 'COLLEGE_CONTROLLER')
   ) {
-    return <UsersManagementPanel currentUser={user} />;
+    return withSuspense(<UsersManagementPanel currentUser={user} />);
   }
 
   if (
     activeNav === 'colleges' &&
     (user.role === 'SYSTEM_ADMIN' || user.role === 'DISTRICT_FOCAL_PERSON')
   ) {
-    return <CollegesQuickPanel />;
+    return withSuspense(<CollegesQuickPanel />);
   }
 
   if (
     activeNav === 'academics' &&
     (user.role === 'SYSTEM_ADMIN' || user.role === 'DISTRICT_FOCAL_PERSON')
   ) {
-    return <SubjectsClassesPanel />;
+    return withSuspense(<SubjectsClassesPanel />);
   }
 
   if (
     activeNav === 'examinations' &&
     (user.role === 'SYSTEM_ADMIN' || user.role === 'DISTRICT_FOCAL_PERSON')
   ) {
-    return <ExaminationManagerPanel currentUser={user} />;
+    return withSuspense(<ExaminationManagerPanel currentUser={user} />);
   }
 
   if (
     activeNav === 'district-reports' &&
     (user.role === 'SYSTEM_ADMIN' || user.role === 'DISTRICT_FOCAL_PERSON')
   ) {
-    return <DistrictAnalyticsPanel onNavigate={onSelectNav} />;
+    return withSuspense(<DistrictAnalyticsPanel onNavigate={onSelectNav} />);
   }
 
   if (activeNav === 'sessions') {
-    return <SessionsPanel />;
+    return withSuspense(<SessionsPanel />);
   }
 
   // Stage 4: College Controller Routes
   if (user.role === 'COLLEGE_CONTROLLER') {
     if (activeNav === 'controller-teachers') {
-      return <ControllerTeachersPanel currentUser={user} />;
+      return withSuspense(<ControllerTeachersPanel currentUser={user} />);
     }
     if (activeNav === 'students') {
-      return <ControllerStudentsPanel currentUser={user} />;
+      return withSuspense(<ControllerStudentsPanel currentUser={user} />);
     }
     if (activeNav === 'controller-monitoring') {
-      return <ControllerMonitoringPanel onNavigate={onSelectNav} />;
+      return withSuspense(<ControllerMonitoringPanel onNavigate={onSelectNav} />);
     }
     if (activeNav === 'controller-consolidation') {
-      return <ControllerConsolidationPanel />;
+      return withSuspense(<ControllerConsolidationPanel />);
     }
     if (activeNav === 'overview') {
-      return <ControllerProfilePanel onNavigate={onSelectNav} />;
+      return withSuspense(<ControllerProfilePanel onNavigate={onSelectNav} />);
     }
   }
 
   // Stage 5: Teacher Portal Routes
   if (user.role === 'TEACHER') {
     if (activeNav === 'results') {
-      return <TeacherPortalPanel viewMode="results" onSelectNav={onSelectNav} />;
+      return withSuspense(<TeacherPortalPanel viewMode="results" onSelectNav={onSelectNav} />);
     }
     if (activeNav === 'teacher-history') {
-      return <TeacherPortalPanel viewMode="history" onSelectNav={onSelectNav} />;
+      return withSuspense(<TeacherPortalPanel viewMode="history" onSelectNav={onSelectNav} />);
     }
     if (activeNav === 'teacher-profile') {
-      return <TeacherPortalPanel viewMode="profile" onSelectNav={onSelectNav} />;
+      return withSuspense(<TeacherPortalPanel viewMode="profile" onSelectNav={onSelectNav} />);
     }
     if (activeNav === 'overview') {
-      return <TeacherPortalPanel viewMode="overview" onSelectNav={onSelectNav} />;
+      return withSuspense(<TeacherPortalPanel viewMode="overview" onSelectNav={onSelectNav} />);
     }
   }
 
   if (user.role === 'DISTRICT_FOCAL_PERSON') {
-    return <DistrictAnalyticsPanel onNavigate={onSelectNav} />;
+    return withSuspense(<DistrictAnalyticsPanel onNavigate={onSelectNav} />);
   }
 
   const m = summary?.metrics;

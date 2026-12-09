@@ -79,37 +79,34 @@
 
 ---
 
-## 4. Cloudflare Configuration (Worker + Pages)
+## 4. Cloudflare Pages Hosting (Recommended Full-Stack Setup)
 
-### A. Cloudflare Worker API Gateway (`/worker`)
-Create `worker/wrangler.toml`:
-```toml
-name = "hed-sargodha-api"
-main = "src/index.ts"
-compatibility_date = "2025-01-01"
+The repository includes a built-in **Cloudflare Pages Function** (`functions/api/[[path]].ts`) that serves all `/api/*` endpoints directly on your `*.pages.dev` domain using HMAC-SHA256 gateway signing — eliminating cross-origin preflight requests and separate Worker hosting.
+
+### Option A: Single Cloudflare Pages Deployment (Git or CLI)
+1. **Build command**: `npm run build`
+2. **Build output directory**: `dist` (`public/_redirects`, `public/_headers`, PWA manifest, and Service Worker are copied cleanly into `dist/`).
+3. **Environment Variables (Production & Preview -> Encrypt)**:
+   - `GAS_WEB_APP_URL` — your Google Apps Script Web App `/exec` URL
+   - `GAS_SHARED_SECRET` — exact shared secret matching Apps Script `ScriptProperties`
+4. Or deploy directly from CLI:
+```bash
+npm run build
+npx wrangler pages deploy dist --project-name=hed-sargodha-exam-portal
 ```
-Deploy and set encrypted secrets:
+
+### Option B: Optional Standalone Cloudflare Worker (`/worker`)
+If you prefer hosting `/api/*` on a separate `*.workers.dev` domain, deploy from `/worker`:
 ```bash
 cd worker
 npx wrangler login
 npx wrangler secret put GAS_WEB_APP_URL
 npx wrangler secret put GAS_SHARED_SECRET
-npx wrangler secret put ALLOWED_ORIGIN   # e.g. https://hed-sargodha.pages.dev
 npx wrangler deploy
 ```
+Then build Cloudflare Pages with `VITE_API_BASE_URL=https://hed-sargodha-exam-gateway.<your-subdomain>.workers.dev npm run build`.
 
-### B. Cloudflare Pages (React SPA Frontend)
-1. Build command: `npm run build`
-2. Build output directory: `dist` (`public/_redirects` is automatically copied into `dist/_redirects` for SPA fallback `/* /index.html 200`).
-3. Pages Environment Variable (Production & Preview):
-   - `VITE_API_BASE_URL=https://hed-sargodha-api.<your-subdomain>.workers.dev`
-4. Or deploy directly via CLI:
-```bash
-VITE_API_BASE_URL=https://hed-sargodha-api.<your-subdomain>.workers.dev npm run build
-npx wrangler pages deploy dist --project-name=hed-sargodha-exam-portal
-```
-
-*(Alternatively, for standalone Node/Cloud Run hosting with Google Sheets instead of Cloudflare Worker, set `GAS_WEB_APP_URL`, `GAS_SHARED_SECRET`, `SPREADSHEET_ID`, `DRIVE_ROOT_FOLDER_ID`, `PASSWORD_PEPPER`, and `ALLOWED_ORIGIN` in server environment variables and run `npm run build && npm start`.)*
+*(Alternatively, for standalone Node/Cloud Run hosting with Google Sheets, set `GAS_WEB_APP_URL`, `GAS_SHARED_SECRET`, `SPREADSHEET_ID`, `DRIVE_ROOT_FOLDER_ID`, `PASSWORD_PEPPER`, and `ALLOWED_ORIGIN` in server environment variables and run `npm run build && npm start`.)*
 
 ---
 

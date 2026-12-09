@@ -52,7 +52,49 @@ import type {
 // Session token is strictly held in memory (never localStorage or sessionStorage).
 let memoryToken: string | null = null;
 
+interface CachedGetEntry {
+  expiresAt: number;
+  data: unknown;
+}
+
+const getResponseCache = new Map<string, CachedGetEntry>();
+const inFlightGetRequests = new Map<string, Promise<unknown>>();
+
+export function invalidateApiCache(prefix?: string): void {
+  if (!prefix) {
+    getResponseCache.clear();
+    return;
+  }
+  for (const key of getResponseCache.keys()) {
+    if (key.includes(prefix)) {
+      getResponseCache.delete(key);
+    }
+  }
+}
+
+function getCacheTtlMs(url: string): number {
+  if (url.startsWith('/api/auth/')) return 0;
+  if (url.startsWith('/api/sessions/')) return 0;
+  if (
+    url.startsWith('/api/colleges') ||
+    url.startsWith('/api/classes') ||
+    url.startsWith('/api/subjects') ||
+    url.startsWith('/api/settings') ||
+    url.startsWith('/api/forms/catalogs')
+  ) {
+    return 90_000;
+  }
+  if (url.startsWith('/api/examinations') || url.startsWith('/api/controller/profile')) {
+    return 45_000;
+  }
+  return 20_000;
+}
+
 export function setAuthToken(token: string | null): void {
+  if (memoryToken !== token) {
+    invalidateApiCache();
+    inFlightGetRequests.clear();
+  }
   memoryToken = token;
 }
 
@@ -63,54 +105,100 @@ export function getAuthToken(): string | null {
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '');
 
 async function requestJson<T>(url: string, options: RequestInit = {}, retries = 2): Promise<T> {
-  const headers = new Headers(options.headers || {});
-  if (!headers.has('Content-Type') && options.body) {
-    headers.set('Content-Type', 'application/json');
-  }
-  if (memoryToken) {
-    headers.set('Authorization', `Bearer ${memoryToken}`);
-  }
+  const method = (options.method || 'GET').toUpperCase();
+  const isGet = method === 'GET';
+  const cacheKey = `${memoryToken || 'anon'}::${url}`;
 
-  const targetUrl = `${API_BASE}${url}`;
-  let res: Response;
-  try {
-    res = await fetch(targetUrl, { ...options, headers });
-  } catch (networkErr) {
-    if (retries > 0 && (!options.method || options.method === 'GET')) {
-      await new Promise((r) => setTimeout(r, 800));
-      return requestJson<T>(url, options, retries - 1);
+  if (isGet) {
+    const ttl = getCacheTtlMs(url);
+    if (ttl > 0) {
+      const cached = getResponseCache.get(cacheKey);
+      if (cached && cached.expiresAt > Date.now()) {
+        return cached.data as T;
+      }
+      if (cached) {
+        getResponseCache.delete(cacheKey);
+      }
     }
-    throw new Error(networkErr instanceof Error ? networkErr.message : 'Network error reaching server.');
+
+    const existingPromise = inFlightGetRequests.get(cacheKey);
+    if (existingPromise) {
+      return existingPromise as Promise<T>;
+    }
+  } else {
+    // Any state-changing request invalidates cached GET data immediately after completion
+    invalidateApiCache();
   }
 
-  if (
-    (res.status === 502 || res.status === 503 || res.status === 504) &&
-    retries > 0 &&
-    (!options.method || options.method === 'GET')
-  ) {
-    await new Promise((r) => setTimeout(r, 800));
-    return requestJson<T>(url, options, retries - 1);
+  const execute = async (remainingRetries: number): Promise<T> => {
+    const headers = new Headers(options.headers || {});
+    if (!headers.has('Content-Type') && options.body) {
+      headers.set('Content-Type', 'application/json');
+    }
+    if (memoryToken) {
+      headers.set('Authorization', `Bearer ${memoryToken}`);
+    }
+
+    const targetUrl = `${API_BASE}${url}`;
+    let res: Response;
+    try {
+      res = await fetch(targetUrl, { ...options, headers });
+    } catch (networkErr) {
+      if (remainingRetries > 0 && isGet) {
+        await new Promise((r) => setTimeout(r, 350));
+        return execute(remainingRetries - 1);
+      }
+      throw new Error(networkErr instanceof Error ? networkErr.message : 'Network error reaching server.');
+    }
+
+    if ((res.status === 502 || res.status === 503 || res.status === 504) && remainingRetries > 0 && isGet) {
+      await new Promise((r) => setTimeout(r, 350));
+      return execute(remainingRetries - 1);
+    }
+
+    const rawText = await res.text();
+    let body: { ok: boolean; data?: T; error?: string };
+    try {
+      body = JSON.parse(rawText) as { ok: boolean; data?: T; error?: string };
+    } catch {
+      const contentType = res.headers.get('content-type') || 'unknown';
+      throw new Error(
+        `Server returned non-JSON response (HTTP ${res.status}, ${contentType}). Please retry or verify the API gateway is running.`
+      );
+    }
+
+    if (!res.ok || !body.ok) {
+      const cleanMsg = (body.error || `Request failed (${res.status})`).replace(
+        /^(UNAUTHORIZED|FORBIDDEN|VALIDATION|LOCKED|NOT_FOUND|PASSWORD_CHANGE_REQUIRED|GAS_GATEWAY_ERROR):\s*/,
+        ''
+      );
+      throw new Error(cleanMsg);
+    }
+
+    if (isGet) {
+      const ttl = getCacheTtlMs(url);
+      if (ttl > 0) {
+        getResponseCache.set(cacheKey, {
+          expiresAt: Date.now() + ttl,
+          data: body.data,
+        });
+      }
+    } else {
+      invalidateApiCache();
+    }
+
+    return body.data as T;
+  };
+
+  if (isGet) {
+    const pending = execute(retries).finally(() => {
+      inFlightGetRequests.delete(cacheKey);
+    });
+    inFlightGetRequests.set(cacheKey, pending);
+    return pending;
   }
 
-  const rawText = await res.text();
-  let body: { ok: boolean; data?: T; error?: string };
-  try {
-    body = JSON.parse(rawText) as { ok: boolean; data?: T; error?: string };
-  } catch {
-    const contentType = res.headers.get('content-type') || 'unknown';
-    throw new Error(
-      `Server returned non-JSON response (HTTP ${res.status}, ${contentType}). Please retry or verify the API gateway is running.`
-    );
-  }
-
-  if (!res.ok || !body.ok) {
-    const cleanMsg = (body.error || `Request failed (${res.status})`).replace(
-      /^(UNAUTHORIZED|FORBIDDEN|VALIDATION|LOCKED|NOT_FOUND|PASSWORD_CHANGE_REQUIRED|GAS_GATEWAY_ERROR):\s*/,
-      ''
-    );
-    throw new Error(cleanMsg);
-  }
-  return body.data as T;
+  return execute(retries);
 }
 
 export const apiClient = {

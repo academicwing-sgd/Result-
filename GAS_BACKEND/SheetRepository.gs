@@ -16,7 +16,15 @@ const SheetRepository = {
     Subjects: 120,
     Examinations: 60,
     Exam_Classes: 60,
-    Exam_Subjects: 60
+    Exam_Subjects: 60,
+    Users: 30,
+    Sessions: 25,
+    Teachers: 60,
+    Teacher_Assignments: 60,
+    Students: 45,
+    Notifications: 30,
+    Form_Templates: 45,
+    Form_Assignments: 45
   },
 
   DATE_ONLY_COLUMNS: {
@@ -42,6 +50,9 @@ const SheetRepository = {
   clearExecCache: function () {
     this._execCache = {};
     this._lockDepth = 0;
+    if (typeof clearCentralSpreadsheetCache_ === 'function') {
+      clearCentralSpreadsheetCache_();
+    }
   },
 
   invalidateCache: function (sheetName) {

@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth';
 import { GovtFooter } from '../components/layout/GovtFooter';
+import { PWAInstallButton } from '../components/layout/PWAInstallButton';
 import { ROLE_LABELS, type UserRole } from '../types/domain';
 
 const GasCodeExporter = lazy(() =>
@@ -114,13 +115,16 @@ export function LoginPage() {
     <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
       {/* Official Government Header */}
       <header className="bg-[#0F294A] text-white border-b border-slate-800">
-        <div className="max-w-5xl mx-auto px-4 sm:px-8 py-4 flex items-center justify-between gap-8">
+        <div className="max-w-5xl mx-auto px-4 sm:px-8 py-3.5 flex items-center justify-between gap-4">
           <span className="text-sm sm:text-base font-semibold tracking-tight text-white whitespace-nowrap truncate">
             Higher Education Department Punjab
           </span>
-          <span className="hidden sm:inline text-xs font-medium text-slate-300 whitespace-nowrap shrink-0">
-            Academic Wing · District Sargodha
-          </span>
+          <div className="flex items-center gap-3 shrink-0">
+            <span className="hidden sm:inline text-xs font-medium text-slate-300 whitespace-nowrap">
+              Academic Wing · District Sargodha
+            </span>
+            <PWAInstallButton variant="header-dark" />
+          </div>
         </div>
       </header>
 
