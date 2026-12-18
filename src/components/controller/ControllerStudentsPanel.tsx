@@ -17,6 +17,8 @@ import {
   exportCollegeStudentsExcel,
   exportRollNumberSlipsPdf,
   parseSpreadsheetBuffer,
+  preloadPdfDeps,
+  type GeneratedPdfDownload,
 } from '../../services/reportExport';
 import type {
   AuthUser,
@@ -50,6 +52,7 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
   const [exams, setExams] = useState<ExaminationRecord[]>([]);
   const [selectedSlipExamId, setSelectedSlipExamId] = useState('');
   const [exportingSlips, setExportingSlips] = useState(false);
+  const [slipPdfDownload, setSlipPdfDownload] = useState<GeneratedPdfDownload | null>(null);
   const [importLogs, setImportLogs] = useState<ImportLogRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -115,6 +118,7 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
 
   useEffect(() => {
     void loadAll();
+    void preloadPdfDeps();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentUser.college_id, includeInactive]);
 
@@ -359,6 +363,7 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
     }
     setExportingSlips(true);
     setError(null);
+    setSlipPdfDownload(null);
     try {
       const selectedExam = exams.find((ex) => ex.exam_id === selectedSlipExamId) || exams[0] || null;
       const activeCatalogSubjects = subjects.filter((s) => s.is_active);
@@ -416,7 +421,7 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
         ? classById.get(classFilter)?.class_code || classById.get(classFilter)?.class_name || 'Class'
         : 'All_Classes';
 
-      await exportRollNumberSlipsPdf({
+      const pdfResult = await exportRollNumberSlipsPdf({
         collegeName: currentUser.college_name || 'College Scope',
         examTitle: selectedExam?.exam_title || 'College Examination',
         examCode: selectedExam?.exam_code,
@@ -426,6 +431,9 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
         students: slipStudents,
         batchLabel: `${classLabel}_${selectedExam?.exam_code || 'Slips'}`,
       });
+      if (pdfResult) {
+        setSlipPdfDownload(pdfResult);
+      }
       setFeedback(`Generated Roll Number Slips PDF for ${slipStudents.length} active student(s).`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to generate Roll Number Slips PDF.');
@@ -496,8 +504,17 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
         <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">{error}</div>
       ) : null}
       {feedback ? (
-        <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
-          {feedback}
+        <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800 flex flex-wrap items-center justify-between gap-2">
+          <span>{feedback}</span>
+          {slipPdfDownload ? (
+            <a
+              href={slipPdfDownload.url}
+              download={slipPdfDownload.filename}
+              className="text-xs font-semibold text-[#0F294A] underline hover:text-[#15803D]"
+            >
+              Tap here if download didn&apos;t start
+            </a>
+          ) : null}
         </div>
       ) : null}
 

@@ -51,33 +51,15 @@ export default defineConfig(() => {
         },
         workbox: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
-          globIgnores: [
-            '**/GasCodeExporter-*.js',
-            '**/xlsx-*.js',
-            '**/jspdf.*.js',
-            '**/html2canvas-*.js',
-            '**/purify.es-*.js',
-            '**/index.es-*.js',
-          ],
-          navigateFallbackDenylist: [/^\/api\//],
+          maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
+          skipWaiting: true,
+          clientsClaim: true,
+          cleanupOutdatedCaches: true,
+          navigateFallbackDenylist: [/^\/api\//, /^\/assets\//],
           runtimeCaching: [
             {
               urlPattern: /\/api\/.*/i,
               handler: 'NetworkOnly',
-            },
-            {
-              urlPattern: /\/assets\/.*\.(?:js|css)$/i,
-              handler: 'CacheFirst',
-              options: {
-                cacheName: 'lazy-assets-cache',
-                expiration: {
-                  maxEntries: 60,
-                  maxAgeSeconds: 60 * 60 * 24 * 30,
-                },
-                cacheableResponse: {
-                  statuses: [0, 200],
-                },
-              },
             },
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,

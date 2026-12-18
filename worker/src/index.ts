@@ -98,7 +98,20 @@ export default {
   async fetch(request: Request, env: WorkerEnv): Promise<Response> {
     const url = new URL(request.url);
     if (!url.pathname.startsWith('/api/') && env.ASSETS) {
-      return env.ASSETS.fetch(request);
+      const assetResponse = await env.ASSETS.fetch(request);
+      if (
+        url.pathname.startsWith('/assets/') &&
+        assetResponse.headers.get('content-type')?.includes('text/html')
+      ) {
+        return new Response('Asset version no longer exists. Please refresh the page.', {
+          status: 404,
+          headers: {
+            'Content-Type': 'text/plain; charset=utf-8',
+            'Cache-Control': 'no-store',
+          },
+        });
+      }
+      return assetResponse;
     }
 
     const origin = request.headers.get('Origin');

@@ -9,10 +9,47 @@ import type {
   SubjectRecord,
 } from '../types/domain';
 
+function isStaleChunkError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err || '');
+  return /dynamically imported module|Loading chunk|Importing a module script failed|Failed to fetch/i.test(
+    msg
+  );
+}
+
+async function importWithChunkRecovery<T>(loader: () => Promise<T>): Promise<T> {
+  try {
+    return await loader();
+  } catch (err) {
+    if (isStaleChunkError(err) && typeof window !== 'undefined') {
+      try {
+        if ('serviceWorker' in navigator) {
+          const reg = await navigator.serviceWorker.getRegistration();
+          await reg?.update();
+        }
+        const key = 'hed_sargodha_chunk_reload_at';
+        const last = Number(window.sessionStorage.getItem(key) || '0');
+        if (Date.now() - last >= 15_000) {
+          window.sessionStorage.setItem(key, String(Date.now()));
+          window.location.reload();
+          throw new Error('A newer portal version was deployed. Refreshing page to load PDF support...');
+        }
+      } catch (innerErr) {
+        if (innerErr instanceof Error && innerErr.message.includes('Refreshing page')) {
+          throw innerErr;
+        }
+      }
+      throw new Error(
+        'PDF module could not be loaded because the portal was updated. Please refresh your browser (Ctrl+R / reload) and try again.'
+      );
+    }
+    throw err;
+  }
+}
+
 let xlsxPromise: Promise<typeof import('xlsx')> | null = null;
 function loadXlsx(): Promise<typeof import('xlsx')> {
   if (!xlsxPromise) {
-    xlsxPromise = import('xlsx').catch((err) => {
+    xlsxPromise = importWithChunkRecovery(() => import('xlsx')).catch((err) => {
       xlsxPromise = null;
       throw err;
     });
@@ -26,7 +63,9 @@ let pdfDepsPromise: Promise<{
 }> | null = null;
 function loadPdfDeps() {
   if (!pdfDepsPromise) {
-    pdfDepsPromise = Promise.all([import('jspdf'), import('jspdf-autotable')])
+    pdfDepsPromise = importWithChunkRecovery(() =>
+      Promise.all([import('jspdf'), import('jspdf-autotable')])
+    )
       .then(([jspdfMod, autoTableMod]) => {
         const autoTableFn =
           typeof autoTableMod.default === 'function'
@@ -2222,15 +2261,17 @@ export interface RollNumberSlipsPayload {
   batchLabel?: string;
 }
 
-export async function exportRollNumberSlipsPdf(payload: RollNumberSlipsPayload): Promise<void> {
-  if (payload.students.length === 0) return;
+export async function exportRollNumberSlipsPdf(
+  payload: RollNumberSlipsPayload
+): Promise<GeneratedPdfDownload | undefined> {
+  if (payload.students.length === 0) return undefined;
   const { jsPDF, autoTable } = await loadPdfDeps();
   const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'a4' });
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
 
   const sorted = [...payload.students].sort((a, b) =>
-    a.roll_no.localeCompare(b.roll_no, undefined, { numeric: true })
+    String(a.roll_no ?? '').localeCompare(String(b.roll_no ?? ''), undefined, { numeric: true })
   );
 
   const slipHeight = (pageHeight - 54) / 2;
@@ -2269,9 +2310,9 @@ export async function exportRollNumberSlipsPdf(payload: RollNumberSlipsPayload):
     doc.text('HIGHER EDUCATION DEPARTMENT PUNJAB · DISTRICT SARGODHA', boxX + 12, originY + 17);
     doc.setFontSize(8.5);
     doc.setTextColor(226, 232, 240);
-    const examSubtitle = `${payload.examTitle}${payload.examCode ? ` (${payload.examCode})` : ''}${
-      payload.academicSession ? ` · Session ${payload.academicSession}` : ''
-    }`;
+    const examSubtitle = `${String(payload.examTitle || 'College Examination')}${
+      payload.examCode ? ` (${payload.examCode})` : ''
+    }${payload.academicSession ? ` · Session ${payload.academicSession}` : ''}`;
     doc.text(examSubtitle.slice(0, 74), boxX + 12, originY + 32);
 
     // Roll Number badge on right of header
@@ -2282,9 +2323,9 @@ export async function exportRollNumberSlipsPdf(payload: RollNumberSlipsPayload):
     doc.text('ROLL NUMBER', boxX + boxW - 68, originY + 16, { align: 'center' });
     doc.setFontSize(10.5);
     doc.setTextColor(15, 41, 74);
-    doc.text(student.roll_no, boxX + boxW - 68, originY + 30, { align: 'center' });
+    doc.text(String(student.roll_no ?? '—'), boxX + boxW - 68, originY + 30, { align: 'center' });
 
-    const classDisplay = `${student.class_name}${
+    const classDisplay = `${String(student.class_name || 'Class')}${
       student.year_level ? ` (${student.year_level === 2 ? 'HSSC-II' : 'HSSC-I'})` : ''
     }${student.section_name ? ` · Sec ${student.section_name}` : ''}`;
 
@@ -2296,9 +2337,9 @@ export async function exportRollNumberSlipsPdf(payload: RollNumberSlipsPayload):
     autoTable(doc, {
       startY: originY + 52,
       body: [
-        ['Student Name', student.student_name, 'Father Name', student.father_name || '—'],
-        ['College', payload.collegeName, 'Class / Section', classDisplay],
-        ['Reg. No', student.registration_no || '—', 'Exam Dates', scheduleStr],
+        ['Student Name', String(student.student_name || '—'), 'Father Name', String(student.father_name || '—')],
+        ['College', String(payload.collegeName || 'College'), 'Class / Section', classDisplay],
+        ['Reg. No', String(student.registration_no || '—'), 'Exam Dates', scheduleStr],
       ],
       styles: { fontSize: 7.5, cellPadding: 3, textColor: [15, 23, 42] },
       columnStyles: {
@@ -2322,8 +2363,8 @@ export async function exportRollNumberSlipsPdf(payload: RollNumberSlipsPayload):
         slipSubjects.length > 0
           ? slipSubjects.map((sub, sIdx) => [
               String(sIdx + 1),
-              sub.subject_code || '—',
-              sub.subject_name,
+              String(sub.subject_code || '—'),
+              String(sub.subject_name || 'Subject'),
               String(sub.max_marks),
               String(sub.pass_marks),
             ])
@@ -2363,7 +2404,7 @@ export async function exportRollNumberSlipsPdf(payload: RollNumberSlipsPayload):
   });
 
   const safeBatch = (payload.batchLabel || payload.examCode || 'Batch').replace(/[^a-zA-Z0-9_-]+/g, '_');
-  doc.save(`HED_Sargodha_Roll_Number_Slips_${safeBatch}.pdf`);
+  return savePdfDocument(doc, `HED_Sargodha_Roll_Number_Slips_${safeBatch}.pdf`);
 }
 
 export interface GazetteExportOptions {
