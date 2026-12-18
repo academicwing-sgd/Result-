@@ -1,9 +1,10 @@
-import { Suspense, lazy, useEffect, useState } from 'react';
+import { Suspense, useEffect, useState } from 'react';
 import { CheckCircle2, Database, RefreshCw, Server } from 'lucide-react';
 import { apiClient } from '../../services/apiClient';
-import type { GasStatusInfo } from '../../types/domain';
+import { WORKSHEET_NAMES, type GasStatusInfo } from '../../types/domain';
+import { PanelErrorBoundary, lazyWithRetry } from '../common/ChunkErrorBoundary';
 
-const GasCodeExporter = lazy(() =>
+const GasCodeExporter = lazyWithRetry(() =>
   import('./GasCodeExporter').then((m) => ({ default: m.GasCodeExporter }))
 );
 
@@ -48,13 +49,9 @@ export function SystemIntegrationPanel() {
     }
   };
 
-  if (loading) {
-    return (
-      <div className="bg-white border border-slate-200 rounded-xl p-6 text-sm text-slate-600">
-        Checking Google Apps Script and 28-worksheet database configuration...
-      </div>
-    );
-  }
+  const worksheets = Array.isArray(status?.worksheets) && status.worksheets.length > 0
+    ? status.worksheets
+    : WORKSHEET_NAMES;
 
   return (
     <div className="space-y-6">
@@ -62,7 +59,7 @@ export function SystemIntegrationPanel() {
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-5 border-b border-slate-200">
           <div>
             <h2 className="text-lg font-semibold text-slate-900">
-              Google Sheets & Apps Script Backend Integration
+              Google Sheets &amp; Apps Script Backend Integration
             </h2>
             <p className="mt-1 text-sm text-slate-600">
               Server-side connection status for the central 28-worksheet Google Sheets workbook and
@@ -73,10 +70,11 @@ export function SystemIntegrationPanel() {
             <button
               type="button"
               onClick={loadStatus}
-              className="min-h-[40px] inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+              disabled={loading}
+              className="min-h-[40px] inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60 whitespace-nowrap"
             >
-              <RefreshCw className="h-3.5 w-3.5" />
-              Refresh Status
+              <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+              {loading ? 'Checking...' : 'Refresh Status'}
             </button>
             <button
               type="button"
@@ -99,6 +97,12 @@ export function SystemIntegrationPanel() {
         {error ? (
           <div className="mt-4 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
             {error}
+          </div>
+        ) : null}
+
+        {loading && !status ? (
+          <div className="mt-5 rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-600">
+            Checking Google Apps Script and 28-worksheet database configuration...
           </div>
         ) : null}
 
@@ -144,7 +148,7 @@ export function SystemIntegrationPanel() {
                 <span>Schema Coverage</span>
               </div>
               <p className="mt-2 text-2xl font-semibold text-slate-900 tabular-nums">
-                {status.worksheets.length}
+                {worksheets.length}
               </p>
               <p className="mt-1 text-xs text-slate-600">
                 Central workbook tables and Google Sheets tabs synchronized across all modules.
@@ -154,17 +158,29 @@ export function SystemIntegrationPanel() {
         ) : null}
       </div>
 
+      <PanelErrorBoundary title="Google Apps Script code copy center could not be loaded">
+        <Suspense
+          fallback={
+            <div className="bg-white border border-slate-200 rounded-xl p-6 text-sm text-slate-600">
+              Loading Google Apps Script code copy center...
+            </div>
+          }
+        >
+          <GasCodeExporter />
+        </Suspense>
+      </PanelErrorBoundary>
+
       {status ? (
         <div className="bg-white border border-slate-200 rounded-xl p-6">
           <h3 className="text-sm font-semibold text-slate-900">
-            Central Workbook Worksheet Registry (28 Tabs)
+            Central Workbook Worksheet Registry ({worksheets.length} Tabs)
           </h3>
           <p className="mt-1 text-xs text-slate-500">
             These exact tab names are provisioned idempotently by Google Apps Script without
             overwriting existing rows.
           </p>
           <div className="mt-4 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5">
-            {status.worksheets.map((name, idx) => (
+            {worksheets.map((name, idx) => (
               <div
                 key={name}
                 className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-mono text-slate-800 flex items-center justify-between"
@@ -176,16 +192,6 @@ export function SystemIntegrationPanel() {
           </div>
         </div>
       ) : null}
-
-      <Suspense
-        fallback={
-          <div className="bg-white border border-slate-200 rounded-xl p-6 text-sm text-slate-600">
-            Loading Google Apps Script code copy center...
-          </div>
-        }
-      >
-        <GasCodeExporter />
-      </Suspense>
     </div>
   );
 }

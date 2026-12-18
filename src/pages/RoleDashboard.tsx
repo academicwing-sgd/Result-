@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useState } from 'react';
+import { Suspense, useEffect, useState } from 'react';
 import {
   Bell,
   Building2,
@@ -11,62 +11,63 @@ import {
 } from 'lucide-react';
 import { apiClient } from '../services/apiClient';
 import { ROLE_LABELS, type AuthUser, type DashboardSummary } from '../types/domain';
+import { PanelErrorBoundary, lazyWithRetry } from '../components/common/ChunkErrorBoundary';
 
-const SystemIntegrationPanel = lazy(() =>
+const SystemIntegrationPanel = lazyWithRetry(() =>
   import('../components/admin/SystemIntegrationPanel').then((m) => ({ default: m.SystemIntegrationPanel }))
 );
-const UsersManagementPanel = lazy(() =>
+const UsersManagementPanel = lazyWithRetry(() =>
   import('../components/admin/UsersManagementPanel').then((m) => ({ default: m.UsersManagementPanel }))
 );
-const SystemSettingsPoliciesPanel = lazy(() =>
+const SystemSettingsPoliciesPanel = lazyWithRetry(() =>
   import('../components/admin/AdminGovernancePanels').then((m) => ({ default: m.SystemSettingsPoliciesPanel }))
 );
-const BackupsAndAuditPanel = lazy(() =>
+const BackupsAndAuditPanel = lazyWithRetry(() =>
   import('../components/admin/AdminGovernancePanels').then((m) => ({ default: m.BackupsAndAuditPanel }))
 );
-const CollegesQuickPanel = lazy(() =>
+const CollegesQuickPanel = lazyWithRetry(() =>
   import('../components/district/CollegesQuickPanel').then((m) => ({ default: m.CollegesQuickPanel }))
 );
-const SubjectsClassesPanel = lazy(() =>
+const SubjectsClassesPanel = lazyWithRetry(() =>
   import('../components/academics/SubjectsClassesPanel').then((m) => ({ default: m.SubjectsClassesPanel }))
 );
-const ExaminationManagerPanel = lazy(() =>
+const ExaminationManagerPanel = lazyWithRetry(() =>
   import('../components/district/ExaminationManagerPanel').then((m) => ({ default: m.ExaminationManagerPanel }))
 );
-const DistrictAnalyticsPanel = lazy(() =>
+const DistrictAnalyticsPanel = lazyWithRetry(() =>
   import('../components/district/DistrictAnalyticsPanel').then((m) => ({ default: m.DistrictAnalyticsPanel }))
 );
-const SessionsPanel = lazy(() =>
+const SessionsPanel = lazyWithRetry(() =>
   import('../components/auth/SessionsPanel').then((m) => ({ default: m.SessionsPanel }))
 );
-const ControllerProfilePanel = lazy(() =>
+const ControllerProfilePanel = lazyWithRetry(() =>
   import('../components/controller/ControllerProfilePanel').then((m) => ({ default: m.ControllerProfilePanel }))
 );
-const ControllerTeachersPanel = lazy(() =>
+const ControllerTeachersPanel = lazyWithRetry(() =>
   import('../components/controller/ControllerTeachersPanel').then((m) => ({ default: m.ControllerTeachersPanel }))
 );
-const ControllerSubjectsPanel = lazy(() =>
+const ControllerSubjectsPanel = lazyWithRetry(() =>
   import('../components/controller/ControllerSubjectsPanel').then((m) => ({ default: m.ControllerSubjectsPanel }))
 );
-const ControllerStudentsPanel = lazy(() =>
+const ControllerStudentsPanel = lazyWithRetry(() =>
   import('../components/controller/ControllerStudentsPanel').then((m) => ({ default: m.ControllerStudentsPanel }))
 );
-const ControllerMonitoringPanel = lazy(() =>
+const ControllerMonitoringPanel = lazyWithRetry(() =>
   import('../components/controller/ControllerMonitoringPanel').then((m) => ({ default: m.ControllerMonitoringPanel }))
 );
-const ControllerConsolidationPanel = lazy(() =>
+const ControllerConsolidationPanel = lazyWithRetry(() =>
   import('../components/controller/ControllerConsolidationPanel').then((m) => ({ default: m.ControllerConsolidationPanel }))
 );
-const TeacherPortalPanel = lazy(() =>
+const TeacherPortalPanel = lazyWithRetry(() =>
   import('../components/teacher/TeacherPortalPanel').then((m) => ({ default: m.TeacherPortalPanel }))
 );
-const DynamicFormsPanel = lazy(() =>
+const DynamicFormsPanel = lazyWithRetry(() =>
   import('../components/forms/DynamicFormsPanel').then((m) => ({ default: m.DynamicFormsPanel }))
 );
-const ReportsAnalyticsPanel = lazy(() =>
+const ReportsAnalyticsPanel = lazyWithRetry(() =>
   import('../components/reports/ReportsAnalyticsPanel').then((m) => ({ default: m.ReportsAnalyticsPanel }))
 );
-const NotificationCenterPanel = lazy(() =>
+const NotificationCenterPanel = lazyWithRetry(() =>
   import('../components/notifications/NotificationCenterPanel').then((m) => ({ default: m.NotificationCenterPanel }))
 );
 
@@ -127,7 +128,9 @@ export function RoleDashboard({ user, activeNav, onSelectNav }: RoleDashboardPro
   }, [user.user_id, needsAdminOverviewSummary]);
 
   const withSuspense = (node: React.ReactNode) => (
-    <Suspense fallback={<PanelSkeleton />}>{node}</Suspense>
+    <PanelErrorBoundary title="This section failed to load">
+      <Suspense fallback={<PanelSkeleton />}>{node}</Suspense>
+    </PanelErrorBoundary>
   );
 
   if (activeNav === 'system-backend' && user.role === 'SYSTEM_ADMIN') {

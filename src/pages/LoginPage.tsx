@@ -28,9 +28,10 @@ import {
 import { useAuth } from '../hooks/useAuth';
 import { GovtFooter } from '../components/layout/GovtFooter';
 import { PWAInstallButton } from '../components/layout/PWAInstallButton';
+import { PanelErrorBoundary, lazyWithRetry } from '../components/common/ChunkErrorBoundary';
 import { ROLE_LABELS, type UserRole } from '../types/domain';
 
-const GasCodeExporter = lazy(() =>
+const GasCodeExporter = lazyWithRetry(() =>
   import('../components/admin/GasCodeExporter').then((m) => ({ default: m.GasCodeExporter }))
 );
 
@@ -626,15 +627,17 @@ export function LoginPage() {
                 transition={{ duration: 0.18, ease: EASE_OUT_EXPO }}
                 className="w-full max-w-5xl mx-auto mt-6"
               >
-                <Suspense
-                  fallback={
-                    <div className="bg-white border border-slate-200 rounded-2xl p-6 text-sm text-slate-600">
-                      Loading Google Apps Script Mobile Copy Center...
-                    </div>
-                  }
-                >
-                  <GasCodeExporter />
-                </Suspense>
+                <PanelErrorBoundary title="Google Apps Script copy center failed to load">
+                  <Suspense
+                    fallback={
+                      <div className="bg-white border border-slate-200 rounded-2xl p-6 text-sm text-slate-600">
+                        Loading Google Apps Script Mobile Copy Center...
+                      </div>
+                    }
+                  >
+                    <GasCodeExporter />
+                  </Suspense>
+                </PanelErrorBoundary>
               </motion.div>
             ) : null}
           </AnimatePresence>

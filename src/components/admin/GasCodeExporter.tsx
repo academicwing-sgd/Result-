@@ -8,6 +8,7 @@ import {
   Copy,
   Download,
   RotateCcw,
+  Search,
 } from 'lucide-react';
 import { GAS_BACKEND_FILES, GAS_BACKEND_README, type GasBackendFileEntry } from '../../data/gasBackendBundle';
 
@@ -45,8 +46,19 @@ export function GasCodeExporter() {
   const [copiedFiles, setCopiedFiles] = useState<Record<string, boolean>>({});
   const [expandedFile, setExpandedFile] = useState<string | null>(null);
   const [showGuide, setShowGuide] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
   const [feedback, setFeedback] = useState<{ type: 'success' | 'warn'; text: string } | null>(null);
   const previewTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const visibleFiles = normalizedQuery
+    ? GAS_BACKEND_FILES.filter(
+        (f) =>
+          f.fileName.toLowerCase().includes(normalizedQuery) ||
+          f.appsScriptName.toLowerCase().includes(normalizedQuery) ||
+          f.summary.toLowerCase().includes(normalizedQuery)
+      )
+    : GAS_BACKEND_FILES;
 
   const copiedCount = GAS_BACKEND_FILES.filter((f) => copiedFiles[f.fileName]).length;
 
@@ -110,7 +122,7 @@ export function GasCodeExporter() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'HED_Sargodha_GAS_BACKEND_All_16_Files.txt';
+    a.download = `HED_Sargodha_GAS_BACKEND_All_${GAS_BACKEND_FILES.length}_Files.txt`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -128,7 +140,7 @@ export function GasCodeExporter() {
             </h3>
           </div>
           <p className="mt-1 text-xs sm:text-sm text-slate-600">
-            Copy each of the 16 files below with one tap and paste directly into{' '}
+            Copy each of the {GAS_BACKEND_FILES.length} files below with one tap and paste directly into{' '}
             <span className="font-mono text-slate-800">script.google.com</span>. When adding a new
             Script in Apps Script, enter the name without <span className="font-mono">.gs</span>.
           </p>
@@ -221,8 +233,36 @@ export function GasCodeExporter() {
         </div>
       ) : null}
 
+      <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+        <div className="relative flex-1">
+          <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            type="search"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Filter script files (e.g. MasterDataService, Router, Config)..."
+            aria-label="Filter Google Apps Script files"
+            className="w-full min-h-[40px] rounded-lg border border-slate-300 bg-white pl-9 pr-3 py-2 text-xs sm:text-sm text-slate-900 focus:border-[#0F294A] focus:outline-none"
+          />
+        </div>
+        {searchQuery ? (
+          <button
+            type="button"
+            onClick={() => setSearchQuery('')}
+            className="min-h-[40px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 shrink-0"
+          >
+            Show All ({GAS_BACKEND_FILES.length})
+          </button>
+        ) : null}
+      </div>
+
       <div className="space-y-3">
-        {GAS_BACKEND_FILES.map((entry) => {
+        {visibleFiles.length === 0 ? (
+          <div className="rounded-xl border border-slate-200 bg-slate-50 p-6 text-center text-sm text-slate-600">
+            No Google Apps Script files match &ldquo;{searchQuery}&rdquo;.
+          </div>
+        ) : null}
+        {visibleFiles.map((entry) => {
           const isCopied = Boolean(copiedFiles[entry.fileName]);
           const isExpanded = expandedFile === entry.fileName;
           const lineCount = entry.content.split('\n').length;

@@ -484,14 +484,17 @@ export async function createApp(options: { attachFrontend?: boolean } = {}) {
       let gasMessage = 'GAS_WEB_APP_URL is not configured yet. Running on server-side 28-table SQLite store.';
       if (isGasConfigured()) {
         try {
-          const probe = await fetch(process.env.GAS_WEB_APP_URL!, { method: 'GET' });
+          const probe = await fetch(process.env.GAS_WEB_APP_URL!, {
+            method: 'GET',
+            signal: AbortSignal.timeout(8000),
+          });
           gasReachable = probe.ok;
           gasMessage = probe.ok
             ? 'Connected to live Google Apps Script Web App.'
             : `GAS endpoint responded with HTTP ${probe.status}`;
         } catch {
           gasReachable = false;
-          gasMessage = 'Configured GAS_WEB_APP_URL could not be reached.';
+          gasMessage = 'Configured GAS_WEB_APP_URL could not be reached within 8 seconds.';
         }
       }
 

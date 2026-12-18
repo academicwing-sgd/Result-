@@ -1,17 +1,18 @@
-import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
+import { Suspense, useCallback, useEffect, useState } from 'react';
 import { AuthProvider, useAuth } from './hooks/useAuth';
 import { AppShell, ROLE_NAV_ITEMS } from './components/layout/AppShell';
 import { OfflineIndicator } from './components/layout/OfflineIndicator';
+import { PanelErrorBoundary, lazyWithRetry } from './components/common/ChunkErrorBoundary';
 import { LoginPage } from './pages/LoginPage';
 import { ROLE_HOME_PATHS } from './types/domain';
 
-const RoleDashboard = lazy(() =>
+const RoleDashboard = lazyWithRetry(() =>
   import('./pages/RoleDashboard').then((m) => ({ default: m.RoleDashboard }))
 );
-const ChangePasswordModal = lazy(() =>
+const ChangePasswordModal = lazyWithRetry(() =>
   import('./components/auth/ChangePasswordModal').then((m) => ({ default: m.ChangePasswordModal }))
 );
-const ForcePasswordChangePage = lazy(() =>
+const ForcePasswordChangePage = lazyWithRetry(() =>
   import('./components/auth/ForcePasswordChangePage').then((m) => ({
     default: m.ForcePasswordChangePage,
   }))
@@ -188,16 +189,18 @@ function PortalRouter() {
           </div>
         ) : null}
 
-        <Suspense
-          fallback={
-            <div className="space-y-4 animate-pulse" aria-busy="true">
-              <div className="h-24 rounded-xl bg-white border border-slate-200" />
-              <div className="h-48 rounded-xl bg-white border border-slate-200" />
-            </div>
-          }
-        >
-          <RoleDashboard user={user} activeNav={activeNav} onSelectNav={navigateToNav} />
-        </Suspense>
+        <PanelErrorBoundary title="Dashboard section could not be loaded">
+          <Suspense
+            fallback={
+              <div className="space-y-4 animate-pulse" aria-busy="true">
+                <div className="h-24 rounded-xl bg-white border border-slate-200" />
+                <div className="h-48 rounded-xl bg-white border border-slate-200" />
+              </div>
+            }
+          >
+            <RoleDashboard user={user} activeNav={activeNav} onSelectNav={navigateToNav} />
+          </Suspense>
+        </PanelErrorBoundary>
       </AppShell>
 
       {passwordModalOpen ? (
