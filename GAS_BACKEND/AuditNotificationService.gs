@@ -438,5 +438,161 @@ const AuditNotificationService = {
         created_at: String(n.created_at || '')
       };
     });
+  },
+
+  sendTargetedReminder: function (token, payload, ipHash) {
+    const auth = Security.requireSession(token, ['SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON', 'COLLEGE_CONTROLLER']);
+    const p = payload || {};
+    const scope = String(p.target_scope || '').trim().toUpperCase();
+    const examId = String(p.exam_id || '').trim();
+    const customMsg = String(p.custom_message || '').trim();
+    const recipients = [];
+    let sentCount = 0;
+
+    let examLabel = 'Active Examination';
+    let deadlineNote = '';
+    if (examId) {
+      const ex = SheetRepository.readAll('Examinations').find(function (e) {
+        return String(e.exam_id) === examId;
+      });
+      if (ex) {
+        examLabel = ex.exam_title + ' (' + ex.exam_code + ')';
+        if (ex.submission_deadline) {
+          deadlineNote = ' Deadline: ' + String(ex.submission_deadline) + '.';
+        }
+      }
+    }
+
+    if (scope === 'TEACHER' || scope === 'ALL_PENDING_TEACHERS') {
+      const collegeId = auth.user.role === 'COLLEGE_CONTROLLER'
+        ? String(auth.user.college_id || '')
+        : String(p.target_college_id || auth.user.college_id || '');
+      if (!collegeId) throw new Error('VALIDATION: College context is required.');
+
+      if (scope === 'TEACHER') {
+        const targetUserId = String(p.target_user_id || '').trim();
+        if (!targetUserId) throw new Error('VALIDATION: target_user_id is required.');
+        const targetUser = SheetRepository.readAll('Users').find(function (u) {
+          return String(u.user_id) === targetUserId && SheetRepository.isTrue(u.is_active);
+        });
+        if (!targetUser || String(targetUser.college_id || '') !== collegeId) {
+          throw new Error('FORBIDDEN: Target teacher does not belong to your college.');
+        }
+        const subjectLabel = String(p.subject_label || '').trim();
+        AuditNotificationService.writeNotification({
+          recipient_user_id: targetUser.user_id,
+          recipient_role: 'TEACHER',
+          college_id: collegeId,
+          title: subjectLabel ? ('Result Submission Reminder: ' + subjectLabel) : ('Result Submission Reminder: ' + examLabel),
+          message: customMsg || ('College Controller (' + auth.user.full_name + ') reminded you to finalize and submit pending marks' + (subjectLabel ? (' for ' + subjectLabel) : '') + ' in ' + examLabel + '.' + deadlineNote),
+          category: 'RESULT',
+          reference_id: 'NUDGE_TCH:' + (examId || 'GEN') + ':' + targetUser.user_id + ':' + Date.now()
+        });
+        sentCount = 1;
+        recipients.push(String(targetUser.full_name));
+      } else {
+        const usersMap = {};
+        SheetRepository.readAll('Users').forEach(function (u) {
+          if (SheetRepository.isTrue(u.is_active)) usersMap[String(u.user_id)] = u;
+        });
+        const subjMap = {};
+        SheetRepository.readAll('Subjects').forEach(function (s) { subjMap[String(s.subject_id)] = s; });
+        const clsMap = {};
+        SheetRepository.readAll('Classes').forEach(function (c) { clsMap[String(c.class_id)] = c; });
+        const subMap = {};
+        SheetRepository.readAll('Teacher_Submissions').forEach(function (ts) {
+          if (String(ts.exam_id) === examId) subMap[String(ts.assignment_id)] = ts;
+        });
+
+        const byTeacher = {};
+        SheetRepository.readAll('Teacher_Assignments').forEach(function (ta) {
+          if (String(ta.college_id) !== collegeId || !SheetRepository.isTrue(ta.is_active)) return;
+          const u = usersMap[String(ta.teacher_id)];
+          if (!u) return;
+          const ts = subMap[String(ta.assignment_id)];
+          const st = String((ts && ts.status) || 'NOT_STARTED').toUpperCase();
+          if (st === 'SUBMITTED' || st === 'APPROVED') return;
+          if (!byTeacher[u.user_id]) byTeacher[u.user_id] = { name: u.full_name, subjects: [] };
+          const sName = (subjMap[String(ta.subject_id)] && subjMap[String(ta.subject_id)].subject_name) || 'Subject';
+          const cName = (clsMap[String(ta.class_id)] && clsMap[String(ta.class_id)].class_name) || '';
+          byTeacher[u.user_id].subjects.push(sName + (cName ? ' (' + cName + ')' : ''));
+        });
+
+        Object.keys(byTeacher).forEach(function (tid) {
+          const info = byTeacher[tid];
+          const preview = info.subjects.slice(0, 3).join(', ') + (info.subjects.length > 3 ? (' +' + (info.subjects.length - 3) + ' more') : '');
+          AuditNotificationService.writeNotification({
+            recipient_user_id: tid,
+            recipient_role: 'TEACHER',
+            college_id: collegeId,
+            title: 'Pending Marks Reminder: ' + examLabel,
+            message: customMsg || ('College Controller (' + auth.user.full_name + ') sent a reminder for ' + info.subjects.length + ' pending sheet(s): ' + preview + '.' + deadlineNote),
+            category: 'RESULT',
+            reference_id: 'NUDGE_TCH_BULK:' + (examId || 'GEN') + ':' + tid + ':' + Date.now()
+          });
+          sentCount += 1;
+          recipients.push(info.name);
+        });
+      }
+    } else if (scope === 'COLLEGE' || scope === 'ALL_PENDING_COLLEGES') {
+      if (auth.user.role !== 'SYSTEM_ADMIN' && auth.user.role !== 'DISTRICT_FOCAL_PERSON') {
+        throw new Error('FORBIDDEN: Only District Focal Person or System Admin can remind colleges.');
+      }
+      const colleges = SheetRepository.readAll('Colleges');
+      if (scope === 'COLLEGE') {
+        const collegeId = String(p.target_college_id || '').trim();
+        const col = colleges.find(function (c) { return String(c.college_id) === collegeId; });
+        if (!col) throw new Error('NOT_FOUND: College not found.');
+        AuditNotificationService.writeNotification({
+          recipient_role: 'COLLEGE_CONTROLLER',
+          college_id: col.college_id,
+          title: 'District Submission Reminder: ' + examLabel,
+          message: customMsg || ('District Focal Person (' + auth.user.full_name + ') reminded ' + col.college_name + ' (' + col.college_code + ') to finalize and submit consolidated results for ' + examLabel + '.' + deadlineNote),
+          category: 'RESULT',
+          reference_id: 'NUDGE_COL:' + (examId || 'GEN') + ':' + col.college_id + ':' + Date.now()
+        });
+        sentCount = 1;
+        recipients.push(String(col.college_name));
+      } else {
+        const submittedMap = {};
+        if (examId) {
+          const allSubs = SheetRepository.readAll('College_Submissions')
+            .filter(function (cs) { return String(cs.exam_id) === examId; })
+            .sort(function (a, b) { return Number(b.version_no || 0) - Number(a.version_no || 0); });
+          const seen = {};
+          allSubs.forEach(function (cs) {
+            if (seen[cs.college_id]) return;
+            seen[cs.college_id] = true;
+            if (cs.status === 'SUBMITTED' || cs.status === 'APPROVED') submittedMap[cs.college_id] = true;
+          });
+        }
+        colleges.forEach(function (col) {
+          if (String(col.status) !== 'ACTIVE' || submittedMap[col.college_id]) return;
+          AuditNotificationService.writeNotification({
+            recipient_role: 'COLLEGE_CONTROLLER',
+            college_id: col.college_id,
+            title: 'District Submission Reminder: ' + examLabel,
+            message: customMsg || ('District Focal Person (' + auth.user.full_name + ') reminded ' + col.college_name + ' (' + col.college_code + ') to submit pending consolidated results for ' + examLabel + '.' + deadlineNote),
+            category: 'RESULT',
+            reference_id: 'NUDGE_COL_BULK:' + (examId || 'GEN') + ':' + col.college_id + ':' + Date.now()
+          });
+          sentCount += 1;
+          recipients.push(String(col.college_name));
+        });
+      }
+    } else {
+      throw new Error('VALIDATION: Invalid reminder target_scope.');
+    }
+
+    AuditNotificationService.log(
+      auth.user,
+      'REMINDER_SENT',
+      'Notification',
+      examId || scope,
+      'Sent ' + sentCount + ' reminder notification(s) via ' + scope + '.',
+      { exam_id: examId || null },
+      ipHash
+    );
+    return { sent_count: sentCount, recipients: recipients };
   }
 };

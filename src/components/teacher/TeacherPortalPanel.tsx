@@ -11,6 +11,7 @@ import {
   GraduationCap,
   History,
   Lock,
+  Printer,
   Save,
   Search,
   Send,
@@ -18,6 +19,10 @@ import {
   UserCheck,
 } from 'lucide-react';
 import { apiClient } from '../../services/apiClient';
+import {
+  exportBlankAttendanceSheetPdf,
+  exportSubjectAwardListPdf,
+} from '../../services/reportExport';
 import type {
   TeacherDashboardResponse,
   TeacherDashboardSheetItem,
@@ -1034,11 +1039,76 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
                     {sheet.assignment.class_name} · {sheet.assignment.subject_name} ({sheet.assignment.subject_code})
                   </h3>
                 </div>
-                <div className="text-left md:text-right text-xs space-y-0.5">
-                  <p className={statusTextClass(sheet.submission.status)}>{statusLabel(sheet.submission.status)}</p>
-                  {sheet.exam.submission_deadline ? (
-                    <p className="text-slate-500 font-mono">Deadline: {sheet.exam.submission_deadline}</p>
-                  ) : null}
+                <div className="flex flex-col md:items-end gap-2 text-xs">
+                  <div className="text-left md:text-right space-y-0.5">
+                    <p className={statusTextClass(sheet.submission.status)}>{statusLabel(sheet.submission.status)}</p>
+                    {sheet.exam.submission_deadline ? (
+                      <p className="text-slate-500 font-mono">Deadline: {sheet.exam.submission_deadline}</p>
+                    ) : null}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void exportBlankAttendanceSheetPdf({
+                          examTitle: sheet.exam.exam_title,
+                          examCode: sheet.exam.exam_code,
+                          collegeName: profile.college_name || profile.college_id,
+                          className: sheet.assignment.class_name,
+                          yearLevel: sheet.assignment.year_level,
+                          sectionName: sheet.assignment.section_name,
+                          subjectName: sheet.assignment.subject_name,
+                          subjectCode: sheet.assignment.subject_code,
+                          teacherName: profile.full_name,
+                          maxMarks: sheet.config.max_marks,
+                          passMarks: sheet.config.pass_marks,
+                          gradingMode: sheet.config.grading_mode,
+                          students: draftRows.map((r) => ({
+                            roll_no: r.roll_no,
+                            student_name: r.student_name,
+                            father_name: r.father_name,
+                          })),
+                        })
+                      }
+                      className="min-h-[34px] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-300 bg-white text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                    >
+                      <Printer className="h-3.5 w-3.5" />
+                      Blank Attendance Sheet
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void exportSubjectAwardListPdf({
+                          examTitle: sheet.exam.exam_title,
+                          examCode: sheet.exam.exam_code,
+                          collegeName: profile.college_name || profile.college_id,
+                          className: sheet.assignment.class_name,
+                          yearLevel: sheet.assignment.year_level,
+                          sectionName: sheet.assignment.section_name,
+                          subjectName: sheet.assignment.subject_name,
+                          subjectCode: sheet.assignment.subject_code,
+                          teacherName: profile.full_name,
+                          maxMarks: sheet.config.max_marks,
+                          passMarks: sheet.config.pass_marks,
+                          gradingMode: sheet.config.grading_mode,
+                          workflowStatus: statusLabel(sheet.submission.status),
+                          students: draftRows.map((r) => ({
+                            roll_no: r.roll_no,
+                            student_name: r.student_name,
+                            father_name: r.father_name,
+                            marks_obtained: r.marks_input !== '' ? r.marks_input : null,
+                            is_absent: r.is_absent,
+                            computed_status: computeRowOutcome(r, sheet.config),
+                            teacher_remark: r.teacher_remark,
+                          })),
+                        })
+                      }
+                      className="min-h-[34px] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-[#0F294A] bg-white text-[11px] font-semibold text-[#0F294A] hover:bg-slate-50"
+                    >
+                      <FileSpreadsheet className="h-3.5 w-3.5" />
+                      Award List PDF
+                    </button>
+                  </div>
                 </div>
               </div>
 

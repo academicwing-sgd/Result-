@@ -91,6 +91,8 @@ export function DistrictAnalyticsPanel({ onNavigate }: DistrictAnalyticsPanelPro
   const [drillEntries, setDrillEntries] = useState<ResultEntryDetailRow[]>([]);
   const [drillLoading, setDrillLoading] = useState(false);
 
+  const [remindingTarget, setRemindingTarget] = useState<string | null>(null);
+
   const loadAnalytics = useCallback(async (examIdParam?: string) => {
     setLoading(true);
     setError(null);
@@ -158,6 +160,45 @@ export function DistrictAnalyticsPanel({ onNavigate }: DistrictAnalyticsPanelPro
       setError(err instanceof Error ? err.message : 'Unable to load subject marks.');
     } finally {
       setDrillLoading(false);
+    }
+  }
+
+  async function handleRemindCollege(collegeId: string, collegeName: string) {
+    setRemindingTarget(collegeId);
+    setError(null);
+    setFeedback(null);
+    try {
+      await apiClient.sendDeadlineReminder({
+        target_scope: 'COLLEGE',
+        exam_id: selectedExamId || report?.selected_exam_id || undefined,
+        target_college_id: collegeId,
+      });
+      setFeedback(`Sent submission deadline reminder to ${collegeName}.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to send college reminder.');
+    } finally {
+      setRemindingTarget(null);
+    }
+  }
+
+  async function handleRemindAllPendingColleges() {
+    setRemindingTarget('ALL');
+    setError(null);
+    setFeedback(null);
+    try {
+      const res = await apiClient.sendDeadlineReminder({
+        target_scope: 'ALL_PENDING_COLLEGES',
+        exam_id: selectedExamId || report?.selected_exam_id || undefined,
+      });
+      setFeedback(
+        res.sent_count > 0
+          ? `Sent district deadline reminders to ${res.sent_count} pending college(s).`
+          : 'All active colleges have already submitted consolidated results for this examination.'
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to send reminders to pending colleges.');
+    } finally {
+      setRemindingTarget(null);
     }
   }
 
@@ -484,6 +525,15 @@ export function DistrictAnalyticsPanel({ onNavigate }: DistrictAnalyticsPanelPro
               <option value="RETURNED">DISTRICT_RETURNED</option>
               <option value="NOT_SUBMITTED">Not Submitted</option>
             </select>
+            <button
+              type="button"
+              disabled={remindingTarget !== null}
+              onClick={() => void handleRemindAllPendingColleges()}
+              className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-50"
+            >
+              <Bell className="h-3.5 w-3.5" />
+              {remindingTarget === 'ALL' ? 'Sending...' : 'Remind Pending Colleges'}
+            </button>
           </div>
         </div>
 
@@ -538,18 +588,32 @@ export function DistrictAnalyticsPanel({ onNavigate }: DistrictAnalyticsPanelPro
                         {c.pass_percentage.toFixed(1)}%
                       </td>
                       <td className="py-3 text-right">
-                        {c.submission_id ? (
-                          <button
-                            type="button"
-                            onClick={() => void openSubmissionDetail(c.submission_id!)}
-                            className="min-h-[34px] inline-flex items-center gap-1 rounded-md border border-[#0F294A] px-2.5 py-1 text-xs font-medium text-[#0F294A] hover:bg-slate-100"
-                          >
-                            <Eye className="h-3.5 w-3.5" />
-                            Inspect &amp; Review
-                          </button>
-                        ) : (
-                          <span className="text-xs text-slate-400">—</span>
-                        )}
+                        <div className="inline-flex flex-wrap justify-end items-center gap-1.5">
+                          {c.submission_id ? (
+                            <button
+                              type="button"
+                              onClick={() => void openSubmissionDetail(c.submission_id!)}
+                              className="min-h-[34px] inline-flex items-center gap-1 rounded-md border border-[#0F294A] px-2.5 py-1 text-xs font-medium text-[#0F294A] hover:bg-slate-100"
+                            >
+                              <Eye className="h-3.5 w-3.5" />
+                              Inspect &amp; Review
+                            </button>
+                          ) : null}
+                          {wf !== 'DISTRICT_SUBMITTED' &&
+                          wf !== 'DISTRICT_ACCEPTED' &&
+                          wf !== 'SUBMITTED' &&
+                          wf !== 'APPROVED' ? (
+                            <button
+                              type="button"
+                              disabled={remindingTarget !== null}
+                              onClick={() => void handleRemindCollege(c.college_id, c.college_name)}
+                              className="min-h-[34px] inline-flex items-center gap-1 rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-900 hover:bg-amber-100 disabled:opacity-50"
+                            >
+                              <Bell className="h-3.5 w-3.5" />
+                              {remindingTarget === c.college_id ? 'Sending...' : 'Remind'}
+                            </button>
+                          ) : null}
+                        </div>
                       </td>
                     </tr>
                   );

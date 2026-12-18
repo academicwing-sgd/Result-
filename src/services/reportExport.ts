@@ -1776,6 +1776,356 @@ export async function exportStudentDmcsPdf(
   }
 }
 
+export interface SubjectSheetPdfStudent {
+  roll_no: string;
+  student_name: string;
+  father_name?: string;
+  marks_obtained?: number | string | null;
+  is_absent?: boolean;
+  computed_status?: string;
+  teacher_remark?: string;
+}
+
+export interface SubjectSheetPdfPayload {
+  examTitle: string;
+  examCode?: string;
+  collegeName: string;
+  className: string;
+  yearLevel?: 1 | 2;
+  sectionName?: string;
+  subjectName: string;
+  subjectCode?: string;
+  teacherName: string;
+  maxMarks: number;
+  passMarks: number;
+  gradingMode?: 'MARKS' | 'PASS_FAIL';
+  workflowStatus?: string;
+  students: SubjectSheetPdfStudent[];
+  preparedBy?: string;
+}
+
+export async function exportSubjectAwardListPdf(payload: SubjectSheetPdfPayload): Promise<void> {
+  const { jsPDF, autoTable } = await loadPdfDeps();
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'a4' });
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const generatedStr = new Date().toLocaleString('en-PK');
+
+  const sorted = [...payload.students].sort((a, b) =>
+    a.roll_no.localeCompare(b.roll_no, undefined, { numeric: true })
+  );
+
+  // Official Banner
+  doc.setFillColor(15, 41, 74);
+  doc.rect(0, 0, pageWidth, 72, 'F');
+  doc.setFillColor(21, 128, 61);
+  doc.rect(0, 72, pageWidth, 4, 'F');
+
+  doc.setTextColor(255, 255, 255);
+  doc.setFontSize(12.5);
+  doc.text('HIGHER EDUCATION DEPARTMENT PUNJAB · HED ACADEMIC WING', 36, 26);
+  doc.setFontSize(11);
+  doc.text('District Sargodha — Official Subject Result Award List', 36, 44);
+  doc.setFontSize(8.5);
+  doc.setTextColor(226, 232, 240);
+  doc.text(
+    `Generated: ${generatedStr}${payload.workflowStatus ? ` · Status: ${payload.workflowStatus}` : ''}`,
+    36,
+    61
+  );
+
+  const subjectDisplay = payload.subjectCode
+    ? `${payload.subjectCode} · ${payload.subjectName}`
+    : payload.subjectName;
+  const classDisplay = `${payload.className}${
+    payload.yearLevel ? ` (${payload.yearLevel === 2 ? 'HSSC-II' : 'HSSC-I'})` : ''
+  }${payload.sectionName ? ` · Sec ${payload.sectionName}` : ''}`;
+
+  autoTable(doc, {
+    startY: 88,
+    body: [
+      ['College', payload.collegeName, 'Examination', `${payload.examTitle}${payload.examCode ? ` (${payload.examCode})` : ''}`],
+      ['Class / Section', classDisplay, 'Subject', subjectDisplay],
+      [
+        'Subject Teacher',
+        payload.teacherName,
+        'Marks Standard',
+        payload.gradingMode === 'PASS_FAIL'
+          ? 'Pass / Fail Grading'
+          : `Max: ${payload.maxMarks} · Pass: ${payload.passMarks}`,
+      ],
+    ],
+    styles: { fontSize: 8.5, cellPadding: 4.5, textColor: [15, 23, 42] },
+    columnStyles: {
+      0: { fontStyle: 'bold', fillColor: [241, 245, 249], cellWidth: 78 },
+      1: { cellWidth: 185 },
+      2: { fontStyle: 'bold', fillColor: [241, 245, 249], cellWidth: 82 },
+      3: { cellWidth: pageWidth - 72 - 78 - 185 - 82 },
+    },
+    theme: 'grid',
+    margin: { left: 36, right: 36 },
+  });
+
+  let appeared = 0;
+  let absent = 0;
+  let passed = 0;
+  let failed = 0;
+  const numericMarks: number[] = [];
+
+  for (const st of sorted) {
+    if (st.is_absent || st.computed_status === 'ABSENT') {
+      absent += 1;
+    } else if (st.computed_status && st.computed_status !== 'PENDING') {
+      appeared += 1;
+      if (st.computed_status === 'PASS') passed += 1;
+      else if (st.computed_status === 'FAIL') failed += 1;
+      const num = Number(st.marks_obtained);
+      if (st.marks_obtained !== null && st.marks_obtained !== undefined && st.marks_obtained !== '' && Number.isFinite(num)) {
+        numericMarks.push(num);
+      }
+    }
+  }
+
+  const passPct = appeared > 0 ? ((passed / appeared) * 100).toFixed(1) : '0.0';
+  const avgMarks =
+    numericMarks.length > 0
+      ? (numericMarks.reduce((a, b) => a + b, 0) / numericMarks.length).toFixed(1)
+      : '—';
+  const highMarks = numericMarks.length > 0 ? String(Math.max(...numericMarks)) : '—';
+
+  const getNextY = (fb = 175) =>
+    ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY || fb) + 12;
+
+  autoTable(doc, {
+    startY: getNextY(),
+    head: [['Registered', 'Appeared', 'Absent', 'Passed', 'Failed', 'Pass %', 'Average', 'Highest']],
+    body: [[
+      String(sorted.length),
+      String(appeared),
+      String(absent),
+      String(passed),
+      String(failed),
+      `${passPct}%`,
+      avgMarks,
+      highMarks,
+    ]],
+    styles: { fontSize: 8.5, cellPadding: 4.5, halign: 'center', fontStyle: 'bold' },
+    headStyles: { fillColor: [21, 128, 61], textColor: 255, fontSize: 8 },
+    margin: { left: 36, right: 36 },
+  });
+
+  autoTable(doc, {
+    startY: getNextY(230),
+    head: [['Sr.', 'Roll No', 'Student Name', 'Father Name', 'Max', 'Obtained', 'Result', 'Remarks']],
+    body: sorted.map((st, i) => [
+      String(i + 1),
+      st.roll_no,
+      st.student_name,
+      st.father_name || '—',
+      payload.gradingMode === 'PASS_FAIL' ? 'P/F' : String(payload.maxMarks),
+      st.is_absent
+        ? 'ABSENT'
+        : st.marks_obtained !== null && st.marks_obtained !== undefined && st.marks_obtained !== ''
+          ? String(st.marks_obtained)
+          : st.computed_status === 'PASS' || st.computed_status === 'FAIL'
+            ? st.computed_status
+            : '—',
+      st.computed_status || 'PENDING',
+      st.teacher_remark || '—',
+    ]),
+    styles: { fontSize: 8, cellPadding: 4, textColor: [15, 23, 42] },
+    headStyles: { fillColor: [15, 41, 74], textColor: 255, fontStyle: 'bold' },
+    alternateRowStyles: { fillColor: [248, 250, 252] },
+    columnStyles: {
+      0: { halign: 'center', cellWidth: 26 },
+      1: { fontStyle: 'bold', cellWidth: 58 },
+      4: { halign: 'right', cellWidth: 36 },
+      5: { halign: 'right', fontStyle: 'bold', cellWidth: 52 },
+      6: { halign: 'center', fontStyle: 'bold', cellWidth: 52 },
+    },
+    theme: 'grid',
+    margin: { left: 36, right: 36, bottom: 95 },
+  });
+
+  let sigY = getNextY(pageHeight - 130) + 12;
+  if (sigY + 65 > pageHeight - 36) {
+    doc.addPage();
+    sigY = 56;
+  }
+
+  doc.setDrawColor(203, 213, 225);
+  doc.setFillColor(248, 250, 252);
+  doc.roundedRect(36, sigY, pageWidth - 72, 68, 4, 4, 'FD');
+
+  const colW = (pageWidth - 96) / 3;
+  const sigLabels = [
+    `Subject Teacher (${payload.teacherName})`,
+    'Controller of Examinations',
+    'Principal Signature & Official Stamp',
+  ];
+  sigLabels.forEach((lbl, idx) => {
+    const x = 48 + idx * colW;
+    doc.setDrawColor(100, 116, 139);
+    doc.line(x, sigY + 42, x + colW - 22, sigY + 42);
+    doc.setFontSize(7.5);
+    doc.setTextColor(51, 65, 85);
+    doc.text(lbl, x, sigY + 55);
+  });
+
+  const pageCount = doc.getNumberOfPages();
+  for (let i = 1; i <= pageCount; i++) {
+    doc.setPage(i);
+    doc.setFontSize(8);
+    doc.setTextColor(100, 116, 139);
+    doc.text('Designed by Saif Ullah Khan · HED Academic Wing, District Sargodha.', 36, pageHeight - 18);
+    doc.text(`Page ${i} of ${pageCount}`, pageWidth - 36, pageHeight - 18, { align: 'right' });
+  }
+
+  const safeSubject = `${payload.className}_${payload.subjectCode || payload.subjectName}`.replace(
+    /[^a-zA-Z0-9_-]+/g,
+    '_'
+  );
+  doc.save(`HED_Sargodha_Award_List_${safeSubject}.pdf`);
+}
+
+export async function exportBlankAttendanceSheetPdf(payload: SubjectSheetPdfPayload): Promise<void> {
+  const { jsPDF, autoTable } = await loadPdfDeps();
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'a4' });
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const generatedStr = new Date().toLocaleDateString('en-PK');
+
+  const sorted = [...payload.students].sort((a, b) =>
+    a.roll_no.localeCompare(b.roll_no, undefined, { numeric: true })
+  );
+
+  doc.setFillColor(15, 41, 74);
+  doc.rect(0, 0, pageWidth, 70, 'F');
+  doc.setFillColor(21, 128, 61);
+  doc.rect(0, 70, pageWidth, 4, 'F');
+
+  doc.setTextColor(255, 255, 255);
+  doc.setFontSize(12);
+  doc.text('HIGHER EDUCATION DEPARTMENT PUNJAB · HED ACADEMIC WING', 36, 25);
+  doc.setFontSize(11);
+  doc.text('Exam Attendance & Paper Marks Collection Sheet', 36, 43);
+  doc.setFontSize(8.5);
+  doc.setTextColor(226, 232, 240);
+  doc.text(
+    `Printed: ${generatedStr} · Total Registered: ${sorted.length} · Exam Date: __________________ · Room: ________`,
+    36,
+    59
+  );
+
+  const subjectDisplay = payload.subjectCode
+    ? `${payload.subjectCode} · ${payload.subjectName}`
+    : payload.subjectName;
+  const classDisplay = `${payload.className}${
+    payload.yearLevel ? ` (${payload.yearLevel === 2 ? 'HSSC-II' : 'HSSC-I'})` : ''
+  }${payload.sectionName ? ` · Sec ${payload.sectionName}` : ''}`;
+
+  autoTable(doc, {
+    startY: 86,
+    body: [
+      ['College', payload.collegeName, 'Examination', `${payload.examTitle}${payload.examCode ? ` (${payload.examCode})` : ''}`],
+      ['Class / Section', classDisplay, 'Subject', subjectDisplay],
+      [
+        'Teacher / Examiner',
+        payload.teacherName,
+        'Max / Pass Marks',
+        payload.gradingMode === 'PASS_FAIL'
+          ? 'Pass / Fail'
+          : `Max: ${payload.maxMarks}  |  Pass: ${payload.passMarks}`,
+      ],
+    ],
+    styles: { fontSize: 8.5, cellPadding: 4.5, textColor: [15, 23, 42] },
+    columnStyles: {
+      0: { fontStyle: 'bold', fillColor: [241, 245, 249], cellWidth: 85 },
+      1: { cellWidth: 178 },
+      2: { fontStyle: 'bold', fillColor: [241, 245, 249], cellWidth: 84 },
+      3: { cellWidth: pageWidth - 72 - 85 - 178 - 84 },
+    },
+    theme: 'grid',
+    margin: { left: 36, right: 36 },
+  });
+
+  const startTableY =
+    ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY || 168) + 12;
+
+  autoTable(doc, {
+    startY: startTableY,
+    head: [['Sr.', 'Roll No', 'Student Name', 'Father Name', 'Candidate Signature / ABS', 'Marks', 'Remarks']],
+    body: sorted.map((st, i) => [
+      String(i + 1),
+      st.roll_no,
+      st.student_name,
+      st.father_name || '—',
+      '',
+      '',
+      '',
+    ]),
+    styles: { fontSize: 8, cellPadding: 5, minCellHeight: 22, textColor: [15, 23, 42] },
+    headStyles: { fillColor: [15, 41, 74], textColor: 255, fontStyle: 'bold' },
+    alternateRowStyles: { fillColor: [248, 250, 252] },
+    columnStyles: {
+      0: { halign: 'center', cellWidth: 24 },
+      1: { fontStyle: 'bold', cellWidth: 56 },
+      4: { cellWidth: 105 },
+      5: { cellWidth: 46 },
+      6: { cellWidth: 68 },
+    },
+    theme: 'grid',
+    margin: { left: 36, right: 36, bottom: 95 },
+  });
+
+  let sigY =
+    ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY || pageHeight - 130) + 14;
+  if (sigY + 72 > pageHeight - 36) {
+    doc.addPage();
+    sigY = 56;
+  }
+
+  doc.setDrawColor(203, 213, 225);
+  doc.setFillColor(248, 250, 252);
+  doc.roundedRect(36, sigY, pageWidth - 72, 72, 4, 4, 'FD');
+
+  doc.setFontSize(8.5);
+  doc.setTextColor(15, 41, 74);
+  doc.text(
+    `Attendance Summary — Registered: ${sorted.length}     Present: _________     Absent: _________`,
+    48,
+    sigY + 20
+  );
+
+  const colW = (pageWidth - 96) / 3;
+  ['Invigilator Signature & Date', 'Examiner / Subject Teacher', 'Controller / Centre Supdt.'].forEach(
+    (lbl, idx) => {
+      const x = 48 + idx * colW;
+      doc.setDrawColor(100, 116, 139);
+      doc.line(x, sigY + 49, x + colW - 22, sigY + 49);
+      doc.setFontSize(7.5);
+      doc.setTextColor(51, 65, 85);
+      doc.text(lbl, x, sigY + 61);
+    }
+  );
+
+  const pageCount = doc.getNumberOfPages();
+  for (let i = 1; i <= pageCount; i++) {
+    doc.setPage(i);
+    doc.setFontSize(8);
+    doc.setTextColor(100, 116, 139);
+    doc.text('Designed by Saif Ullah Khan · HED Academic Wing, District Sargodha.', 36, pageHeight - 18);
+    doc.text(`Page ${i} of ${pageCount}`, pageWidth - 36, pageHeight - 18, { align: 'right' });
+  }
+
+  const safeSubject = `${payload.className}_${payload.subjectCode || payload.subjectName}`.replace(
+    /[^a-zA-Z0-9_-]+/g,
+    '_'
+  );
+  doc.save(`HED_Sargodha_Attendance_Sheet_${safeSubject}.pdf`);
+}
+
+
 
 
 

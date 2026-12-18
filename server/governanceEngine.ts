@@ -424,6 +424,209 @@ export function sweepApproachingDeadlines(
   return { created_count: createdCount };
 }
 
+export interface SendReminderInput {
+  target_scope: 'TEACHER' | 'ALL_PENDING_TEACHERS' | 'COLLEGE' | 'ALL_PENDING_COLLEGES';
+  exam_id?: string;
+  target_user_id?: string;
+  target_college_id?: string;
+  subject_label?: string;
+  custom_message?: string;
+}
+
+export function sendTargetedReminders(
+  db: DatabaseSync,
+  caller: GovernanceCaller,
+  input: SendReminderInput,
+  ipHash: string,
+  deps: GovernanceDeps
+): { sent_count: number; recipients: string[] } {
+  const scope = String(input.target_scope || '').trim().toUpperCase();
+  const examId = String(input.exam_id || '').trim();
+  const customMsg = String(input.custom_message || '').trim();
+  const recipients: string[] = [];
+  let sentCount = 0;
+
+  let examLabel = 'Active Examination';
+  let deadlineNote = '';
+  if (examId) {
+    const ex = db
+      .prepare('SELECT exam_code, exam_title, submission_deadline FROM Examinations WHERE exam_id = ?')
+      .get(examId) as { exam_code: string; exam_title: string; submission_deadline: string } | undefined;
+    if (ex) {
+      examLabel = `${ex.exam_title} (${ex.exam_code})`;
+      if (ex.submission_deadline) {
+        deadlineNote = ` Deadline: ${ex.submission_deadline}.`;
+      }
+    }
+  }
+
+  if (scope === 'TEACHER' || scope === 'ALL_PENDING_TEACHERS') {
+    if (!['COLLEGE_CONTROLLER', 'SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON'].includes(caller.role)) {
+      throw new Error('FORBIDDEN: Only College Controllers or Administrators can send teacher reminders.');
+    }
+    const collegeId = caller.role === 'COLLEGE_CONTROLLER' ? String(caller.college_id || '') : String(input.target_college_id || caller.college_id || '');
+    if (!collegeId) {
+      throw new Error('VALIDATION: College context is required to send teacher reminders.');
+    }
+
+    if (scope === 'TEACHER') {
+      const targetUserId = String(input.target_user_id || '').trim();
+      if (!targetUserId) throw new Error('VALIDATION: target_user_id is required.');
+      const targetUser = db
+        .prepare("SELECT user_id, full_name, college_id, role FROM Users WHERE user_id = ? AND is_active = 1")
+        .get(targetUserId) as { user_id: string; full_name: string; college_id: string | null; role: string } | undefined;
+      if (!targetUser || String(targetUser.college_id || '') !== collegeId) {
+        throw new Error('FORBIDDEN: Target teacher does not belong to your college.');
+      }
+
+      const subjectLabel = String(input.subject_label || '').trim();
+      const title = subjectLabel
+        ? `Result Submission Reminder: ${subjectLabel}`
+        : `Result Submission Reminder: ${examLabel}`;
+      const message =
+        customMsg ||
+        `College Controller (${caller.full_name}) reminded you to finalize and submit pending marks${
+          subjectLabel ? ` for ${subjectLabel}` : ''
+        } in ${examLabel}.${deadlineNote}`;
+
+      deps.writeNotification(db, {
+        recipient_user_id: targetUser.user_id,
+        recipient_role: 'TEACHER',
+        college_id: collegeId,
+        title,
+        message,
+        category: 'RESULT',
+        reference_id: `NUDGE_TCH:${examId || 'GEN'}:${targetUser.user_id}:${Date.now()}`,
+      });
+      sentCount = 1;
+      recipients.push(targetUser.full_name);
+    } else {
+      const assignments = db
+        .prepare(
+          `SELECT ta.assignment_id, ta.teacher_id, u.full_name AS teacher_name, s.subject_name, c.class_name, ts.status AS sub_status
+           FROM Teacher_Assignments ta
+           JOIN Users u ON u.user_id = ta.teacher_id AND u.is_active = 1
+           LEFT JOIN Subjects s ON s.subject_id = ta.subject_id
+           LEFT JOIN Classes c ON c.class_id = ta.class_id
+           LEFT JOIN Teacher_Submissions ts ON ts.assignment_id = ta.assignment_id AND ts.exam_id = ?
+           WHERE ta.college_id = ? AND ta.is_active = 1`
+        )
+        .all(examId, collegeId) as Array<{
+        assignment_id: string;
+        teacher_id: string;
+        teacher_name: string;
+        subject_name: string | null;
+        class_name: string | null;
+        sub_status: string | null;
+      }>;
+
+      const byTeacher = new Map<string, { name: string; subjects: string[] }>();
+      for (const row of assignments) {
+        const st = String(row.sub_status || 'NOT_STARTED').toUpperCase();
+        if (st === 'SUBMITTED' || st === 'APPROVED') continue;
+        const entry = byTeacher.get(row.teacher_id) || { name: row.teacher_name, subjects: [] };
+        entry.subjects.push(`${row.subject_name || 'Subject'} (${row.class_name || ''})`);
+        byTeacher.set(row.teacher_id, entry);
+      }
+
+      for (const [teacherId, info] of byTeacher.entries()) {
+        const preview = info.subjects.slice(0, 3).join(', ') + (info.subjects.length > 3 ? ` +${info.subjects.length - 3} more` : '');
+        deps.writeNotification(db, {
+          recipient_user_id: teacherId,
+          recipient_role: 'TEACHER',
+          college_id: collegeId,
+          title: `Pending Marks Reminder: ${examLabel}`,
+          message:
+            customMsg ||
+            `College Controller (${caller.full_name}) sent a reminder for ${info.subjects.length} pending sheet(s): ${preview}.${deadlineNote}`,
+          category: 'RESULT',
+          reference_id: `NUDGE_TCH_BULK:${examId || 'GEN'}:${teacherId}:${Date.now()}`,
+        });
+        sentCount += 1;
+        recipients.push(info.name);
+      }
+    }
+  } else if (scope === 'COLLEGE' || scope === 'ALL_PENDING_COLLEGES') {
+    if (!['SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON'].includes(caller.role)) {
+      throw new Error('FORBIDDEN: Only District Focal Person or System Admin can remind colleges.');
+    }
+
+    if (scope === 'COLLEGE') {
+      const collegeId = String(input.target_college_id || '').trim();
+      if (!collegeId) throw new Error('VALIDATION: target_college_id is required.');
+      const col = db
+        .prepare('SELECT college_id, college_name, college_code FROM Colleges WHERE college_id = ?')
+        .get(collegeId) as { college_id: string; college_name: string; college_code: string } | undefined;
+      if (!col) throw new Error('NOT_FOUND: College not found.');
+
+      deps.writeNotification(db, {
+        recipient_role: 'COLLEGE_CONTROLLER',
+        college_id: col.college_id,
+        title: `District Submission Reminder: ${examLabel}`,
+        message:
+          customMsg ||
+          `District Focal Person (${caller.full_name}) reminded ${col.college_name} (${col.college_code}) to finalize and submit consolidated results for ${examLabel}.${deadlineNote}`,
+        category: 'RESULT',
+        reference_id: `NUDGE_COL:${examId || 'GEN'}:${col.college_id}:${Date.now()}`,
+      });
+      sentCount = 1;
+      recipients.push(col.college_name);
+    } else {
+      const activeColleges = db
+        .prepare("SELECT college_id, college_name, college_code FROM Colleges WHERE status = 'ACTIVE'")
+        .all() as Array<{ college_id: string; college_name: string; college_code: string }>;
+
+      const submittedSet = new Set<string>();
+      if (examId) {
+        const latestRows = db
+          .prepare(
+            `SELECT college_id, status FROM College_Submissions WHERE exam_id = ? ORDER BY version_no DESC, submitted_at DESC`
+          )
+          .all(examId) as Array<{ college_id: string; status: string }>;
+        const seen = new Set<string>();
+        for (const r of latestRows) {
+          if (seen.has(r.college_id)) continue;
+          seen.add(r.college_id);
+          if (r.status === 'SUBMITTED' || r.status === 'APPROVED') {
+            submittedSet.add(r.college_id);
+          }
+        }
+      }
+
+      for (const col of activeColleges) {
+        if (submittedSet.has(col.college_id)) continue;
+        deps.writeNotification(db, {
+          recipient_role: 'COLLEGE_CONTROLLER',
+          college_id: col.college_id,
+          title: `District Submission Reminder: ${examLabel}`,
+          message:
+            customMsg ||
+            `District Focal Person (${caller.full_name}) reminded ${col.college_name} (${col.college_code}) to submit pending consolidated results for ${examLabel}.${deadlineNote}`,
+          category: 'RESULT',
+          reference_id: `NUDGE_COL_BULK:${examId || 'GEN'}:${col.college_id}:${Date.now()}`,
+        });
+        sentCount += 1;
+        recipients.push(col.college_name);
+      }
+    }
+  } else {
+    throw new Error('VALIDATION: Invalid reminder target_scope.');
+  }
+
+  deps.writeAudit(
+    db,
+    caller,
+    'REMINDER_SENT',
+    'Notification',
+    examId || scope,
+    `Sent ${sentCount} reminder notification(s) via ${scope}.`,
+    ipHash,
+    { exam_id: examId || null }
+  );
+
+  return { sent_count: sentCount, recipients };
+}
+
 export function createDatabaseBackup(
   db: DatabaseSync,
   dbFilePath: string,

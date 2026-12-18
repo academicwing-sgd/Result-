@@ -14,6 +14,7 @@ import {
   markNotificationAsRead,
   restoreDatabaseBackup,
   runAutomatedDailyBackupIfDue,
+  sendTargetedReminders,
   sweepApproachingDeadlines,
 } from './governanceEngine.ts';
 
@@ -3789,6 +3790,28 @@ export function handleLocalSqliteAction(
     case 'notifications.checkDeadlines': {
       requireSession(db, token, ['SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON', 'COLLEGE_CONTROLLER']);
       return sweepApproachingDeadlines(db, { writeNotification, getSettingValue });
+    }
+
+    case 'notifications.sendReminder': {
+      const auth = requireSession(db, token, ['SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON', 'COLLEGE_CONTROLLER']);
+      return sendTargetedReminders(
+        db,
+        auth.sanitized,
+        {
+          target_scope: String(payload.target_scope || '') as
+            | 'TEACHER'
+            | 'ALL_PENDING_TEACHERS'
+            | 'COLLEGE'
+            | 'ALL_PENDING_COLLEGES',
+          exam_id: payload.exam_id ? String(payload.exam_id) : undefined,
+          target_user_id: payload.target_user_id ? String(payload.target_user_id) : undefined,
+          target_college_id: payload.target_college_id ? String(payload.target_college_id) : undefined,
+          subject_label: payload.subject_label ? String(payload.subject_label) : undefined,
+          custom_message: payload.custom_message ? String(payload.custom_message) : undefined,
+        },
+        ipHash,
+        { writeAudit, writeNotification, getSettingValue }
+      );
     }
 
     case 'audit.list': {

@@ -972,6 +972,26 @@ export async function createApp(options: { attachFrontend?: boolean } = {}) {
     }
   );
 
+  app.post(
+    '/api/notifications/send-reminder',
+    authenticateRequest(),
+    requireRoles('SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON', 'COLLEGE_CONTROLLER'),
+    async (req: AuthedRequest, res: Response) => {
+      try {
+        const data = await dispatchAction(
+          'notifications.sendReminder',
+          req.body ?? {},
+          extractBearerToken(req),
+          hashIpAddress(req)
+        );
+        res.json({ ok: true, data });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Failed to send deadline reminder';
+        res.status(mapErrorStatus(msg)).json({ ok: false, error: msg });
+      }
+    }
+  );
+
   app.post('/api/notifications/:notificationId/read', authenticateRequest(), async (req: AuthedRequest, res: Response) => {
     try {
       const data = await dispatchAction(

@@ -143,6 +143,9 @@ function doPost(e) {
       case 'notifications.checkDeadlines':
         result = AuditNotificationService.checkApproachingDeadlines(token);
         break;
+      case 'notifications.sendReminder':
+        result = AuditNotificationService.sendTargetedReminder(token, payload, ipHash);
+        break;
       case 'audit.list':
         result = MasterDataService.listAuditLogs(token, payload);
         break;

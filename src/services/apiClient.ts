@@ -698,6 +698,20 @@ export const apiClient = {
     return requestJson('/api/notifications/check-deadlines', { method: 'POST' });
   },
 
+  sendDeadlineReminder(payload: {
+    target_scope: 'TEACHER' | 'ALL_PENDING_TEACHERS' | 'COLLEGE' | 'ALL_PENDING_COLLEGES';
+    exam_id?: string;
+    target_user_id?: string;
+    target_college_id?: string;
+    subject_label?: string;
+    custom_message?: string;
+  }): Promise<{ sent_count: number; recipients: string[] }> {
+    return requestJson('/api/notifications/send-reminder', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
   listAuditLogs(filters?: {
     action?: string;
     actor_role?: string;

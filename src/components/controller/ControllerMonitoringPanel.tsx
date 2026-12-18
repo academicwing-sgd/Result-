@@ -1,13 +1,21 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
+  Bell,
   CheckCircle2,
   Eye,
+  FileSpreadsheet,
+  Printer,
   RotateCcw,
   RotateCw,
   Search,
   X,
 } from 'lucide-react';
+import { useAuth } from '../../hooks/useAuth';
 import { apiClient } from '../../services/apiClient';
+import {
+  exportBlankAttendanceSheetPdf,
+  exportSubjectAwardListPdf,
+} from '../../services/reportExport';
 import type {
   ControllerMonitoringRow,
   ExaminationRecord,
@@ -28,6 +36,7 @@ const STATUS_BADGE: Record<TeacherSubmissionStatus, string> = {
 };
 
 export function ControllerMonitoringPanel({ onNavigate }: ControllerMonitoringPanelProps) {
+  const { user } = useAuth();
   const [exams, setExams] = useState<ExaminationRecord[]>([]);
   const [selectedExamId, setSelectedExamId] = useState('');
   const [examStatus, setExamStatus] = useState<string>('ACTIVE');
@@ -37,7 +46,11 @@ export function ControllerMonitoringPanel({ onNavigate }: ControllerMonitoringPa
   const [feedback, setFeedback] = useState<string | null>(null);
 
   const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'ALL' | TeacherSubmissionStatus>('ALL');
+  const [statusFilter, setStatusFilter] = useState<'ALL' | 'PENDING_GROUP' | TeacherSubmissionStatus>('ALL');
+  const [selectedSubIds, setSelectedSubIds] = useState<string[]>([]);
+  const [bulkApproving, setBulkApproving] = useState(false);
+  const [remindingKey, setRemindingKey] = useState<string | null>(null);
+  const [exportingPdf, setExportingPdf] = useState(false);
 
   // Inspect Marks Modal
   const [inspectRow, setInspectRow] = useState<ControllerMonitoringRow | null>(null);
@@ -65,6 +78,7 @@ export function ControllerMonitoringPanel({ onNavigate }: ControllerMonitoringPa
         setExamStatus(mon.exam.status);
       }
       setRows(mon.rows);
+      setSelectedSubIds([]);
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load result monitoring data.');
@@ -80,7 +94,11 @@ export function ControllerMonitoringPanel({ onNavigate }: ControllerMonitoringPa
   const filteredRows = useMemo(() => {
     const q = search.trim().toLowerCase();
     return rows.filter((r) => {
-      if (statusFilter !== 'ALL' && r.status !== statusFilter) return false;
+      if (statusFilter === 'PENDING_GROUP') {
+        if (r.status !== 'NOT_STARTED' && r.status !== 'DRAFT') return false;
+      } else if (statusFilter !== 'ALL' && r.status !== statusFilter) {
+        return false;
+      }
       if (!q) return true;
       return (
         r.teacher_name.toLowerCase().includes(q) ||
@@ -101,6 +119,23 @@ export function ControllerMonitoringPanel({ onNavigate }: ControllerMonitoringPa
       pending: rows.filter((r) => r.status === 'NOT_STARTED' || r.status === 'DRAFT').length,
     };
   }, [rows]);
+
+  const approvableVisibleSubIds = useMemo(
+    () =>
+      filteredRows
+        .filter((r) => r.status === 'SUBMITTED' && Boolean(r.submission_id))
+        .map((r) => r.submission_id as string),
+    [filteredRows]
+  );
+
+  const allVisibleSubmittedSelected =
+    approvableVisibleSubIds.length > 0 &&
+    approvableVisibleSubIds.every((id) => selectedSubIds.includes(id));
+
+  const selectedExamRecord = useMemo(
+    () => exams.find((ex) => ex.exam_id === selectedExamId) || null,
+    [exams, selectedExamId]
+  );
 
   async function handleInspect(row: ControllerMonitoringRow) {
     if (!row.submission_id) return;
@@ -160,6 +195,138 @@ export function ControllerMonitoringPanel({ onNavigate }: ControllerMonitoringPa
     }
   }
 
+  function toggleSubmissionSelection(subId: string) {
+    setSelectedSubIds((prev) =>
+      prev.includes(subId) ? prev.filter((id) => id !== subId) : [...prev, subId]
+    );
+  }
+
+  function toggleSelectAllSubmitted() {
+    if (allVisibleSubmittedSelected) {
+      setSelectedSubIds((prev) => prev.filter((id) => !approvableVisibleSubIds.includes(id)));
+    } else {
+      setSelectedSubIds((prev) => Array.from(new Set([...prev, ...approvableVisibleSubIds])));
+    }
+  }
+
+  async function handleBulkApprove() {
+    if (selectedSubIds.length === 0 || examLocked) return;
+    setBulkApproving(true);
+    setError(null);
+    setFeedback(null);
+    const queue = [...selectedSubIds];
+    let okCount = 0;
+    let failCount = 0;
+    try {
+      for (let i = 0; i < queue.length; i += 4) {
+        const chunk = queue.slice(i, i + 4);
+        const results = await Promise.allSettled(
+          chunk.map((subId) =>
+            apiClient.reviewTeacherSubmission(subId, 'APPROVED', 'Bulk approved by College Controller')
+          )
+        );
+        for (const r of results) {
+          if (r.status === 'fulfilled') okCount += 1;
+          else failCount += 1;
+        }
+      }
+      setFeedback(
+        failCount === 0
+          ? `Approved ${okCount} submitted subject sheet(s). College consolidation updated automatically.`
+          : `Approved ${okCount} sheet(s); ${failCount} could not be approved.`
+      );
+      setSelectedSubIds([]);
+      await loadMonitoring(selectedExamId);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Bulk approval encountered an error.');
+    } finally {
+      setBulkApproving(false);
+    }
+  }
+
+  async function handleSendTeacherReminder(row: ControllerMonitoringRow) {
+    setRemindingKey(row.assignment_id);
+    setError(null);
+    setFeedback(null);
+    try {
+      const res = await apiClient.sendDeadlineReminder({
+        target_scope: 'TEACHER',
+        exam_id: row.exam_id || selectedExamId,
+        target_user_id: row.teacher_id,
+        subject_label: `${row.subject_name} (${row.class_name})`,
+      });
+      setFeedback(
+        `Sent in-portal deadline reminder to ${res.recipients[0] || row.teacher_name} for ${row.subject_name}.`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to send teacher reminder.');
+    } finally {
+      setRemindingKey(null);
+    }
+  }
+
+  async function handleRemindAllPendingTeachers() {
+    if (!selectedExamId) return;
+    setRemindingKey('ALL');
+    setError(null);
+    setFeedback(null);
+    try {
+      const res = await apiClient.sendDeadlineReminder({
+        target_scope: 'ALL_PENDING_TEACHERS',
+        exam_id: selectedExamId,
+      });
+      setFeedback(
+        res.sent_count > 0
+          ? `Sent deadline reminders to ${res.sent_count} teacher(s) with pending or returned sheets.`
+          : 'No pending teachers require reminders for this examination.'
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to send pending teacher reminders.');
+    } finally {
+      setRemindingKey(null);
+    }
+  }
+
+  async function handlePrintInspectPdf(mode: 'award' | 'blank') {
+    if (!inspectRow) return;
+    setExportingPdf(true);
+    try {
+      const firstEntry = entries[0];
+      const payload = {
+        examTitle: selectedExamRecord?.exam_title || 'Examination',
+        examCode: selectedExamRecord?.exam_code || '',
+        collegeName: user?.college_name || user?.college_id || 'College Examination Branch',
+        className: inspectRow.class_name,
+        yearLevel: inspectRow.year_level,
+        sectionName: inspectRow.section_name,
+        subjectName: inspectRow.subject_name,
+        subjectCode: inspectRow.subject_code,
+        teacherName: inspectRow.teacher_name,
+        maxMarks: firstEntry?.max_marks ?? 100,
+        passMarks: firstEntry?.pass_marks ?? 33,
+        workflowStatus: inspectRow.workflow_status || inspectRow.status,
+        students: entries.map((en) => ({
+          roll_no: en.roll_no,
+          student_name: en.student_name,
+          father_name: en.father_name,
+          marks_obtained: en.marks_obtained,
+          is_absent: en.is_absent,
+          computed_status: en.computed_status,
+          teacher_remark: en.teacher_remark,
+        })),
+      };
+      if (mode === 'award') {
+        await exportSubjectAwardListPdf(payload);
+      } else {
+        await exportBlankAttendanceSheetPdf(payload);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to generate PDF.');
+    } finally {
+      setExportingPdf(false);
+    }
+  }
+
   const examLocked = examStatus === 'LOCKED' || examStatus === 'ARCHIVED';
 
   return (
@@ -213,25 +380,37 @@ export function ControllerMonitoringPanel({ onNavigate }: ControllerMonitoringPa
         </div>
       ) : null}
 
-      {/* Progress KPI Cards */}
+      {/* Progress KPI Cards (Click to filter) */}
       <section className="grid grid-cols-2 sm:grid-cols-5 gap-3">
         {[
-          { label: 'Assigned Subjects', val: counts.total, cls: 'text-slate-900' },
-          { label: 'Pending Review', val: counts.submitted, cls: 'text-sky-700' },
-          { label: 'Approved', val: counts.approved, cls: 'text-emerald-700' },
-          { label: 'Returned', val: counts.returned, cls: 'text-red-700' },
-          { label: 'Draft / Not Started', val: counts.pending, cls: 'text-amber-700' },
-        ].map((c) => (
-          <div key={c.label} className="bg-white border border-slate-200 rounded-xl p-4">
-            <p className="text-xs font-medium text-slate-500">{c.label}</p>
-            <p className={`mt-2 text-2xl font-semibold font-mono tabular-nums ${c.cls}`}>{c.val}</p>
-          </div>
-        ))}
+          { key: 'ALL' as const, label: 'Assigned Subjects', val: counts.total, cls: 'text-slate-900' },
+          { key: 'SUBMITTED' as const, label: 'Pending Review', val: counts.submitted, cls: 'text-sky-700' },
+          { key: 'APPROVED' as const, label: 'Approved', val: counts.approved, cls: 'text-emerald-700' },
+          { key: 'RETURNED' as const, label: 'Returned', val: counts.returned, cls: 'text-red-700' },
+          { key: 'PENDING_GROUP' as const, label: 'Draft / Not Started', val: counts.pending, cls: 'text-amber-700' },
+        ].map((c) => {
+          const isActive = statusFilter === c.key;
+          return (
+            <button
+              key={c.key}
+              type="button"
+              onClick={() => setStatusFilter(c.key)}
+              className={`text-left bg-white rounded-xl p-4 border transition-colors ${
+                isActive
+                  ? 'border-[#0F294A] ring-2 ring-[#0F294A]/15'
+                  : 'border-slate-200 hover:border-slate-300'
+              }`}
+            >
+              <p className="text-xs font-medium text-slate-500">{c.label}</p>
+              <p className={`mt-2 text-2xl font-semibold font-mono tabular-nums ${c.cls}`}>{c.val}</p>
+            </button>
+          );
+        })}
       </section>
 
-      {/* Filters & Table */}
+      {/* Filters, Bulk Actions & Table */}
       <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
           <div className="flex flex-wrap items-center gap-3 flex-1">
             <div className="relative flex-1 min-w-[200px] max-w-sm">
               <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -245,20 +424,54 @@ export function ControllerMonitoringPanel({ onNavigate }: ControllerMonitoringPa
             </div>
             <select
               value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value as 'ALL' | TeacherSubmissionStatus)}
+              onChange={(e) =>
+                setStatusFilter(e.target.value as 'ALL' | 'PENDING_GROUP' | TeacherSubmissionStatus)
+              }
               className="min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
             >
               <option value="ALL">All Statuses</option>
               <option value="SUBMITTED">Submitted (TEACHER_SUBMITTED)</option>
               <option value="APPROVED">Approved (CONTROLLER_APPROVED)</option>
               <option value="RETURNED">Returned (CONTROLLER_RETURNED)</option>
-              <option value="DRAFT">Draft (DRAFT)</option>
-              <option value="NOT_STARTED">Not Started</option>
+              <option value="PENDING_GROUP">Pending (Draft / Not Started)</option>
+              <option value="DRAFT">Draft Only (DRAFT)</option>
+              <option value="NOT_STARTED">Not Started Only</option>
             </select>
           </div>
-          <span className="text-xs text-slate-500 font-mono tabular-nums">
-            Showing {filteredRows.length} assignment(s)
-          </span>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {counts.pending + counts.returned > 0 && !examLocked ? (
+              <button
+                type="button"
+                disabled={remindingKey !== null || !selectedExamId}
+                onClick={() => void handleRemindAllPendingTeachers()}
+                className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-amber-300 bg-amber-50 text-xs font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-50"
+              >
+                <Bell className="h-3.5 w-3.5" />
+                {remindingKey === 'ALL'
+                  ? 'Sending Reminders...'
+                  : `Remind All Pending (${counts.pending + counts.returned})`}
+              </button>
+            ) : null}
+
+            {!examLocked && selectedSubIds.length > 0 ? (
+              <button
+                type="button"
+                disabled={bulkApproving}
+                onClick={() => void handleBulkApprove()}
+                className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#15803D] text-xs font-semibold text-white hover:bg-[#166534] disabled:opacity-50"
+              >
+                <CheckCircle2 className="h-4 w-4" />
+                {bulkApproving
+                  ? 'Approving...'
+                  : `Approve Selected (${selectedSubIds.length})`}
+              </button>
+            ) : null}
+
+            <span className="text-xs text-slate-500 font-mono tabular-nums">
+              {filteredRows.length} assignment(s)
+            </span>
+          </div>
         </div>
 
         {loading ? (
@@ -272,6 +485,18 @@ export function ControllerMonitoringPanel({ onNavigate }: ControllerMonitoringPa
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 text-xs font-semibold text-slate-500 uppercase tracking-wider">
+                  <th className="py-3 pr-2 w-8">
+                    {!examLocked && approvableVisibleSubIds.length > 0 ? (
+                      <input
+                        type="checkbox"
+                        checked={allVisibleSubmittedSelected}
+                        onChange={toggleSelectAllSubmitted}
+                        aria-label="Select all submitted sheets"
+                        title="Select all submitted sheets ready for approval"
+                        className="h-4 w-4 rounded border-slate-300 text-[#15803D] focus:ring-[#15803D]"
+                      />
+                    ) : null}
+                  </th>
                   <th className="py-3 pr-4">Teacher</th>
                   <th className="py-3 px-4">Class &amp; Subject</th>
                   <th className="py-3 px-4 text-right">Appeared / Total</th>
@@ -282,8 +507,25 @@ export function ControllerMonitoringPanel({ onNavigate }: ControllerMonitoringPa
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-sm">
-                {filteredRows.map((r) => (
-                  <tr key={r.assignment_id} className="hover:bg-slate-50/70 align-top">
+                {filteredRows.map((r) => {
+                  const canBulkSelect = !examLocked && r.status === 'SUBMITTED' && Boolean(r.submission_id);
+                  const isSelected = Boolean(r.submission_id && selectedSubIds.includes(r.submission_id));
+                  return (
+                  <tr
+                    key={r.assignment_id}
+                    className={`hover:bg-slate-50/70 align-top ${isSelected ? 'bg-emerald-50/40' : ''}`}
+                  >
+                    <td className="py-3 pr-2">
+                      {canBulkSelect && r.submission_id ? (
+                        <input
+                          type="checkbox"
+                          checked={isSelected}
+                          onChange={() => toggleSubmissionSelection(r.submission_id as string)}
+                          aria-label={`Select ${r.subject_name} by ${r.teacher_name}`}
+                          className="mt-1 h-4 w-4 rounded border-slate-300 text-[#15803D] focus:ring-[#15803D]"
+                        />
+                      ) : null}
+                    </td>
                     <td className="py-3 pr-4">
                       <p className="font-medium text-slate-900">{r.teacher_name}</p>
                       <p className="text-xs font-mono text-slate-500">{r.teacher_username}</p>
@@ -388,13 +630,38 @@ export function ControllerMonitoringPanel({ onNavigate }: ControllerMonitoringPa
                               Reopen
                             </button>
                           ) : null}
+                          {!examLocked && (r.status === 'DRAFT' || r.status === 'RETURNED') ? (
+                            <button
+                              type="button"
+                              disabled={remindingKey !== null}
+                              onClick={() => void handleSendTeacherReminder(r)}
+                              className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded border border-amber-300 bg-amber-50 text-xs font-medium text-amber-900 hover:bg-amber-100 disabled:opacity-50"
+                            >
+                              <Bell className="h-3.5 w-3.5" />
+                              {remindingKey === r.assignment_id ? 'Sending...' : 'Remind'}
+                            </button>
+                          ) : null}
                         </div>
                       ) : (
-                        <span className="text-xs text-slate-400">Awaiting Teacher</span>
+                        <div className="flex flex-wrap justify-end items-center gap-1.5">
+                          <span className="text-xs text-slate-400">Awaiting Teacher</span>
+                          {!examLocked ? (
+                            <button
+                              type="button"
+                              disabled={remindingKey !== null}
+                              onClick={() => void handleSendTeacherReminder(r)}
+                              className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded border border-amber-300 bg-amber-50 text-xs font-medium text-amber-900 hover:bg-amber-100 disabled:opacity-50"
+                            >
+                              <Bell className="h-3.5 w-3.5" />
+                              {remindingKey === r.assignment_id ? 'Sending...' : 'Remind'}
+                            </button>
+                          ) : null}
+                        </div>
                       )}
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -405,7 +672,7 @@ export function ControllerMonitoringPanel({ onNavigate }: ControllerMonitoringPa
       {inspectRow ? (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
           <div className="bg-white border border-slate-200 rounded-xl w-full max-w-3xl max-h-[88vh] flex flex-col">
-            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
+            <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h3 className="text-base font-semibold text-slate-900">
                   {inspectRow.subject_name} ({inspectRow.class_name})
@@ -414,13 +681,37 @@ export function ControllerMonitoringPanel({ onNavigate }: ControllerMonitoringPa
                   Teacher: {inspectRow.teacher_name} · Pass Rate: {inspectRow.pass_percentage.toFixed(1)}% ({inspectRow.status})
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setInspectRow(null)}
-                className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg hover:bg-slate-100"
-              >
-                <X className="h-4 w-4" />
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                {entries.length > 0 ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={exportingPdf}
+                      onClick={() => void handlePrintInspectPdf('blank')}
+                      className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                    >
+                      <Printer className="h-3.5 w-3.5" />
+                      Blank Sheet
+                    </button>
+                    <button
+                      type="button"
+                      disabled={exportingPdf}
+                      onClick={() => void handlePrintInspectPdf('award')}
+                      className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#0F294A] bg-white text-xs font-semibold text-[#0F294A] hover:bg-slate-50 disabled:opacity-50"
+                    >
+                      <FileSpreadsheet className="h-3.5 w-3.5" />
+                      Award List PDF
+                    </button>
+                  </>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() => setInspectRow(null)}
+                  className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg hover:bg-slate-100"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
             </div>
             <div className="p-6 overflow-y-auto flex-1">
               {entriesLoading ? (

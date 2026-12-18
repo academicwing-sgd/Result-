@@ -27,6 +27,7 @@ const STATIC_ROUTE_ACTION_MAP: Record<string, string> = {
   'GET /api/notifications': 'notifications.list',
   'POST /api/notifications/read-all': 'notifications.markAllRead',
   'POST /api/notifications/check-deadlines': 'notifications.checkDeadlines',
+  'POST /api/notifications/send-reminder': 'notifications.sendReminder',
   'GET /api/audit-logs': 'audit.list',
   'GET /api/users': 'users.list',
   'POST /api/users': 'users.create',
