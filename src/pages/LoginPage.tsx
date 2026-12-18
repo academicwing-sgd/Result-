@@ -150,6 +150,23 @@ export function LoginPage() {
     }
   }, [selectedRole]);
 
+  useEffect(() => {
+    if (isSetupMode) return;
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    const prefetch = () => {
+      void import('../pages/RoleDashboard');
+    };
+    if (typeof win.requestIdleCallback === 'function') {
+      const id = win.requestIdleCallback(prefetch, { timeout: 1500 });
+      return () => win.cancelIdleCallback?.(id);
+    }
+    const timer = window.setTimeout(prefetch, 600);
+    return () => window.clearTimeout(timer);
+  }, [isSetupMode]);
+
   const handleSelectRole = (role: UserRole, focusUsername = false) => {
     setSelectedRole(role);
     setError(null);

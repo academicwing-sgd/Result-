@@ -23,10 +23,43 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
+const BOOTSTRAP_READY_KEY = 'hed_sargodha_bootstrap_ready';
+
+function hasBootstrapReadyHint(): boolean {
+  try {
+    return window.localStorage.getItem(BOOTSTRAP_READY_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function saveBootstrapReadyHint(ready: boolean): void {
+  try {
+    if (ready) {
+      window.localStorage.setItem(BOOTSTRAP_READY_KEY, '1');
+    } else {
+      window.localStorage.removeItem(BOOTSTRAP_READY_KEY);
+    }
+  } catch {
+    // Ignore storage unavailability
+  }
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
+  const initialReadyHint = hasBootstrapReadyHint();
   const [user, setUser] = useState<AuthUser | null>(null);
-  const [bootstrap, setBootstrap] = useState<BootstrapStatus | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [bootstrap, setBootstrap] = useState<BootstrapStatus | null>(() =>
+    initialReadyHint
+      ? {
+          needsAdminSetup: false,
+          backendMode: 'GAS_GOOGLE_SHEETS',
+          gasConfigured: true,
+          spreadsheetConfigured: true,
+          worksheetCount: 28,
+        }
+      : null
+  );
+  const [loading, setLoading] = useState(!initialReadyHint);
   const [error, setError] = useState<string | null>(null);
 
   const refreshBootstrap = useCallback(async () => {
@@ -34,7 +67,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setError(null);
       const status = await apiClient.getBootstrapStatus();
       setBootstrap(status);
+      saveBootstrapReadyHint(!status.needsAdminSetup);
     } catch (err) {
+      saveBootstrapReadyHint(false);
       setError(err instanceof Error ? err.message : 'Unable to reach examination server.');
     } finally {
       setLoading(false);

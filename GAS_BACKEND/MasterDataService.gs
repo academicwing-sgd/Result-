@@ -162,7 +162,7 @@ const MasterDataService = {
   },
 
   createSubject: function (token, payload, ipHash) {
-    const auth = Security.requireSession(token, ['SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON']);
+    const auth = Security.requireSession(token, ['SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON', 'COLLEGE_CONTROLLER']);
     const code = String((payload && payload.subject_code) || '').trim().toUpperCase();
     const name = String((payload && payload.subject_name) || '').trim();
     const stream = String((payload && payload.stream) || 'General').trim();
@@ -170,6 +170,15 @@ const MasterDataService = {
     const passMarks = Number(payload && payload.default_pass_marks !== undefined ? payload.default_pass_marks : 33);
     const mode = String((payload && payload.grading_mode) || 'MARKS').trim().toUpperCase();
     if (!code || !name) throw new Error('VALIDATION: Subject code and name are required.');
+    if (mode !== 'MARKS' && mode !== 'PASS_FAIL') {
+      throw new Error('VALIDATION: Grading mode must be MARKS or PASS_FAIL.');
+    }
+    if (!isFinite(maxMarks) || maxMarks <= 0) {
+      throw new Error('VALIDATION: Default maximum marks must be greater than zero.');
+    }
+    if (!isFinite(passMarks) || passMarks < 0 || passMarks > maxMarks) {
+      throw new Error('VALIDATION: Default pass marks must be between 0 and maximum marks.');
+    }
     const dup = SheetRepository.readAll('Subjects').find(function (s) { return String(s.subject_code).toUpperCase() === code; });
     if (dup) throw new Error('VALIDATION: Subject code already exists.');
     const record = {

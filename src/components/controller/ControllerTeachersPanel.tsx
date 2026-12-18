@@ -80,6 +80,18 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
     is_active: true,
   });
 
+  // Add Subject Modal
+  const [showAddSubjectModal, setShowAddSubjectModal] = useState(false);
+  const [subjectSaving, setSubjectSaving] = useState(false);
+  const [subjectForm, setSubjectForm] = useState({
+    subject_code: '',
+    subject_name: '',
+    stream: 'Science',
+    default_max_marks: 100,
+    default_pass_marks: 33,
+    grading_mode: 'MARKS' as 'MARKS' | 'PASS_FAIL',
+  });
+
   async function loadAll() {
     setLoading(true);
     try {
@@ -304,6 +316,43 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
     }
   }
 
+  async function handleCreateSubject(e: FormEvent) {
+    e.preventDefault();
+    setSubjectSaving(true);
+    setError(null);
+    setFeedback(null);
+    try {
+      const created = await apiClient.createSubject({
+        subject_code: subjectForm.subject_code.trim().toUpperCase(),
+        subject_name: subjectForm.subject_name.trim(),
+        stream: subjectForm.stream.trim() || 'General',
+        default_max_marks: Number(subjectForm.default_max_marks),
+        default_pass_marks: Number(subjectForm.default_pass_marks),
+        grading_mode: subjectForm.grading_mode,
+      });
+      setSubjects((prev) =>
+        [...prev, created].sort((a, b) => a.subject_code.localeCompare(b.subject_code))
+      );
+      setAssignForm((prev) => ({ ...prev, subject_id: created.subject_id }));
+      setSubjectForm({
+        subject_code: '',
+        subject_name: '',
+        stream: 'Science',
+        default_max_marks: 100,
+        default_pass_marks: 33,
+        grading_mode: 'MARKS',
+      });
+      setShowAddSubjectModal(false);
+      setFeedback(
+        `Subject ${created.subject_name} (${created.subject_code}) added and selected for assignment.`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to add subject.');
+    } finally {
+      setSubjectSaving(false);
+    }
+  }
+
   return (
     <div className="space-y-6">
       {/* Header & Tabs */}
@@ -317,7 +366,15 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
               Create and manage college faculty accounts, reset credentials, inspect activity, and assign multiple subjects and classes.
             </p>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowAddSubjectModal(true)}
+              className="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-800 hover:bg-slate-50 transition-colors whitespace-nowrap"
+            >
+              <BookOpen className="h-4 w-4 text-[#15803D]" />
+              Add Subject
+            </button>
             <button
               type="button"
               onClick={() => setShowCreateModal(true)}
@@ -591,7 +648,17 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Subject</label>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="block text-xs font-medium text-slate-700">Subject</label>
+                  <button
+                    type="button"
+                    onClick={() => setShowAddSubjectModal(true)}
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-[#15803D] hover:underline"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    Add Subject
+                  </button>
+                </div>
                 <select
                   value={assignForm.subject_id}
                   onChange={(e) => setAssignForm((p) => ({ ...p, subject_id: e.target.value }))}
@@ -1106,6 +1173,125 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
                 </div>
               </div>
             ) : null}
+          </div>
+        </div>
+      ) : null}
+
+      {/* Add Subject Modal */}
+      {showAddSubjectModal ? (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-lg max-h-[90vh] overflow-y-auto p-6">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-200">
+              <h3 className="text-base font-semibold text-slate-900">Add New Subject</h3>
+              <button
+                type="button"
+                onClick={() => setShowAddSubjectModal(false)}
+                className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg hover:bg-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleCreateSubject} className="mt-4 space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Subject Code *</label>
+                  <input
+                    type="text"
+                    required
+                    value={subjectForm.subject_code}
+                    onChange={(e) => setSubjectForm((p) => ({ ...p, subject_code: e.target.value }))}
+                    placeholder="e.g. PHY-101"
+                    className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono uppercase"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Subject Name *</label>
+                  <input
+                    type="text"
+                    required
+                    value={subjectForm.subject_name}
+                    onChange={(e) => setSubjectForm((p) => ({ ...p, subject_name: e.target.value }))}
+                    placeholder="e.g. Physics"
+                    className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Academic Stream</label>
+                <input
+                  type="text"
+                  value={subjectForm.stream}
+                  onChange={(e) => setSubjectForm((p) => ({ ...p, stream: e.target.value }))}
+                  placeholder="e.g. Science / Humanities"
+                  className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Default Max Marks *</label>
+                  <input
+                    type="number"
+                    min={1}
+                    required
+                    value={subjectForm.default_max_marks}
+                    onChange={(e) =>
+                      setSubjectForm((p) => ({ ...p, default_max_marks: Number(e.target.value) }))
+                    }
+                    className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Default Pass Marks *</label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={subjectForm.default_max_marks}
+                    required
+                    value={subjectForm.default_pass_marks}
+                    onChange={(e) =>
+                      setSubjectForm((p) => ({ ...p, default_pass_marks: Number(e.target.value) }))
+                    }
+                    className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Grading Mode</label>
+                  <select
+                    value={subjectForm.grading_mode}
+                    onChange={(e) =>
+                      setSubjectForm((p) => ({
+                        ...p,
+                        grading_mode: e.target.value as 'MARKS' | 'PASS_FAIL',
+                      }))
+                    }
+                    className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+                  >
+                    <option value="MARKS">Marks Entry</option>
+                    <option value="PASS_FAIL">Pass / Fail Only</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="pt-3 flex justify-end gap-2 border-t border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setShowAddSubjectModal(false)}
+                  className="min-h-[40px] px-4 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={subjectSaving}
+                  className="min-h-[40px] px-4 py-2 rounded-lg bg-[#15803D] text-xs font-semibold text-white hover:bg-[#166534] disabled:opacity-50"
+                >
+                  {subjectSaving ? 'Adding...' : 'Create Subject'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       ) : null}

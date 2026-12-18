@@ -88,27 +88,87 @@ const Security = {
     const opts = options || {};
     if (!token) throw new Error('UNAUTHORIZED: Missing session token.');
     const tokenHash = Security.sha256Hex(token);
-    const sessions = SheetRepository.readAll('Sessions');
     const nowMs = Date.now();
-    const session = sessions.find(function (s) {
-      return String(s.token_hash) === tokenHash && !SheetRepository.isTrue(s.revoked);
-    });
-    if (!session) throw new Error('UNAUTHORIZED: Invalid or revoked session.');
+    const authVer = SheetRepository.getAuthCacheVersion();
+    const authCacheKey = 'SESS_AUTH_' + authVer + '_' + tokenHash;
+    let scriptCache = null;
+    try {
+      scriptCache = CacheService.getScriptCache();
+    } catch (_e) {
+      scriptCache = null;
+    }
 
-    const idleMinutes = Security.getSettingNumber_('session_idle_minutes', CONFIG.SESSION_IDLE_TTL_MS / 60000);
-    const idleLimitMs = Math.max(5, idleMinutes) * 60 * 1000;
-    const expiresMs = new Date(session.expires_at).getTime();
-    const lastActivityMs = new Date(session.last_activity_at).getTime();
+    let session = null;
+    let user = null;
+    let idleLimitMs = CONFIG.SESSION_IDLE_TTL_MS;
+    let expiresMs = NaN;
+    let lastActivityMs = NaN;
+    let fromCache = false;
+
+    if (scriptCache) {
+      try {
+        const cachedAuth = scriptCache.get(authCacheKey);
+        if (cachedAuth) {
+          const parsedAuth = JSON.parse(cachedAuth);
+          if (parsedAuth && parsedAuth.session && parsedAuth.user) {
+            session = parsedAuth.session;
+            user = parsedAuth.user;
+            idleLimitMs = Number(parsedAuth.idleLimitMs || CONFIG.SESSION_IDLE_TTL_MS);
+            expiresMs = Number(parsedAuth.expiresMs);
+            lastActivityMs = Number(parsedAuth.lastActivityMs);
+            fromCache = true;
+          }
+        }
+      } catch (_e) {
+        // Fallback to normal session lookup
+      }
+    }
+
+    if (!fromCache) {
+      const sessions = SheetRepository.readAll('Sessions');
+      session = sessions.find(function (s) {
+        return String(s.token_hash) === tokenHash && !SheetRepository.isTrue(s.revoked);
+      });
+      if (!session) throw new Error('UNAUTHORIZED: Invalid or revoked session.');
+
+      const idleMinutes = Security.getSettingNumber_('session_idle_minutes', CONFIG.SESSION_IDLE_TTL_MS / 60000);
+      idleLimitMs = Math.max(5, idleMinutes) * 60 * 1000;
+      expiresMs = new Date(session.expires_at).getTime();
+      lastActivityMs = new Date(session.last_activity_at).getTime();
+    }
+
     if (!isFinite(expiresMs) || nowMs > expiresMs || (isFinite(lastActivityMs) && nowMs - lastActivityMs > idleLimitMs)) {
+      if (scriptCache) {
+        try { scriptCache.remove(authCacheKey); } catch (_e) { /* ignore */ }
+      }
       SheetRepository.updateRowByKey('Sessions', 'session_id', session.session_id, { revoked: 'TRUE' });
       throw new Error('UNAUTHORIZED: Session expired. Please sign in again.');
     }
 
-    const users = SheetRepository.readAll('Users');
-    const user = users.find(function (u) { return String(u.user_id) === String(session.user_id); });
-    if (!user || !SheetRepository.isTrue(user.is_active)) {
-      SheetRepository.updateRowByKey('Sessions', 'session_id', session.session_id, { revoked: 'TRUE' });
-      throw new Error('UNAUTHORIZED: Account inactive or missing.');
+    if (!fromCache) {
+      const users = SheetRepository.readAll('Users');
+      user = users.find(function (u) { return String(u.user_id) === String(session.user_id); });
+      if (!user || !SheetRepository.isTrue(user.is_active)) {
+        SheetRepository.updateRowByKey('Sessions', 'session_id', session.session_id, { revoked: 'TRUE' });
+        throw new Error('UNAUTHORIZED: Account inactive or missing.');
+      }
+      if (scriptCache) {
+        try {
+          scriptCache.put(
+            authCacheKey,
+            JSON.stringify({
+              session: session,
+              user: user,
+              expiresMs: expiresMs,
+              lastActivityMs: lastActivityMs,
+              idleLimitMs: idleLimitMs
+            }),
+            25
+          );
+        } catch (_e) {
+          // Ignore CacheService quota errors
+        }
+      }
     }
 
     if (!opts.allowPasswordChangePending && SheetRepository.isTrue(user.must_change_password)) {
@@ -119,11 +179,23 @@ const Security = {
       throw new Error('FORBIDDEN: Insufficient role permissions.');
     }
 
-    // Throttle last_activity_at sheet writes to once per 30s to keep concurrent read latency low
-    if (!isFinite(lastActivityMs) || nowMs - lastActivityMs > 30000) {
+    // Throttle last_activity_at sheet writes to once per 5 minutes via CacheService to minimize ScriptLock contention
+    const actCacheKey = 'SESS_ACT_' + String(session.session_id);
+    let recentlyTouched = false;
+    if (scriptCache) {
+      try {
+        recentlyTouched = Boolean(scriptCache.get(actCacheKey));
+      } catch (_e) {
+        recentlyTouched = false;
+      }
+    }
+    if (!recentlyTouched && (!isFinite(lastActivityMs) || nowMs - lastActivityMs > 300000)) {
       SheetRepository.updateRowByKey('Sessions', 'session_id', session.session_id, {
         last_activity_at: new Date(nowMs).toISOString()
       });
+      if (scriptCache) {
+        try { scriptCache.put(actCacheKey, String(nowMs), 300); } catch (_e) { /* ignore */ }
+      }
     }
 
     return { session: session, user: user };

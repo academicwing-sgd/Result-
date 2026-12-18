@@ -18,6 +18,7 @@ import { WORKSHEET_NAMES } from './src/types/domain.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const rateBucket = new Map<string, { count: number; resetAt: number }>();
+let bootstrapStatusCache: { expiresAt: number; payload: Record<string, unknown> } | null = null;
 
 function checkRateLimit(key: string, maxRequests: number, windowMs: number): boolean {
   const now = Date.now();
@@ -146,15 +147,28 @@ export async function createApp(options: { attachFrontend?: boolean } = {}) {
 
   app.get('/api/auth/bootstrap-status', async (req: Request, res: Response) => {
     try {
+      if (bootstrapStatusCache && bootstrapStatusCache.expiresAt > Date.now()) {
+        res.json({ ok: true, data: bootstrapStatusCache.payload });
+        return;
+      }
       const data = (await dispatchAction('auth.bootstrapStatus', {}, null, hashIpAddress(req))) as Record<string, unknown>;
+      const responsePayload = {
+        ...data,
+        backendMode: isGasConfigured() ? 'GAS_GOOGLE_SHEETS' : 'LOCAL_SQLITE_MIRROR',
+        gasConfigured: isGasConfigured(),
+        spreadsheetConfigured: Boolean(process.env.SPREADSHEET_ID),
+      };
+      if (data.needsAdminSetup === false) {
+        bootstrapStatusCache = {
+          expiresAt: Date.now() + 30_000,
+          payload: responsePayload,
+        };
+      } else {
+        bootstrapStatusCache = null;
+      }
       res.json({
         ok: true,
-        data: {
-          ...data,
-          backendMode: isGasConfigured() ? 'GAS_GOOGLE_SHEETS' : 'LOCAL_SQLITE_MIRROR',
-          gasConfigured: isGasConfigured(),
-          spreadsheetConfigured: Boolean(process.env.SPREADSHEET_ID),
-        },
+        data: responsePayload,
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to load bootstrap status';
@@ -170,6 +184,7 @@ export async function createApp(options: { attachFrontend?: boolean } = {}) {
         null,
         hashIpAddress(req)
       );
+      bootstrapStatusCache = null;
       res.status(201).json({ ok: true, data });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Admin setup failed';
@@ -597,7 +612,7 @@ export async function createApp(options: { attachFrontend?: boolean } = {}) {
   app.post(
     '/api/subjects',
     authenticateRequest(),
-    requireRoles('SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON'),
+    requireRoles('SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON', 'COLLEGE_CONTROLLER'),
     async (req: AuthedRequest, res: Response) => {
       try {
         const data = await dispatchAction('subjects.create', req.body || {}, extractBearerToken(req), hashIpAddress(req));

@@ -72,6 +72,150 @@ export function invalidateApiCache(prefix?: string): void {
   }
 }
 
+const MUTATION_INVALIDATION_RULES: Array<{ match: string; invalidate: string[] }> = [
+  {
+    match: '/api/colleges',
+    invalidate: [
+      '/api/colleges',
+      '/api/forms/catalogs',
+      '/api/dashboard/summary',
+      '/api/controller/profile',
+      '/api/district/',
+      '/api/reports/',
+    ],
+  },
+  {
+    match: '/api/classes',
+    invalidate: ['/api/classes', '/api/forms/catalogs', '/api/examinations', '/api/dashboard/summary'],
+  },
+  {
+    match: '/api/subjects',
+    invalidate: ['/api/subjects', '/api/forms/catalogs', '/api/examinations', '/api/dashboard/summary'],
+  },
+  {
+    match: '/api/examinations',
+    invalidate: [
+      '/api/examinations',
+      '/api/dashboard/summary',
+      '/api/controller/monitoring',
+      '/api/controller/consolidation',
+      '/api/teacher/',
+      '/api/district/',
+      '/api/reports/',
+    ],
+  },
+  {
+    match: '/api/users',
+    invalidate: [
+      '/api/users',
+      '/api/controller/teachers',
+      '/api/forms/catalogs',
+      '/api/dashboard/summary',
+      '/api/audit-logs',
+    ],
+  },
+  {
+    match: '/api/controller/teachers',
+    invalidate: ['/api/controller/teachers', '/api/dashboard/summary', '/api/audit-logs'],
+  },
+  {
+    match: '/api/controller/assignments',
+    invalidate: [
+      '/api/controller/assignments',
+      '/api/controller/teachers',
+      '/api/controller/monitoring',
+      '/api/teacher/',
+      '/api/dashboard/summary',
+    ],
+  },
+  {
+    match: '/api/controller/students',
+    invalidate: [
+      '/api/controller/students',
+      '/api/controller/imports',
+      '/api/dashboard/summary',
+      '/api/controller/monitoring',
+      '/api/controller/consolidation',
+    ],
+  },
+  {
+    match: '/api/controller/submissions',
+    invalidate: [
+      '/api/controller/monitoring',
+      '/api/controller/consolidation',
+      '/api/controller/submissions',
+      '/api/district/',
+      '/api/dashboard/summary',
+      '/api/reports/',
+      '/api/workflow/',
+    ],
+  },
+  {
+    match: '/api/controller/consolidation',
+    invalidate: [
+      '/api/controller/consolidation',
+      '/api/controller/monitoring',
+      '/api/district/',
+      '/api/dashboard/summary',
+      '/api/reports/',
+      '/api/workflow/',
+    ],
+  },
+  {
+    match: '/api/teacher/sheet',
+    invalidate: [
+      '/api/teacher/',
+      '/api/controller/monitoring',
+      '/api/controller/consolidation',
+      '/api/dashboard/summary',
+      '/api/reports/',
+    ],
+  },
+  {
+    match: '/api/district/submissions',
+    invalidate: [
+      '/api/district/',
+      '/api/controller/consolidation',
+      '/api/dashboard/summary',
+      '/api/reports/',
+      '/api/workflow/',
+    ],
+  },
+  {
+    match: '/api/notifications',
+    invalidate: ['/api/notifications', '/api/dashboard/summary'],
+  },
+  {
+    match: '/api/settings',
+    invalidate: ['/api/settings', '/api/governance/'],
+  },
+  {
+    match: '/api/forms',
+    invalidate: ['/api/forms'],
+  },
+  {
+    match: '/api/backups',
+    invalidate: ['/api/backups', '/api/governance/'],
+  },
+  {
+    match: '/api/reports/audit-export',
+    invalidate: ['/api/audit-logs'],
+  },
+];
+
+function invalidateCacheForMutation(url: string): void {
+  const path = url.split('?')[0];
+  for (const rule of MUTATION_INVALIDATION_RULES) {
+    if (path.startsWith(rule.match)) {
+      for (const prefix of rule.invalidate) {
+        invalidateApiCache(prefix);
+      }
+      return;
+    }
+  }
+  invalidateApiCache();
+}
+
 function getCacheTtlMs(url: string): number {
   if (url.startsWith('/api/auth/')) return 0;
   if (url.startsWith('/api/sessions/')) return 0;
@@ -82,12 +226,12 @@ function getCacheTtlMs(url: string): number {
     url.startsWith('/api/settings') ||
     url.startsWith('/api/forms/catalogs')
   ) {
-    return 90_000;
+    return 180_000;
   }
   if (url.startsWith('/api/examinations') || url.startsWith('/api/controller/profile')) {
-    return 45_000;
+    return 60_000;
   }
-  return 20_000;
+  return 25_000;
 }
 
 export function setAuthToken(token: string | null): void {
@@ -125,9 +269,6 @@ async function requestJson<T>(url: string, options: RequestInit = {}, retries = 
     if (existingPromise) {
       return existingPromise as Promise<T>;
     }
-  } else {
-    // Any state-changing request invalidates cached GET data immediately after completion
-    invalidateApiCache();
   }
 
   const execute = async (remainingRetries: number): Promise<T> => {
@@ -184,7 +325,7 @@ async function requestJson<T>(url: string, options: RequestInit = {}, retries = 
         });
       }
     } else {
-      invalidateApiCache();
+      invalidateCacheForMutation(url);
     }
 
     return body.data as T;

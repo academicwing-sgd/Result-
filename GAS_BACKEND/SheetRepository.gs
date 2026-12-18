@@ -55,6 +55,26 @@ const SheetRepository = {
     }
   },
 
+  getAuthCacheVersion: function () {
+    try {
+      return CacheService.getScriptCache().get('AUTH_CACHE_VER') || '1';
+    } catch (_e) {
+      return '1';
+    }
+  },
+
+  bumpAuthCacheVersion: function () {
+    try {
+      CacheService.getScriptCache().put(
+        'AUTH_CACHE_VER',
+        String(Date.now()) + '_' + String(Math.floor(Math.random() * 10000)),
+        21600
+      );
+    } catch (_e) {
+      // Ignore CacheService unavailability
+    }
+  },
+
   invalidateCache: function (sheetName) {
     if (sheetName) {
       delete this._execCache[sheetName];
@@ -64,6 +84,9 @@ const SheetRepository = {
         } catch (_e) {
           // Ignore CacheService unavailability
         }
+      }
+      if (sheetName === 'Sessions' || sheetName === 'Users') {
+        this.bumpAuthCacheVersion();
       }
     }
   },
@@ -76,6 +99,7 @@ const SheetRepository = {
     } catch (_e) {
       // Ignore CacheService unavailability
     }
+    this.bumpAuthCacheVersion();
   },
 
   readAll: function (sheetName) {

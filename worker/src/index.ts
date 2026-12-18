@@ -267,10 +267,43 @@ export default {
     const authHeader = request.headers.get('Authorization') || '';
     const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
     const clientIp = request.headers.get('CF-Connecting-IP') || 'unknown';
+    const edgeCache = (caches as unknown as { default?: Cache }).default;
+    const bootstrapCacheKey = new Request(`${url.origin}/__edge-cache/bootstrap-status`, { method: 'GET' });
+
+    if (action === 'auth.bootstrapStatus' && edgeCache) {
+      const cachedRes = await edgeCache.match(bootstrapCacheKey);
+      if (cachedRes) {
+        const hitHeaders = new Headers(cachedRes.headers);
+        Object.entries(headers).forEach(([k, v]) => hitHeaders.set(k, v));
+        return new Response(cachedRes.body, { status: cachedRes.status, headers: hitHeaders });
+      }
+    }
 
     const proxied = await forwardToGas(env, action, bodyPayload, token, clientIp);
     const mergedHeaders = new Headers(proxied.headers);
     Object.entries(headers).forEach(([k, v]) => mergedHeaders.set(k, v));
+
+    if (action === 'auth.bootstrapStatus' && edgeCache && proxied.ok) {
+      const text = await proxied.text();
+      try {
+        const parsed = JSON.parse(text) as { ok?: boolean; data?: { needsAdminSetup?: boolean } };
+        if (parsed.ok && parsed.data && parsed.data.needsAdminSetup === false) {
+          const cacheHeaders = new Headers(mergedHeaders);
+          cacheHeaders.set('Cache-Control', 'public, max-age=120');
+          await edgeCache.put(
+            bootstrapCacheKey,
+            new Response(text, { status: 200, headers: cacheHeaders })
+          );
+        }
+      } catch {
+        // Ignore parse error; pass raw text through
+      }
+      return new Response(text, { status: proxied.status, headers: mergedHeaders });
+    }
+
+    if (action === 'auth.claimAdmin' && edgeCache && proxied.ok) {
+      await edgeCache.delete(bootstrapCacheKey);
+    }
 
     if (action === 'forms.getFile' && proxied.ok) {
       const parsed = (await proxied.json()) as {

@@ -2709,7 +2709,7 @@ export function handleLocalSqliteAction(
     }
 
     case 'subjects.create': {
-      const auth = requireSession(db, token, ['SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON']);
+      const auth = requireSession(db, token, ['SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON', 'COLLEGE_CONTROLLER']);
       const subjectCode = String(payload.subject_code || '').trim().toUpperCase();
       const subjectName = String(payload.subject_name || '').trim();
       const stream = String(payload.stream || 'General').trim();
