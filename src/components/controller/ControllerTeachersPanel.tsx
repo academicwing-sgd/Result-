@@ -83,6 +83,7 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
   // Add Subject Modal
   const [showAddSubjectModal, setShowAddSubjectModal] = useState(false);
   const [subjectSaving, setSubjectSaving] = useState(false);
+  const [subjectError, setSubjectError] = useState<string | null>(null);
   const [subjectForm, setSubjectForm] = useState({
     subject_code: '',
     subject_name: '',
@@ -316,9 +317,15 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
     }
   }
 
+  function openAddSubjectModal() {
+    setSubjectError(null);
+    setShowAddSubjectModal(true);
+  }
+
   async function handleCreateSubject(e: FormEvent) {
     e.preventDefault();
     setSubjectSaving(true);
+    setSubjectError(null);
     setError(null);
     setFeedback(null);
     try {
@@ -347,7 +354,12 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
         `Subject ${created.subject_name} (${created.subject_code}) added and selected for assignment.`
       );
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to add subject.');
+      const msg = err instanceof Error ? err.message : 'Failed to add subject.';
+      setSubjectError(
+        msg.includes('FORBIDDEN')
+          ? `${msg} If you are running on the live Google Apps Script backend, re-deploy GAS_BACKEND/MasterDataService.gs so College Controllers can create subjects.`
+          : msg
+      );
     } finally {
       setSubjectSaving(false);
     }
@@ -369,7 +381,7 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => setShowAddSubjectModal(true)}
+              onClick={openAddSubjectModal}
               className="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-800 hover:bg-slate-50 transition-colors whitespace-nowrap"
             >
               <BookOpen className="h-4 w-4 text-[#15803D]" />
@@ -652,7 +664,7 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
                   <label className="block text-xs font-medium text-slate-700">Subject</label>
                   <button
                     type="button"
-                    onClick={() => setShowAddSubjectModal(true)}
+                    onClick={openAddSubjectModal}
                     className="inline-flex items-center gap-1 text-xs font-semibold text-[#15803D] hover:underline"
                   >
                     <Plus className="h-3.5 w-3.5" />
@@ -1193,6 +1205,11 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
             </div>
 
             <form onSubmit={handleCreateSubject} className="mt-4 space-y-3">
+              {subjectError ? (
+                <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
+                  {subjectError}
+                </div>
+              ) : null}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">Subject Code *</label>

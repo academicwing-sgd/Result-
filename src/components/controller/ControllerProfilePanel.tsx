@@ -124,6 +124,13 @@ export function ControllerProfilePanel({ onNavigate }: ControllerProfilePanelPro
             </button>
             <button
               type="button"
+              onClick={() => onNavigate('academics')}
+              className="min-h-[40px] px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap"
+            >
+              Subjects &amp; Classes
+            </button>
+            <button
+              type="button"
               onClick={() => onNavigate('students')}
               className="min-h-[40px] px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap"
             >

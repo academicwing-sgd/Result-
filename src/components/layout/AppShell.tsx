@@ -61,7 +61,7 @@ export const ROLE_NAV_ITEMS: NavItem[] = [
     path: '/district/academics',
     label: 'Subjects & Classes',
     icon: <GraduationCap className="h-4 w-4" />,
-    roles: ['SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON'],
+    roles: ['SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON', 'COLLEGE_CONTROLLER'],
   },
   {
     id: 'examinations',

@@ -169,9 +169,11 @@ export function RoleDashboard({ user, activeNav, onSelectNav }: RoleDashboardPro
 
   if (
     activeNav === 'academics' &&
-    (user.role === 'SYSTEM_ADMIN' || user.role === 'DISTRICT_FOCAL_PERSON')
+    (user.role === 'SYSTEM_ADMIN' ||
+      user.role === 'DISTRICT_FOCAL_PERSON' ||
+      user.role === 'COLLEGE_CONTROLLER')
   ) {
-    return withSuspense(<SubjectsClassesPanel />);
+    return withSuspense(<SubjectsClassesPanel currentUser={user} />);
   }
 
   if (

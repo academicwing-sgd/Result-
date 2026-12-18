@@ -1,15 +1,26 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { BookOpen, Edit3, GraduationCap, Plus, Power, X } from 'lucide-react';
 import { apiClient } from '../../services/apiClient';
-import type { ClassRecord, SubjectRecord } from '../../types/domain';
+import type { AuthUser, ClassRecord, SubjectRecord } from '../../types/domain';
 
-export function SubjectsClassesPanel() {
+interface SubjectsClassesPanelProps {
+  currentUser?: AuthUser;
+}
+
+export function SubjectsClassesPanel({ currentUser }: SubjectsClassesPanelProps) {
+  const canManageDistrictCatalog =
+    !currentUser ||
+    currentUser.role === 'SYSTEM_ADMIN' ||
+    currentUser.role === 'DISTRICT_FOCAL_PERSON';
+
   const [classes, setClasses] = useState<ClassRecord[]>([]);
   const [subjects, setSubjects] = useState<SubjectRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<'CLASSES' | 'SUBJECTS'>('CLASSES');
+  const [activeTab, setActiveTab] = useState<'CLASSES' | 'SUBJECTS'>(
+    currentUser?.role === 'COLLEGE_CONTROLLER' ? 'SUBJECTS' : 'CLASSES'
+  );
 
   // Class create form
   const [showAddClass, setShowAddClass] = useState(false);
@@ -117,7 +128,12 @@ export function SubjectsClassesPanel() {
       setShowAddSubject(false);
       await loadData();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to save subject.');
+      const msg = err instanceof Error ? err.message : 'Failed to save subject.';
+      setError(
+        msg.includes('FORBIDDEN')
+          ? `${msg} If you are using the live Google Apps Script backend, re-deploy GAS_BACKEND/MasterDataService.gs so College Controllers can create subjects.`
+          : msg
+      );
     } finally {
       setSubjectSaving(false);
     }
@@ -170,9 +186,13 @@ export function SubjectsClassesPanel() {
       <div className="bg-white border border-slate-200 rounded-xl p-6">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-5 border-b border-slate-200">
           <div>
-            <h2 className="text-lg font-semibold text-slate-900">Subjects &amp; Classes Master Catalog</h2>
+            <h2 className="text-lg font-semibold text-slate-900">
+              {canManageDistrictCatalog ? 'Subjects & Classes Master Catalog' : 'Subjects & Classes Catalog'}
+            </h2>
             <p className="mt-1 text-sm text-slate-600">
-              Define District-wide First Year (HSSC-I) &amp; Second Year (HSSC-II) classes and standardized subjects.
+              {canManageDistrictCatalog
+                ? 'Define District-wide First Year (HSSC-I) & Second Year (HSSC-II) classes and standardized subjects.'
+                : 'Add standardized subjects for your college and review active District First Year (HSSC-I) & Second Year (HSSC-II) classes.'}
             </p>
           </div>
           <div className="inline-flex rounded-lg border border-slate-300 bg-slate-50 p-1 self-start">
@@ -211,22 +231,24 @@ export function SubjectsClassesPanel() {
           <div className="mt-5 space-y-5">
             <div className="flex items-center justify-between">
               <p className="text-xs text-slate-500">Intermediate academic classes grouped by year level.</p>
-              <button
-                type="button"
-                onClick={() => {
-                  setEditingClass(null);
-                  setClassCode('');
-                  setClassName('');
-                  setShowAddClass((v) => !v);
-                }}
-                className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg bg-[#0F294A] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#1a3d6b]"
-              >
-                {showAddClass ? <X className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
-                {showAddClass ? 'Cancel' : 'Add Class'}
-              </button>
+              {canManageDistrictCatalog ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingClass(null);
+                    setClassCode('');
+                    setClassName('');
+                    setShowAddClass((v) => !v);
+                  }}
+                  className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg bg-[#0F294A] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#1a3d6b]"
+                >
+                  {showAddClass ? <X className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
+                  {showAddClass ? 'Cancel' : 'Add Class'}
+                </button>
+              ) : null}
             </div>
 
-            {showAddClass ? (
+            {canManageDistrictCatalog && showAddClass ? (
               <form
                 onSubmit={handleSaveClass}
                 className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 border border-slate-200 rounded-lg p-4 bg-slate-50"
@@ -303,7 +325,9 @@ export function SubjectsClassesPanel() {
                       <th className="py-2.5 pr-4 font-semibold">Year</th>
                       <th className="py-2.5 pr-4 font-semibold">Program Group</th>
                       <th className="py-2.5 pr-4 font-semibold">Status</th>
-                      <th className="py-2.5 font-semibold text-right">Actions</th>
+                      {canManageDistrictCatalog ? (
+                        <th className="py-2.5 font-semibold text-right">Actions</th>
+                      ) : null}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -320,26 +344,28 @@ export function SubjectsClassesPanel() {
                             {c.is_active ? 'Active' : 'Inactive'}
                           </span>
                         </td>
-                        <td className="py-3 text-right whitespace-nowrap">
-                          <div className="inline-flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => startEditClass(c)}
-                              className="min-h-[34px] inline-flex items-center gap-1 rounded-md border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
-                            >
-                              <Edit3 className="h-3.5 w-3.5" />
-                              Edit
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => toggleClassStatus(c)}
-                              className="min-h-[34px] inline-flex items-center gap-1 rounded-md border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
-                            >
-                              <Power className="h-3.5 w-3.5" />
-                              {c.is_active ? 'Deactivate' : 'Activate'}
-                            </button>
-                          </div>
-                        </td>
+                        {canManageDistrictCatalog ? (
+                          <td className="py-3 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => startEditClass(c)}
+                                className="min-h-[34px] inline-flex items-center gap-1 rounded-md border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                              >
+                                <Edit3 className="h-3.5 w-3.5" />
+                                Edit
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => toggleClassStatus(c)}
+                                className="min-h-[34px] inline-flex items-center gap-1 rounded-md border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                              >
+                                <Power className="h-3.5 w-3.5" />
+                                {c.is_active ? 'Deactivate' : 'Activate'}
+                              </button>
+                            </div>
+                          </td>
+                        ) : null}
                       </tr>
                     ))}
                   </tbody>
@@ -467,7 +493,9 @@ export function SubjectsClassesPanel() {
                       <th className="py-2.5 pr-4 font-semibold">Max / Pass</th>
                       <th className="py-2.5 pr-4 font-semibold">Mode</th>
                       <th className="py-2.5 pr-4 font-semibold">Status</th>
-                      <th className="py-2.5 font-semibold text-right">Actions</th>
+                      {canManageDistrictCatalog ? (
+                        <th className="py-2.5 font-semibold text-right">Actions</th>
+                      ) : null}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -487,26 +515,28 @@ export function SubjectsClassesPanel() {
                             {s.is_active ? 'Active' : 'Inactive'}
                           </span>
                         </td>
-                        <td className="py-3 text-right whitespace-nowrap">
-                          <div className="inline-flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => startEditSubject(s)}
-                              className="min-h-[34px] inline-flex items-center gap-1 rounded-md border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
-                            >
-                              <Edit3 className="h-3.5 w-3.5" />
-                              Edit
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => toggleSubjectStatus(s)}
-                              className="min-h-[34px] inline-flex items-center gap-1 rounded-md border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
-                            >
-                              <Power className="h-3.5 w-3.5" />
-                              {s.is_active ? 'Deactivate' : 'Activate'}
-                            </button>
-                          </div>
-                        </td>
+                        {canManageDistrictCatalog ? (
+                          <td className="py-3 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => startEditSubject(s)}
+                                className="min-h-[34px] inline-flex items-center gap-1 rounded-md border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                              >
+                                <Edit3 className="h-3.5 w-3.5" />
+                                Edit
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => toggleSubjectStatus(s)}
+                                className="min-h-[34px] inline-flex items-center gap-1 rounded-md border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                              >
+                                <Power className="h-3.5 w-3.5" />
+                                {s.is_active ? 'Deactivate' : 'Activate'}
+                              </button>
+                            </div>
+                          </td>
+                        ) : null}
                       </tr>
                     ))}
                   </tbody>
