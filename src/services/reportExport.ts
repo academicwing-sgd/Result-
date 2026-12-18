@@ -1,5 +1,6 @@
 import type { jsPDF as JsPdfType } from 'jspdf';
 import type {
+  AnalyticsStudentResultRow,
   CollegeConsolidationReport,
   ComprehensiveAnalyticsReport,
   DistrictAnalyticsReport,
@@ -1495,6 +1496,286 @@ export async function exportComprehensiveReportPdf(
   const safeBase = reportTitle.replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 48);
   doc.save(`HED_Sargodha_${safeBase}.pdf`);
 }
+
+export interface StudentDmcCard {
+  key: string;
+  exam_id: string;
+  exam_title: string;
+  college_id: string;
+  college_name: string;
+  class_id: string;
+  class_name: string;
+  year_level: 1 | 2;
+  student_id: string;
+  roll_no: string;
+  student_name: string;
+  father_name: string;
+  subjects: AnalyticsStudentResultRow[];
+  total_max_marks: number;
+  total_obtained_marks: number;
+  percentage: number;
+  grade: string;
+  passed_count: number;
+  failed_count: number;
+  absent_count: number;
+  overall_status: 'PASS' | 'FAIL' | 'COMPARTMENT' | 'ABSENT';
+}
+
+function computeDmcGrade(pct: number, overallStatus: StudentDmcCard['overall_status']): string {
+  if (overallStatus !== 'PASS') return 'F';
+  if (pct >= 80) return 'A+';
+  if (pct >= 70) return 'A';
+  if (pct >= 60) return 'B';
+  if (pct >= 50) return 'C';
+  if (pct >= 40) return 'D';
+  if (pct >= 33) return 'E';
+  return 'F';
+}
+
+export function groupStudentDmcCards(rows: AnalyticsStudentResultRow[]): StudentDmcCard[] {
+  const map = new Map<string, AnalyticsStudentResultRow[]>();
+  for (const row of rows) {
+    const key = `${row.exam_id}::${row.college_id}::${row.class_id}::${row.student_id || row.roll_no}`;
+    const existing = map.get(key);
+    if (existing) {
+      existing.push(row);
+    } else {
+      map.set(key, [row]);
+    }
+  }
+
+  const cards: StudentDmcCard[] = [];
+  for (const [key, list] of map.entries()) {
+    const first = list[0];
+    const sortedSubjects = [...list].sort((a, b) =>
+      `${a.subject_code} ${a.subject_name}`.localeCompare(`${b.subject_code} ${b.subject_name}`)
+    );
+
+    let totalMax = 0;
+    let totalObtained = 0;
+    let passed = 0;
+    let failed = 0;
+    let absent = 0;
+
+    for (const s of sortedSubjects) {
+      totalMax += Number(s.max_marks || 0);
+      if (s.is_absent || s.computed_status === 'ABSENT') {
+        absent += 1;
+      } else {
+        totalObtained += Number(s.marks_obtained ?? 0);
+        if (s.computed_status === 'PASS') passed += 1;
+        else failed += 1;
+      }
+    }
+
+    const percentage = totalMax > 0 ? Number(((totalObtained / totalMax) * 100).toFixed(2)) : 0;
+    const overallStatus: StudentDmcCard['overall_status'] =
+      failed === 0 && absent === 0 && sortedSubjects.length > 0
+        ? 'PASS'
+        : passed === 0 && failed === 0 && absent > 0
+          ? 'ABSENT'
+          : passed > 0 && (failed > 0 || absent > 0)
+            ? 'COMPARTMENT'
+            : 'FAIL';
+
+    cards.push({
+      key,
+      exam_id: first.exam_id,
+      exam_title: first.exam_title,
+      college_id: first.college_id,
+      college_name: first.college_name,
+      class_id: first.class_id,
+      class_name: first.class_name,
+      year_level: first.year_level,
+      student_id: first.student_id,
+      roll_no: first.roll_no,
+      student_name: first.student_name,
+      father_name: first.father_name,
+      subjects: sortedSubjects,
+      total_max_marks: totalMax,
+      total_obtained_marks: Number(totalObtained.toFixed(2)),
+      percentage,
+      grade: computeDmcGrade(percentage, overallStatus),
+      passed_count: passed,
+      failed_count: failed,
+      absent_count: absent,
+      overall_status: overallStatus,
+    });
+  }
+
+  return cards.sort((a, b) => {
+    const clsCmp = a.class_name.localeCompare(b.class_name);
+    if (clsCmp !== 0) return clsCmp;
+    return a.roll_no.localeCompare(b.roll_no, undefined, { numeric: true });
+  });
+}
+
+export async function exportStudentDmcsPdf(
+  cards: StudentDmcCard[],
+  options: { issuedDate?: string; preparedBy?: string; batchLabel?: string } = {}
+): Promise<void> {
+  if (cards.length === 0) return;
+  const { jsPDF, autoTable } = await loadPdfDeps();
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'a4' });
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const issuedDate = options.issuedDate || new Date().toLocaleDateString('en-PK');
+
+  cards.forEach((card, idx) => {
+    if (idx > 0) {
+      doc.addPage();
+    }
+
+    // Outer official institutional border
+    doc.setDrawColor(15, 41, 74);
+    doc.setLineWidth(1.5);
+    doc.rect(22, 22, pageWidth - 44, pageHeight - 44);
+    doc.setDrawColor(21, 128, 61);
+    doc.setLineWidth(0.75);
+    doc.rect(26, 26, pageWidth - 52, pageHeight - 52);
+
+    // Header Banner
+    doc.setFillColor(15, 41, 74);
+    doc.rect(26, 26, pageWidth - 52, 68, 'F');
+    doc.setFillColor(21, 128, 61);
+    doc.rect(26, 94, pageWidth - 52, 4, 'F');
+
+    doc.setTextColor(255, 255, 255);
+    doc.setFontSize(12);
+    doc.text('HIGHER EDUCATION DEPARTMENT PUNJAB · DISTRICT SARGODHA', pageWidth / 2, 48, {
+      align: 'center',
+    });
+    doc.setFontSize(13.5);
+    doc.text('PROVISIONAL DETAILED MARKS CERTIFICATE (DMC)', pageWidth / 2, 67, {
+      align: 'center',
+    });
+    doc.setFontSize(9);
+    doc.setTextColor(226, 232, 240);
+    doc.text(`${card.exam_title} · Issued: ${issuedDate}`, pageWidth / 2, 83, {
+      align: 'center',
+    });
+
+    // Student & College Particulars Grid
+    autoTable(doc, {
+      startY: 112,
+      body: [
+        [
+          'Roll Number',
+          card.roll_no,
+          'Class / Year',
+          `${card.class_name} (${card.year_level === 2 ? 'HSSC-II' : 'HSSC-I'})`,
+        ],
+        ['Student Name', card.student_name, 'Father Name', card.father_name || '—'],
+        ['College', card.college_name || card.college_id, 'Examination', card.exam_title],
+      ],
+      styles: { fontSize: 9, cellPadding: 5.5, textColor: [15, 23, 42] },
+      columnStyles: {
+        0: { fontStyle: 'bold', fillColor: [241, 245, 249], cellWidth: 85 },
+        1: { fontStyle: 'bold', cellWidth: 165 },
+        2: { fontStyle: 'bold', fillColor: [241, 245, 249], cellWidth: 85 },
+        3: { cellWidth: pageWidth - 76 - 85 - 165 - 85 },
+      },
+      theme: 'grid',
+      margin: { left: 38, right: 38 },
+    });
+
+    const afterInfoY =
+      ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY || 180) + 14;
+
+    // Subject Marks Breakdown
+    autoTable(doc, {
+      startY: afterInfoY,
+      head: [['Sr.', 'Code', 'Subject Name', 'Max Marks', 'Pass Marks', 'Obtained', 'Status', 'Remarks']],
+      body: card.subjects.map((sub, sIdx) => [
+        String(sIdx + 1),
+        sub.subject_code || '—',
+        sub.subject_name,
+        String(sub.max_marks),
+        String(sub.pass_marks),
+        sub.is_absent ? 'ABSENT' : String(sub.marks_obtained ?? '—'),
+        sub.computed_status,
+        sub.teacher_remark || '—',
+      ]),
+      styles: { fontSize: 8.5, cellPadding: 5, textColor: [15, 23, 42] },
+      headStyles: { fillColor: [15, 41, 74], textColor: 255, fontStyle: 'bold' },
+      alternateRowStyles: { fillColor: [248, 250, 252] },
+      columnStyles: {
+        0: { halign: 'center', cellWidth: 26 },
+        1: { cellWidth: 56 },
+        3: { halign: 'right', cellWidth: 54 },
+        4: { halign: 'right', cellWidth: 56 },
+        5: { halign: 'right', fontStyle: 'bold', cellWidth: 56 },
+        6: { halign: 'center', fontStyle: 'bold', cellWidth: 56 },
+      },
+      theme: 'grid',
+      margin: { left: 38, right: 38, bottom: 140 },
+    });
+
+    const afterTableY =
+      ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY || 360) + 16;
+
+    // Aggregate Result Summary Box
+    const summaryY = Math.min(afterTableY, pageHeight - 170);
+    doc.setFillColor(248, 250, 252);
+    doc.setDrawColor(203, 213, 225);
+    doc.roundedRect(38, summaryY, pageWidth - 76, 56, 4, 4, 'FD');
+
+    doc.setFontSize(8.5);
+    doc.setTextColor(71, 85, 105);
+    doc.text('TOTAL MARKS', 52, summaryY + 19);
+    doc.text('PERCENTAGE', 200, summaryY + 19);
+    doc.text('GRADE', 320, summaryY + 19);
+    doc.text('OVERALL RESULT', 415, summaryY + 19);
+
+    doc.setFontSize(12);
+    doc.setTextColor(15, 41, 74);
+    doc.text(`${card.total_obtained_marks} / ${card.total_max_marks}`, 52, summaryY + 39);
+    doc.text(`${card.percentage.toFixed(2)}%`, 200, summaryY + 39);
+    doc.text(card.grade, 320, summaryY + 39);
+
+    if (card.overall_status === 'PASS') {
+      doc.setTextColor(21, 128, 61);
+    } else if (card.overall_status === 'ABSENT') {
+      doc.setTextColor(180, 83, 9);
+    } else {
+      doc.setTextColor(185, 28, 28);
+    }
+    doc.text(card.overall_status, 415, summaryY + 39);
+
+    // Verification Signatures Block near bottom
+    const sigY = pageHeight - 102;
+    const colW = (pageWidth - 96) / 3;
+    const labels = [
+      options.preparedBy ? `Prepared By: ${options.preparedBy}` : 'Prepared By (Exam Clerk)',
+      'College Controller of Examinations',
+      'Principal Signature & Official Stamp',
+    ];
+    labels.forEach((lbl, sIdx) => {
+      const x = 48 + sIdx * colW;
+      doc.setDrawColor(100, 116, 139);
+      doc.setLineWidth(0.7);
+      doc.line(x, sigY, x + colW - 22, sigY);
+      doc.setFontSize(8);
+      doc.setTextColor(51, 65, 85);
+      doc.text(lbl, x, sigY + 14);
+    });
+
+    // Footer inside border
+    doc.setFontSize(7.5);
+    doc.setTextColor(100, 116, 139);
+    doc.text('Designed by Saif Ullah Khan · HED Academic Wing, District Sargodha.', 38, pageHeight - 38);
+    doc.text(`DMC ${idx + 1} of ${cards.length}`, pageWidth - 38, pageHeight - 38, { align: 'right' });
+  });
+
+  if (cards.length === 1) {
+    const safeRoll = cards[0].roll_no.replace(/[^a-zA-Z0-9_-]+/g, '_');
+    doc.save(`HED_Sargodha_DMC_${safeRoll}.pdf`);
+  } else {
+    const safeBatch = (options.batchLabel || cards[0].class_name || 'Batch').replace(/[^a-zA-Z0-9_-]+/g, '_');
+    doc.save(`HED_Sargodha_Student_DMCs_${safeBatch}.pdf`);
+  }
+}
+
 
 
 

@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
-import { apiClient, setAuthToken } from '../services/apiClient';
+import { apiClient, getAuthToken, setAuthToken } from '../services/apiClient';
 import type { AuthUser, BootstrapStatus } from '../types/domain';
 
 interface AuthContextValue {
@@ -47,6 +47,7 @@ function saveBootstrapReadyHint(ready: boolean): void {
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const initialReadyHint = hasBootstrapReadyHint();
+  const hasStoredToken = Boolean(getAuthToken());
   const [user, setUser] = useState<AuthUser | null>(null);
   const [bootstrap, setBootstrap] = useState<BootstrapStatus | null>(() =>
     initialReadyHint
@@ -59,7 +60,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
       : null
   );
-  const [loading, setLoading] = useState(!initialReadyHint);
+  const [loading, setLoading] = useState(!initialReadyHint || hasStoredToken);
   const [error, setError] = useState<string | null>(null);
 
   const refreshBootstrap = useCallback(async () => {
@@ -71,13 +72,37 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } catch (err) {
       saveBootstrapReadyHint(false);
       setError(err instanceof Error ? err.message : 'Unable to reach examination server.');
-    } finally {
-      setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    refreshBootstrap();
+    let active = true;
+    const init = async () => {
+      const storedToken = getAuthToken();
+      if (storedToken) {
+        await Promise.allSettled([
+          refreshBootstrap(),
+          apiClient
+            .me()
+            .then((res) => {
+              if (active) setUser(res.user);
+            })
+            .catch(() => {
+              if (active) {
+                setAuthToken(null);
+                setUser(null);
+              }
+            }),
+        ]);
+      } else {
+        await refreshBootstrap();
+      }
+      if (active) setLoading(false);
+    };
+    void init();
+    return () => {
+      active = false;
+    };
   }, [refreshBootstrap]);
 
   const login = useCallback(

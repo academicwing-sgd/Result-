@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowDown,
   ArrowLeft,
   Bell,
   BookOpen,
@@ -109,7 +110,21 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
   const [submittingSheet, setSubmittingSheet] = useState(false);
   const [confirmSubmitOpen, setConfirmSubmitOpen] = useState(false);
 
-  const inputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  const desktopInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  const mobileInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+
+  const draftBackupKey = useMemo(() => {
+    if (!sheet) return null;
+    return `hed_teacher_unsaved_${sheet.exam.exam_id}_${sheet.assignment.assignment_id}`;
+  }, [sheet]);
+
+  const clearLocalDraftBackup = useCallback((examId: string, assignmentId: string) => {
+    try {
+      window.sessionStorage.removeItem(`hed_teacher_unsaved_${examId}_${assignmentId}`);
+    } catch {
+      // Ignore storage unavailability
+    }
+  }, []);
 
   const loadDashboard = useCallback(async () => {
     setLoadingDash(true);
@@ -129,7 +144,7 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
   }, [loadDashboard]);
 
   const hydrateDraftFromSheet = useCallback((loaded: TeacherMarkSheetResponse) => {
-    const rows: DraftRowState[] = loaded.students.map((st) => ({
+    const baseRows: DraftRowState[] = loaded.students.map((st) => ({
       student_id: st.student_id,
       roll_no: st.roll_no,
       registration_no: st.registration_no,
@@ -142,9 +157,36 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
       result_status: st.computed_status,
       teacher_remark: st.teacher_remark || '',
     }));
-    setDraftRows(rows);
-    setDirty(false);
+
+    let restoredUnsaved = false;
+    let finalRows = baseRows;
+    if (!loaded.submission.is_readonly) {
+      try {
+        const key = `hed_teacher_unsaved_${loaded.exam.exam_id}_${loaded.assignment.assignment_id}`;
+        const rawBackup = window.sessionStorage.getItem(key);
+        if (rawBackup) {
+          const parsed = JSON.parse(rawBackup) as {
+            entries?: Record<string, Pick<DraftRowState, 'marks_input' | 'is_absent' | 'result_status' | 'teacher_remark'>>;
+          };
+          if (parsed && parsed.entries) {
+            finalRows = baseRows.map((row) => {
+              const saved = parsed.entries![row.student_id];
+              return saved ? { ...row, ...saved } : row;
+            });
+            restoredUnsaved = true;
+          }
+        }
+      } catch {
+        // Ignore corrupt session backup
+      }
+    }
+
+    setDraftRows(finalRows);
+    setDirty(restoredUnsaved);
     setSheetError(null);
+    if (restoredUnsaved) {
+      setSheetNotice('Restored your unsaved marks edits from this tab session. Click Save Draft when ready.');
+    }
     setStudentSearch('');
     setStudentStatusFilter('ALL');
   }, []);
@@ -265,12 +307,14 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
 
   const updateMarksInput = (studentId: string, rawVal: string) => {
     if (!sheet || sheet.submission.is_readonly) return;
+    const sanitized = rawVal.replace(/[^0-9.]/g, '');
+    if (sanitized.split('.').length > 2) return;
     setDirty(true);
     setSheetNotice(null);
     setDraftRows((prev) =>
       prev.map((row) => {
         if (row.student_id !== studentId) return row;
-        const trimmed = rawVal.trim();
+        const trimmed = sanitized.trim();
         const num = Number(trimmed);
         let nextStatus: DraftRowState['result_status'] = 'PENDING';
         if (trimmed && Number.isFinite(num) && num >= 0 && num <= sheet.config.max_marks) {
@@ -278,7 +322,7 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
         }
         return {
           ...row,
-          marks_input: rawVal,
+          marks_input: sanitized,
           is_absent: false,
           result_status: nextStatus,
         };
@@ -353,7 +397,7 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
     });
   };
 
-  const handleSaveDraft = async () => {
+  const handleSaveDraft = useCallback(async () => {
     if (!sheet || Object.keys(rowValidationErrors).length > 0) return;
     setSavingDraft(true);
     setSheetError(null);
@@ -366,6 +410,7 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
         subject_id: sheet.assignment.subject_id,
         entries: buildPayloadEntries(),
       });
+      clearLocalDraftBackup(sheet.exam.exam_id, sheet.assignment.assignment_id);
       setDirty(false);
       setSheetNotice(
         `Draft saved (${res.stats.entered_count}/${res.stats.total_students} entered · Pass ${res.stats.pass_percentage}%).`
@@ -377,7 +422,8 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
     } finally {
       setSavingDraft(false);
     }
-  };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sheet, rowValidationErrors, draftRows, clearLocalDraftBackup, openMarkSheet, loadDashboard]);
 
   const handleSubmitSheet = async () => {
     if (!sheet || Object.keys(rowValidationErrors).length > 0) return;
@@ -392,6 +438,7 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
         subject_id: sheet.assignment.subject_id,
         entries: buildPayloadEntries(),
       });
+      clearLocalDraftBackup(sheet.exam.exam_id, sheet.assignment.assignment_id);
       setDirty(false);
       setConfirmSubmitOpen(false);
       setSheetNotice(
@@ -537,14 +584,94 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
     });
   }, [computeRowOutcome, draftRows, sheet, studentSearch, studentStatusFilter]);
 
-  const handleKeyNavigate = (currentIdx: number, direction: 'NEXT' | 'PREV') => {
-    const nextIdx = direction === 'NEXT' ? currentIdx + 1 : currentIdx - 1;
-    const nextRow = filteredDraftRows[nextIdx];
-    if (nextRow && inputRefs.current[nextRow.student_id]) {
-      inputRefs.current[nextRow.student_id]?.focus();
-      inputRefs.current[nextRow.student_id]?.select();
+  const focusStudentInput = useCallback((studentId: string) => {
+    const desktopEl = desktopInputRefs.current[studentId];
+    const mobileEl = mobileInputRefs.current[studentId];
+    const target =
+      desktopEl && desktopEl.offsetParent !== null
+        ? desktopEl
+        : mobileEl && mobileEl.offsetParent !== null
+          ? mobileEl
+          : desktopEl || mobileEl;
+    if (target) {
+      target.focus();
+      target.select();
+      target.scrollIntoView({ block: 'center', behavior: 'smooth' });
     }
-  };
+  }, []);
+
+  const handleKeyNavigate = useCallback(
+    (currentIdx: number, direction: 'NEXT' | 'PREV') => {
+      const step = direction === 'NEXT' ? 1 : -1;
+      for (let i = currentIdx + step; i >= 0 && i < filteredDraftRows.length; i += step) {
+        const candidate = filteredDraftRows[i];
+        if (!candidate.is_absent) {
+          focusStudentInput(candidate.student_id);
+          return;
+        }
+      }
+    },
+    [filteredDraftRows, focusStudentInput]
+  );
+
+  const handleJumpToNextPending = useCallback(() => {
+    if (!sheet) return;
+    const pendingRow = filteredDraftRows.find((r) => computeRowOutcome(r, sheet.config) === 'PENDING');
+    if (pendingRow) {
+      focusStudentInput(pendingRow.student_id);
+      return;
+    }
+    const anyPending = draftRows.find((r) => computeRowOutcome(r, sheet.config) === 'PENDING');
+    if (anyPending) {
+      setStudentSearch('');
+      setStudentStatusFilter('ALL');
+      requestAnimationFrame(() => focusStudentInput(anyPending.student_id));
+    }
+  }, [computeRowOutcome, draftRows, filteredDraftRows, focusStudentInput, sheet]);
+
+  // Persist unsaved edits locally in sessionStorage while dirty + warn on tab close + support Ctrl+S / Cmd+S
+  useEffect(() => {
+    if (!draftBackupKey || !sheet || sheet.submission.is_readonly) return;
+    if (!dirty) return;
+    try {
+      const entries: Record<string, Pick<DraftRowState, 'marks_input' | 'is_absent' | 'result_status' | 'teacher_remark'>> = {};
+      for (const row of draftRows) {
+        entries[row.student_id] = {
+          marks_input: row.marks_input,
+          is_absent: row.is_absent,
+          result_status: row.result_status,
+          teacher_remark: row.teacher_remark,
+        };
+      }
+      window.sessionStorage.setItem(draftBackupKey, JSON.stringify({ entries, savedAt: Date.now() }));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [dirty, draftBackupKey, draftRows, sheet]);
+
+  useEffect(() => {
+    if (!dirty || !sheet || sheet.submission.is_readonly) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [dirty, sheet]);
+
+  useEffect(() => {
+    if (viewMode !== 'results' || !sheet || sheet.submission.is_readonly) return;
+    const onKeyDown = (e: globalThis.KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        if (!savingDraft && !submittingSheet && Object.keys(rowValidationErrors).length === 0) {
+          void handleSaveDraft();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [viewMode, sheet, savingDraft, submittingSheet, rowValidationErrors, handleSaveDraft]);
 
   if (loadingDash && !dashboard) {
     return (
@@ -1017,6 +1144,17 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
                     </button>
                   ))}
 
+                  {!sheet.submission.is_readonly && liveStats.entered_count < liveStats.total_students ? (
+                    <button
+                      type="button"
+                      onClick={handleJumpToNextPending}
+                      className="min-h-[44px] px-3.5 rounded-lg border border-emerald-300 bg-emerald-50 text-xs font-semibold text-[#15803D] hover:bg-emerald-100 inline-flex items-center gap-1.5 whitespace-nowrap"
+                    >
+                      <ArrowDown className="h-4 w-4" />
+                      Next Pending
+                    </button>
+                  ) : null}
+
                   {!sheet.submission.is_readonly ? (
                     <button
                       type="button"
@@ -1032,6 +1170,15 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
                   ) : null}
                 </div>
               </div>
+
+              {!sheet.submission.is_readonly ? (
+                <p className="text-[11px] text-slate-500">
+                  Tip: Use <span className="font-mono font-semibold text-slate-700">Enter</span> or{' '}
+                  <span className="font-mono font-semibold text-slate-700">↓ / ↑</span> to move between students, press{' '}
+                  <span className="font-mono font-semibold text-slate-700">A</span> to mark Absent and advance, and{' '}
+                  <span className="font-mono font-semibold text-slate-700">Ctrl+S</span> to save draft.
+                </p>
+              ) : null}
 
               {bulkOpen && !sheet.submission.is_readonly ? (
                 <div className="rounded-xl border border-slate-300 bg-slate-50 p-4 space-y-3">
@@ -1084,7 +1231,7 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
               <>
                 {/* Mobile Android Card Layout (< md) */}
                 <div className="md:hidden space-y-3">
-                  {filteredDraftRows.map((row) => {
+                  {filteredDraftRows.map((row, idx) => {
                     const outcome = computeRowOutcome(row, sheet.config);
                     const err = rowValidationErrors[row.student_id];
                     return (
@@ -1096,7 +1243,9 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
                       >
                         <div className="flex items-start justify-between gap-3">
                           <div className="min-w-0">
-                            <p className="font-mono text-xs font-semibold text-[#0F294A]">Roll # {row.roll_no}</p>
+                            <p className="font-mono text-xs font-semibold text-[#0F294A]">
+                              #{idx + 1}/{filteredDraftRows.length} · Roll # {row.roll_no}
+                            </p>
                             <p className="text-sm font-semibold text-slate-900 truncate">{row.student_name}</p>
                             {row.father_name ? (
                               <p className="text-xs text-slate-500 truncate">S/O or D/O {row.father_name}</p>
@@ -1118,33 +1267,57 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
                         </div>
 
                         {sheet.config.grading_mode === 'MARKS' ? (
-                          <div className="flex items-center gap-2.5">
+                          <div className="flex items-center gap-2">
                             <input
-                              type="number"
+                              ref={(el) => {
+                                mobileInputRefs.current[row.student_id] = el;
+                              }}
+                              type="text"
                               inputMode="decimal"
-                              step="0.5"
-                              min={0}
-                              max={sheet.config.max_marks}
+                              enterKeyHint="next"
                               disabled={sheet.submission.is_readonly || row.is_absent}
                               value={row.is_absent ? '' : row.marks_input}
                               onChange={(e) => updateMarksInput(row.student_id, e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === 'ArrowDown') {
+                                  e.preventDefault();
+                                  handleKeyNavigate(idx, 'NEXT');
+                                } else if (e.key === 'ArrowUp') {
+                                  e.preventDefault();
+                                  handleKeyNavigate(idx, 'PREV');
+                                } else if (e.key === 'a' || e.key === 'A') {
+                                  e.preventDefault();
+                                  if (!row.is_absent) toggleAbsent(row.student_id);
+                                  requestAnimationFrame(() => handleKeyNavigate(idx, 'NEXT'));
+                                }
+                              }}
                               placeholder={row.is_absent ? 'Absent' : `0–${sheet.config.max_marks}`}
                               aria-label={`Marks for Roll ${row.roll_no}`}
-                              className="flex-1 min-h-[44px] rounded-lg border border-slate-300 bg-white px-3 text-base font-mono tabular-nums text-slate-900 disabled:bg-slate-100 disabled:text-slate-400"
+                              className="flex-1 min-w-0 min-h-[44px] rounded-lg border border-slate-300 bg-white px-3 text-base font-mono tabular-nums text-slate-900 disabled:bg-slate-100 disabled:text-slate-400"
                             />
                             <button
                               type="button"
                               disabled={sheet.submission.is_readonly}
                               onClick={() => toggleAbsent(row.student_id)}
                               aria-pressed={row.is_absent}
-                              className={`min-h-[44px] px-4 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                              className={`min-h-[44px] px-3 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
                                 row.is_absent
                                   ? 'bg-amber-600 text-white'
                                   : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
                               } disabled:opacity-60`}
                             >
-                              {row.is_absent ? 'Marked Absent' : 'Absent'}
+                              {row.is_absent ? 'Absent ✓' : 'Absent'}
                             </button>
+                            {idx < filteredDraftRows.length - 1 ? (
+                              <button
+                                type="button"
+                                onClick={() => handleKeyNavigate(idx, 'NEXT')}
+                                aria-label="Focus next student"
+                                className="min-h-[44px] px-3 rounded-lg border border-slate-300 bg-slate-50 text-xs font-semibold text-[#0F294A] whitespace-nowrap"
+                              >
+                                Next ↓
+                              </button>
+                            ) : null}
                           </div>
                         ) : (
                           <div className="grid grid-cols-3 gap-2">
@@ -1229,12 +1402,11 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
                                   <div className="space-y-1">
                                     <input
                                       ref={(el) => {
-                                        inputRefs.current[row.student_id] = el;
+                                        desktopInputRefs.current[row.student_id] = el;
                                       }}
-                                      type="number"
-                                      step="0.5"
-                                      min={0}
-                                      max={sheet.config.max_marks}
+                                      type="text"
+                                      inputMode="decimal"
+                                      enterKeyHint="next"
                                       disabled={sheet.submission.is_readonly || row.is_absent}
                                       value={row.is_absent ? '' : row.marks_input}
                                       onChange={(e) => updateMarksInput(row.student_id, e.target.value)}
@@ -1245,6 +1417,10 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
                                         } else if (e.key === 'ArrowUp') {
                                           e.preventDefault();
                                           handleKeyNavigate(idx, 'PREV');
+                                        } else if (e.key === 'a' || e.key === 'A') {
+                                          e.preventDefault();
+                                          if (!row.is_absent) toggleAbsent(row.student_id);
+                                          requestAnimationFrame(() => handleKeyNavigate(idx, 'NEXT'));
                                         }
                                       }}
                                       placeholder={row.is_absent ? 'Absent' : `0–${sheet.config.max_marks}`}

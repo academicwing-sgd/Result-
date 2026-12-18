@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   CheckCircle2,
   ChevronLeft,
@@ -7,6 +7,8 @@ import {
   Eye,
   FileText,
   History,
+  Printer,
+  Search,
   Send,
   ShieldCheck,
   X,
@@ -16,6 +18,9 @@ import {
   buildCollegeConsolidationPdfBlobUrl,
   exportCollegeConsolidationExcel,
   exportCollegeConsolidationPdf,
+  exportStudentDmcsPdf,
+  groupStudentDmcCards,
+  type StudentDmcCard,
 } from '../../services/reportExport';
 import type {
   CollegeConsolidationReport,
@@ -149,6 +154,14 @@ export function ControllerConsolidationPanel() {
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
 
+  // Printable Student DMC Modal state
+  const [dmcModalOpen, setDmcModalOpen] = useState(false);
+  const [dmcLoading, setDmcLoading] = useState(false);
+  const [dmcCards, setDmcCards] = useState<StudentDmcCard[]>([]);
+  const [dmcClassFilter, setDmcClassFilter] = useState('');
+  const [dmcSearch, setDmcSearch] = useState('');
+  const [dmcExporting, setDmcExporting] = useState(false);
+
   async function loadConsolidation(examId?: string) {
     setLoading(true);
     try {
@@ -241,6 +254,70 @@ export function ControllerConsolidationPanel() {
     }
   }
 
+  async function openDmcModal() {
+    if (!report?.exam) return;
+    setDmcModalOpen(true);
+    setDmcLoading(true);
+    setDmcClassFilter('');
+    setDmcSearch('');
+    try {
+      const analytics = await apiClient.getAnalyticsReport({ exam_id: report.exam.exam_id });
+      setDmcCards(groupStudentDmcCards(analytics.student_results));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to load student result cards.');
+      setDmcCards([]);
+    } finally {
+      setDmcLoading(false);
+    }
+  }
+
+  const dmcClassOptions = useMemo(() => {
+    const names = new Set<string>();
+    dmcCards.forEach((c) => {
+      if (c.class_name) names.add(c.class_name);
+    });
+    return Array.from(names).sort((a, b) => a.localeCompare(b));
+  }, [dmcCards]);
+
+  const filteredDmcCards = useMemo(() => {
+    const q = dmcSearch.trim().toLowerCase();
+    return dmcCards.filter((card) => {
+      if (dmcClassFilter && card.class_name !== dmcClassFilter) return false;
+      if (!q) return true;
+      return (
+        card.roll_no.toLowerCase().includes(q) ||
+        card.student_name.toLowerCase().includes(q) ||
+        card.father_name.toLowerCase().includes(q) ||
+        card.class_name.toLowerCase().includes(q)
+      );
+    });
+  }, [dmcCards, dmcClassFilter, dmcSearch]);
+
+  async function handlePrintDmcs(cards: StudentDmcCard[]) {
+    if (cards.length === 0 || !report?.exam) return;
+    setDmcExporting(true);
+    try {
+      await exportStudentDmcsPdf(cards, {
+        issuedDate: reportDate,
+        batchLabel: dmcClassFilter || report.exam.exam_code || 'College',
+      });
+      apiClient
+        .logReportExport({
+          format: 'PDF',
+          report_title:
+            cards.length === 1
+              ? `Controller Student DMC (${cards[0].roll_no})`
+              : `Controller Student DMCs (${cards.length} students)`,
+          exam_id: report.exam.exam_id,
+        })
+        .catch(() => {});
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to export Student DMC PDF.');
+    } finally {
+      setDmcExporting(false);
+    }
+  }
+
   const latestSub = report?.latest_submission || null;
   const currentWorkflowStatus =
     report?.workflow_status || latestSub?.workflow_status || 'NOT_SUBMITTED';
@@ -321,6 +398,15 @@ export function ControllerConsolidationPanel() {
             >
               <FileText className="h-4 w-4" />
               PDF
+            </button>
+            <button
+              type="button"
+              disabled={!report?.exam}
+              onClick={() => void openDmcModal()}
+              className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#15803D] bg-emerald-50 text-xs font-semibold text-[#15803D] hover:bg-emerald-100 disabled:opacity-50"
+            >
+              <Printer className="h-4 w-4" />
+              Student DMCs
             </button>
           </div>
         </div>
@@ -1002,6 +1088,150 @@ export function ControllerConsolidationPanel() {
                   </button>
                 ) : null}
               </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Printable Student DMC Cards Modal */}
+      {dmcModalOpen && report ? (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-5xl max-h-[92vh] flex flex-col">
+            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-4">
+              <div>
+                <h3 className="text-base font-semibold text-slate-900">
+                  Printable Student Result Cards (DMCs)
+                </h3>
+                <p className="text-xs text-slate-500">
+                  {report.college.college_name} · {report.exam?.exam_title} · Issue Date: {reportDate}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDmcModalOpen(false)}
+                aria-label="Close student DMCs modal"
+                className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg hover:bg-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="px-6 py-3 bg-slate-50 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2 flex-1">
+                <div className="relative w-full sm:w-64">
+                  <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={dmcSearch}
+                    onChange={(e) => setDmcSearch(e.target.value)}
+                    placeholder="Search roll no or student name..."
+                    className="w-full min-h-[40px] pl-9 pr-3 rounded-lg border border-slate-300 bg-white text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#0F294A]"
+                  />
+                </div>
+                <select
+                  aria-label="Filter DMCs by class"
+                  value={dmcClassFilter}
+                  onChange={(e) => setDmcClassFilter(e.target.value)}
+                  className="min-h-[40px] px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs text-slate-800"
+                >
+                  <option value="">All Classes ({dmcCards.length} students)</option>
+                  {dmcClassOptions.map((cls) => (
+                    <option key={cls} value={cls}>
+                      {cls}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <button
+                type="button"
+                disabled={dmcLoading || filteredDmcCards.length === 0 || dmcExporting}
+                onClick={() => void handlePrintDmcs(filteredDmcCards.slice(0, 250))}
+                className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#15803D] text-xs font-semibold text-white hover:bg-[#166534] disabled:opacity-50 shrink-0"
+              >
+                <Printer className="h-4 w-4" />
+                {dmcExporting
+                  ? 'Generating PDF...'
+                  : `Print All Filtered DMCs (${Math.min(filteredDmcCards.length, 250)})`}
+              </button>
+            </div>
+
+            <div className="p-6 overflow-y-auto flex-1">
+              {dmcLoading ? (
+                <div className="py-10 text-center text-sm text-slate-500">
+                  Compiling student result cards from examination marks...
+                </div>
+              ) : filteredDmcCards.length === 0 ? (
+                <div className="py-10 text-center text-sm text-slate-500">
+                  No student marks records found for this examination or filter.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="border-b border-slate-200 bg-slate-50 text-slate-600 uppercase tracking-wider text-[11px]">
+                        <th className="py-2.5 px-3 font-semibold">Roll No</th>
+                        <th className="py-2.5 px-3 font-semibold">Student &amp; Father Name</th>
+                        <th className="py-2.5 px-3 font-semibold">Class</th>
+                        <th className="py-2.5 px-3 font-semibold text-right">Subjects</th>
+                        <th className="py-2.5 px-3 font-semibold text-right">Total Marks</th>
+                        <th className="py-2.5 px-3 font-semibold text-right">% / Grade</th>
+                        <th className="py-2.5 px-3 font-semibold">Result</th>
+                        <th className="py-2.5 px-3 font-semibold text-right">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {filteredDmcCards.slice(0, 250).map((card) => (
+                        <tr key={card.key} className="hover:bg-slate-50">
+                          <td className="py-2.5 px-3 font-mono font-semibold text-slate-900">
+                            {card.roll_no}
+                          </td>
+                          <td className="py-2.5 px-3 font-medium text-slate-900">
+                            {card.student_name}
+                            {card.father_name ? (
+                              <span className="block text-[11px] text-slate-500">S/O {card.father_name}</span>
+                            ) : null}
+                          </td>
+                          <td className="py-2.5 px-3 text-slate-700">{card.class_name}</td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700">
+                            {card.subjects.length}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-slate-900">
+                            {card.total_obtained_marks} / {card.total_max_marks}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-[#0F294A]">
+                            {card.percentage.toFixed(1)}% ({card.grade})
+                          </td>
+                          <td className="py-2.5 px-3">
+                            <span
+                              className={`inline-block px-2 py-0.5 rounded font-mono text-[11px] font-semibold ${
+                                card.overall_status === 'PASS'
+                                  ? 'bg-emerald-50 text-[#15803D]'
+                                  : card.overall_status === 'ABSENT'
+                                    ? 'bg-amber-50 text-amber-800'
+                                    : 'bg-red-50 text-red-700'
+                              }`}
+                            >
+                              {card.overall_status}
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-3 text-right">
+                            <button
+                              type="button"
+                              disabled={dmcExporting}
+                              onClick={() => void handlePrintDmcs([card])}
+                              className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[#0F294A] bg-white text-[11px] font-semibold text-[#0F294A] hover:bg-slate-50 disabled:opacity-50"
+                            >
+                              <Printer className="h-3 w-3" />
+                              Print DMC
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
           </div>
         </div>

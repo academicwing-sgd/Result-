@@ -55,6 +55,7 @@ function PortalRouter() {
 
   // Role-based redirection & protected hash route enforcement
   useEffect(() => {
+    if (loading) return;
     if (!user) {
       window.location.hash = '#/login';
       return;

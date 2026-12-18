@@ -49,8 +49,19 @@ import type {
   WorkflowAuditTrailItem,
 } from '../types/domain';
 
-// Session token is strictly held in memory (never localStorage or sessionStorage).
-let memoryToken: string | null = null;
+const SESSION_TOKEN_STORAGE_KEY = 'hed_sargodha_session_token';
+
+function readStoredSessionToken(): string | null {
+  try {
+    const token = window.sessionStorage.getItem(SESSION_TOKEN_STORAGE_KEY);
+    return token && token.trim() ? token : null;
+  } catch {
+    return null;
+  }
+}
+
+// Session token is held in memory and mirrored in sessionStorage so page refreshes keep the active tab signed in.
+let memoryToken: string | null = readStoredSessionToken();
 
 interface CachedGetEntry {
   expiresAt: number;
@@ -240,6 +251,15 @@ export function setAuthToken(token: string | null): void {
     inFlightGetRequests.clear();
   }
   memoryToken = token;
+  try {
+    if (token) {
+      window.sessionStorage.setItem(SESSION_TOKEN_STORAGE_KEY, token);
+    } else {
+      window.sessionStorage.removeItem(SESSION_TOKEN_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage unavailability
+  }
 }
 
 export function getAuthToken(): string | null {

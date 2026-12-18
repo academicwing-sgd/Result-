@@ -4,6 +4,7 @@ import {
   FileSpreadsheet,
   FileText,
   Filter,
+  Printer,
   RefreshCw,
   RotateCcw,
   Search,
@@ -12,6 +13,9 @@ import { apiClient } from '../../services/apiClient';
 import {
   exportComprehensiveReportExcel,
   exportComprehensiveReportPdf,
+  exportStudentDmcsPdf,
+  groupStudentDmcCards,
+  type StudentDmcCard,
 } from '../../services/reportExport';
 import type {
   AnalyticsReportFilterInput,
@@ -43,6 +47,8 @@ export function ReportsAnalyticsPanel({ user }: ReportsAnalyticsPanelProps) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [studentSearch, setStudentSearch] = useState('');
+  const [studentViewMode, setStudentViewMode] = useState<'dmc' | 'rows'>('dmc');
+  const [dmcExporting, setDmcExporting] = useState(false);
 
   const defaultTab: ReportTabId =
     user.role === 'TEACHER'
@@ -74,7 +80,7 @@ export function ReportsAnalyticsPanel({ user }: ReportsAnalyticsPanelProps) {
     if (user.role === 'TEACHER') {
       return [
         { id: 'overview', label: 'Subject Pass/Fail Stats' },
-        { id: 'students', label: 'Individual Student Marks' },
+        { id: 'students', label: 'Student Marks & DMCs' },
         { id: 'history', label: 'Submission History' },
       ];
     }
@@ -84,7 +90,7 @@ export function ReportsAnalyticsPanel({ user }: ReportsAnalyticsPanelProps) {
         { id: 'first-year', label: 'First Year Report' },
         { id: 'second-year', label: 'Second Year Report' },
         { id: 'teachers', label: 'Teacher Progress' },
-        { id: 'students', label: 'Student Marks' },
+        { id: 'students', label: 'Student Marks & DMCs' },
         { id: 'forms', label: 'Forms & Pending Data' },
       ];
     }
@@ -92,6 +98,7 @@ export function ReportsAnalyticsPanel({ user }: ReportsAnalyticsPanelProps) {
       { id: 'colleges', label: 'All-College Consolidated & Rankings' },
       { id: 'overview', label: 'First vs Second Year' },
       { id: 'subjects', label: 'Subject Performance' },
+      { id: 'students', label: 'Student Marks & DMCs' },
       { id: 'monitoring', label: 'Submission Monitoring & Pending' },
       { id: 'history', label: 'Examination History' },
       { id: 'forms', label: 'District Form Statistics' },
@@ -110,6 +117,33 @@ export function ReportsAnalyticsPanel({ user }: ReportsAnalyticsPanelProps) {
         s.class_name.toLowerCase().includes(q)
     );
   }, [report, studentSearch]);
+
+  const dmcCards = useMemo(() => groupStudentDmcCards(filteredStudents), [filteredStudents]);
+
+  const handleExportDmcCards = async (cards: StudentDmcCard[]) => {
+    if (cards.length === 0 || !report) return;
+    setDmcExporting(true);
+    try {
+      await exportStudentDmcsPdf(cards, {
+        preparedBy: user.full_name,
+        batchLabel: report.selected_exam?.exam_code || 'Filtered',
+      });
+      apiClient
+        .logReportExport({
+          format: 'PDF',
+          report_title:
+            cards.length === 1
+              ? `Student DMC (${cards[0].roll_no})`
+              : `Student DMCs Batch (${cards.length} students)`,
+          exam_id: report.selected_exam?.exam_id || 'ALL',
+        })
+        .catch(() => {});
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to generate Student DMC PDF.');
+    } finally {
+      setDmcExporting(false);
+    }
+  };
 
   const barChartItems = useMemo(() => {
     if (!report) return [];
@@ -777,11 +811,11 @@ export function ReportsAnalyticsPanel({ user }: ReportsAnalyticsPanelProps) {
                 )
               ) : null}
 
-              {/* TEACHER / CONTROLLER: Individual Student Marks */}
+              {/* Individual Student Marks & Printable DMC Cards */}
               {activeTab === 'students' ? (
                 <div className="space-y-4">
-                  <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-                    <div className="relative w-full sm:w-80">
+                  <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+                    <div className="relative w-full lg:w-80">
                       <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                       <input
                         type="text"
@@ -791,72 +825,189 @@ export function ReportsAnalyticsPanel({ user }: ReportsAnalyticsPanelProps) {
                         className="w-full min-h-[44px] pl-9 pr-3 rounded-lg border border-slate-300 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#0F294A]"
                       />
                     </div>
-                    <p className="text-xs text-slate-500 font-mono tabular-nums">
-                      Showing {filteredStudents.length} student entry record(s)
-                    </p>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-1">
+                        <button
+                          type="button"
+                          onClick={() => setStudentViewMode('dmc')}
+                          className={`min-h-[34px] px-3 py-1 rounded-md text-xs font-semibold transition-colors ${
+                            studentViewMode === 'dmc'
+                              ? 'bg-white text-[#0F294A] shadow-xs border border-slate-200'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          Student DMC Cards ({dmcCards.length})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setStudentViewMode('rows')}
+                          className={`min-h-[34px] px-3 py-1 rounded-md text-xs font-semibold transition-colors ${
+                            studentViewMode === 'rows'
+                              ? 'bg-white text-[#0F294A] shadow-xs border border-slate-200'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          Subject Rows ({filteredStudents.length})
+                        </button>
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={dmcCards.length === 0 || dmcExporting}
+                        onClick={() => void handleExportDmcCards(dmcCards.slice(0, 250))}
+                        className="min-h-[44px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#15803D] text-xs font-semibold text-white hover:bg-[#166534] disabled:opacity-50"
+                      >
+                        <Printer className="h-3.5 w-3.5" />
+                        {dmcExporting
+                          ? 'Generating PDF...'
+                          : `Print All Filtered DMCs (${Math.min(dmcCards.length, 250)})`}
+                      </button>
+                    </div>
                   </div>
 
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left border-collapse text-xs">
-                      <thead>
-                        <tr className="border-b border-slate-200 bg-slate-50 text-slate-600 uppercase tracking-wider text-[11px]">
-                          <th className="py-3 px-3 font-semibold">Roll No</th>
-                          <th className="py-3 px-3 font-semibold">Student Name</th>
-                          <th className="py-3 px-3 font-semibold">Class</th>
-                          <th className="py-3 px-3 font-semibold">Subject</th>
-                          <th className="py-3 px-3 font-semibold text-right">Marks</th>
-                          <th className="py-3 px-3 font-semibold text-right">Max</th>
-                          <th className="py-3 px-3 font-semibold">Result</th>
-                          <th className="py-3 px-3 font-semibold">Submission</th>
-                          <th className="py-3 px-3 font-semibold">Remark</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {filteredStudents.length === 0 ? (
-                          <tr>
-                            <td colSpan={9} className="py-8 text-center text-slate-500">
-                              No student marks entries match the current filters.
-                            </td>
+                  {studentViewMode === 'dmc' ? (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left border-collapse text-xs">
+                        <thead>
+                          <tr className="border-b border-slate-200 bg-slate-50 text-slate-600 uppercase tracking-wider text-[11px]">
+                            <th className="py-3 px-3 font-semibold">Roll No</th>
+                            <th className="py-3 px-3 font-semibold">Student &amp; Father Name</th>
+                            <th className="py-3 px-3 font-semibold">Class &amp; Exam</th>
+                            <th className="py-3 px-3 font-semibold text-right">Subjects</th>
+                            <th className="py-3 px-3 font-semibold text-right">Total Marks</th>
+                            <th className="py-3 px-3 font-semibold text-right">% / Grade</th>
+                            <th className="py-3 px-3 font-semibold">Result</th>
+                            <th className="py-3 px-3 font-semibold text-right">Action</th>
                           </tr>
-                        ) : (
-                          filteredStudents.slice(0, 250).map((r) => (
-                            <tr key={r.result_id} className="hover:bg-slate-50">
-                              <td className="py-2.5 px-3 font-mono font-semibold text-slate-900">{r.roll_no}</td>
-                              <td className="py-2.5 px-3 font-medium text-slate-900">
-                                {r.student_name}
-                                {r.father_name ? (
-                                  <span className="block text-[11px] text-slate-500">S/O {r.father_name}</span>
-                                ) : null}
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {dmcCards.length === 0 ? (
+                            <tr>
+                              <td colSpan={8} className="py-8 text-center text-slate-500">
+                                No student result records match the current filters.
                               </td>
-                              <td className="py-2.5 px-3 text-slate-600">{r.class_name}</td>
-                              <td className="py-2.5 px-3 text-slate-700">{r.subject_name}</td>
-                              <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold">
-                                {r.is_absent ? 'ABSENT' : r.marks_obtained ?? '—'}
-                              </td>
-                              <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-500">
-                                {r.max_marks}
-                              </td>
-                              <td
-                                className={`py-2.5 px-3 font-mono font-semibold ${
-                                  r.computed_status === 'PASS'
-                                    ? 'text-[#15803D]'
-                                    : r.computed_status === 'ABSENT'
-                                      ? 'text-amber-700'
-                                      : 'text-red-700'
-                                }`}
-                              >
-                                {r.computed_status}
-                              </td>
-                              <td className="py-2.5 px-3 font-mono text-[11px] text-slate-600">
-                                {r.submission_status}
-                              </td>
-                              <td className="py-2.5 px-3 text-slate-600">{r.teacher_remark || '—'}</td>
                             </tr>
-                          ))
-                        )}
-                      </tbody>
-                    </table>
-                  </div>
+                          ) : (
+                            dmcCards.slice(0, 250).map((card) => (
+                              <tr key={card.key} className="hover:bg-slate-50">
+                                <td className="py-2.5 px-3 font-mono font-semibold text-slate-900">
+                                  {card.roll_no}
+                                </td>
+                                <td className="py-2.5 px-3 font-medium text-slate-900">
+                                  {card.student_name}
+                                  {card.father_name ? (
+                                    <span className="block text-[11px] text-slate-500">S/O {card.father_name}</span>
+                                  ) : null}
+                                </td>
+                                <td className="py-2.5 px-3 text-slate-700">
+                                  <span className="font-medium">{card.class_name}</span>
+                                  <span className="block text-[11px] text-slate-500">
+                                    {card.exam_title}
+                                  </span>
+                                </td>
+                                <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700">
+                                  {card.subjects.length}
+                                </td>
+                                <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-slate-900">
+                                  {card.total_obtained_marks} / {card.total_max_marks}
+                                </td>
+                                <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-[#0F294A]">
+                                  {card.percentage.toFixed(1)}% ({card.grade})
+                                </td>
+                                <td className="py-2.5 px-3">
+                                  <span
+                                    className={`inline-block px-2 py-0.5 rounded font-mono text-[11px] font-semibold ${
+                                      card.overall_status === 'PASS'
+                                        ? 'bg-emerald-50 text-[#15803D]'
+                                        : card.overall_status === 'ABSENT'
+                                          ? 'bg-amber-50 text-amber-800'
+                                          : 'bg-red-50 text-red-700'
+                                    }`}
+                                  >
+                                    {card.overall_status}
+                                  </span>
+                                </td>
+                                <td className="py-2.5 px-3 text-right">
+                                  <button
+                                    type="button"
+                                    disabled={dmcExporting}
+                                    onClick={() => void handleExportDmcCards([card])}
+                                    className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[#0F294A] bg-white text-[11px] font-semibold text-[#0F294A] hover:bg-slate-50 disabled:opacity-50"
+                                  >
+                                    <Printer className="h-3 w-3" />
+                                    Print DMC
+                                  </button>
+                                </td>
+                              </tr>
+                            ))
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left border-collapse text-xs">
+                        <thead>
+                          <tr className="border-b border-slate-200 bg-slate-50 text-slate-600 uppercase tracking-wider text-[11px]">
+                            <th className="py-3 px-3 font-semibold">Roll No</th>
+                            <th className="py-3 px-3 font-semibold">Student Name</th>
+                            <th className="py-3 px-3 font-semibold">Class</th>
+                            <th className="py-3 px-3 font-semibold">Subject</th>
+                            <th className="py-3 px-3 font-semibold text-right">Marks</th>
+                            <th className="py-3 px-3 font-semibold text-right">Max</th>
+                            <th className="py-3 px-3 font-semibold">Result</th>
+                            <th className="py-3 px-3 font-semibold">Submission</th>
+                            <th className="py-3 px-3 font-semibold">Remark</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {filteredStudents.length === 0 ? (
+                            <tr>
+                              <td colSpan={9} className="py-8 text-center text-slate-500">
+                                No student marks entries match the current filters.
+                              </td>
+                            </tr>
+                          ) : (
+                            filteredStudents.slice(0, 250).map((r) => (
+                              <tr key={r.result_id} className="hover:bg-slate-50">
+                                <td className="py-2.5 px-3 font-mono font-semibold text-slate-900">{r.roll_no}</td>
+                                <td className="py-2.5 px-3 font-medium text-slate-900">
+                                  {r.student_name}
+                                  {r.father_name ? (
+                                    <span className="block text-[11px] text-slate-500">S/O {r.father_name}</span>
+                                  ) : null}
+                                </td>
+                                <td className="py-2.5 px-3 text-slate-600">{r.class_name}</td>
+                                <td className="py-2.5 px-3 text-slate-700">{r.subject_name}</td>
+                                <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold">
+                                  {r.is_absent ? 'ABSENT' : r.marks_obtained ?? '—'}
+                                </td>
+                                <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-500">
+                                  {r.max_marks}
+                                </td>
+                                <td
+                                  className={`py-2.5 px-3 font-mono font-semibold ${
+                                    r.computed_status === 'PASS'
+                                      ? 'text-[#15803D]'
+                                      : r.computed_status === 'ABSENT'
+                                        ? 'text-amber-700'
+                                        : 'text-red-700'
+                                  }`}
+                                >
+                                  {r.computed_status}
+                                </td>
+                                <td className="py-2.5 px-3 font-mono text-[11px] text-slate-600">
+                                  {r.submission_status}
+                                </td>
+                                <td className="py-2.5 px-3 text-slate-600">{r.teacher_remark || '—'}</td>
+                              </tr>
+                            ))
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
                 </div>
               ) : null}
 
