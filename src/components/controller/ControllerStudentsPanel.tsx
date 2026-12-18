@@ -6,6 +6,7 @@ import {
   FileSpreadsheet,
   History,
   Plus,
+  Printer,
   Search,
   Upload,
   X,
@@ -14,9 +15,17 @@ import { apiClient } from '../../services/apiClient';
 import {
   downloadStudentImportTemplateExcel,
   exportCollegeStudentsExcel,
+  exportRollNumberSlipsPdf,
   parseSpreadsheetBuffer,
 } from '../../services/reportExport';
-import type { AuthUser, ClassRecord, ImportLogRecord, StudentRecord, SubjectRecord } from '../../types/domain';
+import type {
+  AuthUser,
+  ClassRecord,
+  ExaminationRecord,
+  ImportLogRecord,
+  StudentRecord,
+  SubjectRecord,
+} from '../../types/domain';
 
 interface ControllerStudentsPanelProps {
   currentUser: AuthUser;
@@ -38,6 +47,9 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
   const [students, setStudents] = useState<StudentRecord[]>([]);
   const [classes, setClasses] = useState<ClassRecord[]>([]);
   const [subjects, setSubjects] = useState<SubjectRecord[]>([]);
+  const [exams, setExams] = useState<ExaminationRecord[]>([]);
+  const [selectedSlipExamId, setSelectedSlipExamId] = useState('');
+  const [exportingSlips, setExportingSlips] = useState(false);
   const [importLogs, setImportLogs] = useState<ImportLogRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -74,16 +86,22 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
   async function loadAll() {
     setLoading(true);
     try {
-      const [sList, cList, subList, logList] = await Promise.all([
+      const [sList, cList, subList, logList, examList] = await Promise.all([
         apiClient.listCollegeStudents({ include_inactive: includeInactive }),
         apiClient.listClasses(),
         apiClient.listSubjects(),
         apiClient.listCollegeImports(),
+        apiClient.listExaminations().catch(() => [] as ExaminationRecord[]),
       ]);
       setStudents(sList);
       setClasses(cList);
       setSubjects(subList);
       setImportLogs(logList);
+      setExams(examList);
+      if (!selectedSlipExamId && examList.length > 0) {
+        const activeExam = examList.find((ex) => ex.status === 'ACTIVE') || examList[0];
+        setSelectedSlipExamId(activeExam.exam_id);
+      }
       setError(null);
       if (!studentForm.class_id && cList.length > 0) {
         setStudentForm((p) => ({ ...p, class_id: cList[0].class_id }));
@@ -330,6 +348,89 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
       setError(err instanceof Error ? err.message : 'Student import failed.');
     } finally {
       setImporting(false);
+    }
+  }
+
+  async function handleExportRollSlips() {
+    const activeBatch = filteredStudents.filter((s) => s.is_active);
+    if (activeBatch.length === 0) {
+      setError('No active students match the current class filter for Roll Number Slips.');
+      return;
+    }
+    setExportingSlips(true);
+    setError(null);
+    try {
+      const selectedExam = exams.find((ex) => ex.exam_id === selectedSlipExamId) || exams[0] || null;
+      const activeCatalogSubjects = subjects.filter((s) => s.is_active);
+
+      const slipStudents = activeBatch.map((st) => {
+        const examSubjectsForClass = selectedExam
+          ? selectedExam.subjects.filter((es) => es.is_enabled && es.class_id === st.class_id)
+          : [];
+
+        const resolvedSubjects =
+          st.enrolled_subject_ids.length > 0
+            ? st.enrolled_subject_ids
+                .map((sid) => {
+                  const sub = subjectById.get(sid);
+                  const exSub = examSubjectsForClass.find((es) => es.subject_id === sid);
+                  if (!sub && !exSub) return null;
+                  return {
+                    subject_code: exSub?.subject_code || sub?.subject_code || '',
+                    subject_name: exSub?.subject_name || sub?.subject_name || sid,
+                    max_marks: exSub?.max_marks ?? sub?.default_max_marks ?? 100,
+                    pass_marks: exSub?.pass_marks ?? sub?.default_pass_marks ?? 33,
+                  };
+                })
+                .filter((x): x is NonNullable<typeof x> => Boolean(x))
+            : examSubjectsForClass.length > 0
+              ? examSubjectsForClass.map((es) => {
+                  const sub = subjectById.get(es.subject_id);
+                  return {
+                    subject_code: es.subject_code || sub?.subject_code || '',
+                    subject_name: es.subject_name || sub?.subject_name || es.subject_id,
+                    max_marks: es.max_marks,
+                    pass_marks: es.pass_marks,
+                  };
+                })
+              : activeCatalogSubjects.map((sub) => ({
+                  subject_code: sub.subject_code,
+                  subject_name: sub.subject_name,
+                  max_marks: sub.default_max_marks,
+                  pass_marks: sub.default_pass_marks,
+                }));
+
+        return {
+          roll_no: st.roll_no,
+          registration_no: st.registration_no,
+          student_name: st.student_name,
+          father_name: st.father_name,
+          class_name: st.class_name || classById.get(st.class_id)?.class_name || 'Class',
+          year_level: st.year_level,
+          section_name: st.section_name,
+          subjects: resolvedSubjects,
+        };
+      });
+
+      const classLabel = classFilter
+        ? classById.get(classFilter)?.class_code || classById.get(classFilter)?.class_name || 'Class'
+        : 'All_Classes';
+
+      await exportRollNumberSlipsPdf({
+        collegeName: currentUser.college_name || 'College Scope',
+        examTitle: selectedExam?.exam_title || 'College Examination',
+        examCode: selectedExam?.exam_code,
+        academicSession: selectedExam?.academic_session,
+        startDate: selectedExam?.start_date,
+        endDate: selectedExam?.end_date,
+        students: slipStudents,
+        batchLabel: `${classLabel}_${selectedExam?.exam_code || 'Slips'}`,
+      });
+      setFeedback(`Generated Roll Number Slips PDF for ${slipStudents.length} active student(s).`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to generate Roll Number Slips PDF.');
+    } finally {
+      setExportingSlips(false);
     }
   }
 
@@ -589,12 +690,35 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
             </label>
           </div>
 
-          <div className="flex items-center gap-3 text-xs text-slate-500">
-            <span className="font-mono tabular-nums">{filteredStudents.length} student(s)</span>
+          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+            <span className="font-mono tabular-nums mr-1">{filteredStudents.length} student(s)</span>
+            {exams.length > 0 ? (
+              <select
+                aria-label="Select examination for Roll Number Slips"
+                value={selectedSlipExamId}
+                onChange={(e) => setSelectedSlipExamId(e.target.value)}
+                className="min-h-[34px] px-2.5 py-1 rounded-lg border border-slate-300 bg-white text-xs text-slate-700"
+              >
+                {exams.map((ex) => (
+                  <option key={ex.exam_id} value={ex.exam_id}>
+                    {ex.exam_title} ({ex.status})
+                  </option>
+                ))}
+              </select>
+            ) : null}
+            <button
+              type="button"
+              disabled={exportingSlips || filteredStudents.filter((s) => s.is_active).length === 0}
+              onClick={() => void handleExportRollSlips()}
+              className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#0F294A] bg-white text-xs font-semibold text-[#0F294A] hover:bg-slate-50 disabled:opacity-50"
+            >
+              <Printer className="h-3.5 w-3.5" />
+              {exportingSlips ? 'Generating Slips...' : 'Roll No Slips PDF'}
+            </button>
             <button
               type="button"
               onClick={() => setShowImportHistory((v) => !v)}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-slate-300 text-slate-700 hover:bg-slate-50"
+              className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50"
             >
               <History className="h-3.5 w-3.5" />
               Import Logs ({importLogs.length})

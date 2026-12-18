@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import {
   AlertTriangle,
   ArrowDown,
@@ -7,6 +7,7 @@ import {
   BookOpen,
   CheckCircle2,
   ClipboardCheck,
+  Download,
   FileSpreadsheet,
   GraduationCap,
   History,
@@ -20,8 +21,10 @@ import {
 } from 'lucide-react';
 import { apiClient } from '../../services/apiClient';
 import {
+  downloadTeacherMarksTemplateExcel,
   exportBlankAttendanceSheetPdf,
   exportSubjectAwardListPdf,
+  parseSpreadsheetBuffer,
 } from '../../services/reportExport';
 import type {
   TeacherDashboardResponse,
@@ -117,6 +120,7 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
 
   const desktopInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const mobileInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  const marksFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const draftBackupKey = useMemo(() => {
     if (!sheet) return null;
@@ -552,6 +556,164 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
     } else {
       setBulkReport(`Applied ${applied} row(s) with ${errors.length} issue(s): ${errors.slice(0, 3).join(' | ')}`);
     }
+  };
+
+  const handleMarksFileUpload = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !sheet || sheet.submission.is_readonly) return;
+    setBulkReport(null);
+    setSheetError(null);
+
+    const reader = new FileReader();
+    reader.onload = async (evt) => {
+      try {
+        const buffer = evt.target?.result;
+        if (!(buffer instanceof ArrayBuffer)) {
+          setBulkReport('Could not read uploaded spreadsheet.');
+          return;
+        }
+        const rows = await parseSpreadsheetBuffer(buffer);
+        if (rows.length === 0) {
+          setBulkReport('Uploaded Excel/CSV file has no data rows.');
+          return;
+        }
+
+        const pickCell = (row: Record<string, unknown>, prefixes: string[]): string => {
+          const entries = Object.entries(row);
+          for (const prefix of prefixes) {
+            const exact = entries.find(
+              ([k]) => k.trim().toLowerCase().replace(/[^a-z0-9]/g, '') === prefix
+            );
+            if (exact) return String(exact[1] ?? '').trim();
+          }
+          for (const prefix of prefixes) {
+            const starts = entries.find(([k]) =>
+              k.trim().toLowerCase().replace(/[^a-z0-9]/g, '').startsWith(prefix)
+            );
+            if (starts) return String(starts[1] ?? '').trim();
+          }
+          return '';
+        };
+
+        const rollMap = new Map<string, DraftRowState>();
+        for (const r of draftRows) {
+          rollMap.set(r.roll_no.trim().toLowerCase(), r);
+        }
+
+        const updates = new Map<string, Partial<DraftRowState>>();
+        const errors: string[] = [];
+        let applied = 0;
+
+        rows.forEach((rawRow, idx) => {
+          const rollStr = pickCell(rawRow, ['rollno', 'rollnumber', 'roll']);
+          const valStr = pickCell(rawRow, [
+            'marksorstatus',
+            'marksobtained',
+            'obtainedmarks',
+            'marks',
+            'score',
+            'resultstatus',
+            'status',
+            'result',
+          ]);
+          const remarkStr = pickCell(rawRow, ['teacherremark', 'remark', 'remarks', 'note']);
+
+          if (!rollStr && !valStr) return;
+          if (!rollStr) {
+            errors.push(`Row ${idx + 2}: Missing Roll No.`);
+            return;
+          }
+          const student = rollMap.get(rollStr.toLowerCase());
+          if (!student) {
+            errors.push(`Row ${idx + 2}: Roll # "${rollStr}" is not in this sheet.`);
+            return;
+          }
+          if (!valStr) {
+            if (remarkStr) {
+              updates.set(student.student_id, { teacher_remark: remarkStr });
+              applied += 1;
+            }
+            return;
+          }
+
+          const upperVal = valStr.toUpperCase();
+          if (upperVal === 'A' || upperVal === 'AB' || upperVal === 'ABS' || upperVal === 'ABSENT') {
+            updates.set(student.student_id, {
+              is_absent: true,
+              marks_input: '',
+              result_status: 'ABSENT',
+              ...(remarkStr ? { teacher_remark: remarkStr } : {}),
+            });
+            applied += 1;
+            return;
+          }
+
+          if (sheet.config.grading_mode === 'PASS_FAIL') {
+            if (upperVal === 'P' || upperVal === 'PASS') {
+              updates.set(student.student_id, {
+                is_absent: false,
+                marks_input: '',
+                result_status: 'PASS',
+                ...(remarkStr ? { teacher_remark: remarkStr } : {}),
+              });
+              applied += 1;
+            } else if (upperVal === 'F' || upperVal === 'FAIL') {
+              updates.set(student.student_id, {
+                is_absent: false,
+                marks_input: '',
+                result_status: 'FAIL',
+                ...(remarkStr ? { teacher_remark: remarkStr } : {}),
+              });
+              applied += 1;
+            } else {
+              errors.push(`Row ${idx + 2}: Expected PASS, FAIL, or ABSENT for Roll #${student.roll_no}.`);
+            }
+            return;
+          }
+
+          const numVal = Number(valStr);
+          if (!Number.isFinite(numVal)) {
+            errors.push(`Row ${idx + 2}: "${valStr}" is not a valid number for Roll #${student.roll_no}.`);
+            return;
+          }
+          if (numVal < 0 || numVal > sheet.config.max_marks) {
+            errors.push(
+              `Row ${idx + 2}: Marks ${numVal} out of range (0–${sheet.config.max_marks}) for Roll #${student.roll_no}.`
+            );
+            return;
+          }
+          updates.set(student.student_id, {
+            is_absent: false,
+            marks_input: String(Number(numVal.toFixed(2))),
+            result_status: numVal >= sheet.config.pass_marks ? 'PASS' : 'FAIL',
+            ...(remarkStr ? { teacher_remark: remarkStr } : {}),
+          });
+          applied += 1;
+        });
+
+        if (updates.size > 0) {
+          setDirty(true);
+          setDraftRows((prev) =>
+            prev.map((row) => (updates.has(row.student_id) ? { ...row, ...updates.get(row.student_id)! } : row))
+          );
+        }
+
+        if (errors.length === 0) {
+          setBulkOpen(false);
+          setSheetNotice(`Imported marks from ${file.name} for ${applied} student(s). Review and Save Draft.`);
+        } else {
+          setBulkReport(
+            `Imported ${applied} row(s) from ${file.name} with ${errors.length} issue(s): ${errors
+              .slice(0, 3)
+              .join(' | ')}`
+          );
+        }
+      } catch (err) {
+        setBulkReport(err instanceof Error ? err.message : 'Unable to parse uploaded Excel/CSV marks file.');
+      }
+    };
+    reader.readAsArrayBuffer(file);
+    e.target.value = '';
   };
 
   const filteredActiveSheets = useMemo(() => {
@@ -1235,7 +1397,7 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
                       className="min-h-[44px] px-3.5 rounded-lg border border-slate-300 bg-slate-50 text-xs font-semibold text-[#0F294A] hover:bg-slate-100 inline-flex items-center gap-1.5 whitespace-nowrap"
                     >
                       <Upload className="h-4 w-4" />
-                      Bulk Entry
+                      Bulk / Excel Upload
                     </button>
                   ) : null}
                 </div>
@@ -1252,18 +1414,52 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
 
               {bulkOpen && !sheet.submission.is_readonly ? (
                 <div className="rounded-xl border border-slate-300 bg-slate-50 p-4 space-y-3">
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
                     <h4 className="text-xs font-semibold text-slate-900">
-                      Bulk Entry Paste (One student per line: RollNo,{' '}
+                      Bulk Entry — Upload Excel/CSV or Paste (RollNo,{' '}
                       {sheet.config.grading_mode === 'MARKS' ? `Marks 0–${sheet.config.max_marks} or ABSENT` : 'PASS / FAIL / ABSENT'})
                     </h4>
-                    <button
-                      type="button"
-                      onClick={() => setBulkOpen(false)}
-                      className="text-xs text-slate-500 hover:text-slate-800"
-                    >
-                      Close
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void downloadTeacherMarksTemplateExcel({
+                            examCode: sheet.exam.exam_code,
+                            className: sheet.assignment.class_name,
+                            subjectCode: sheet.assignment.subject_code,
+                            gradingMode: sheet.config.grading_mode,
+                            maxMarks: sheet.config.max_marks,
+                            rows: draftRows,
+                          })
+                        }
+                        className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                      >
+                        <Download className="h-3.5 w-3.5 text-[#15803D]" />
+                        Download Excel Template
+                      </button>
+                      <input
+                        ref={marksFileInputRef}
+                        type="file"
+                        accept=".xlsx,.xls,.csv"
+                        onChange={handleMarksFileUpload}
+                        className="hidden"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => marksFileInputRef.current?.click()}
+                        className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-[#15803D] text-xs font-semibold text-white hover:bg-[#166534]"
+                      >
+                        <Upload className="h-3.5 w-3.5" />
+                        Upload Excel / CSV
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setBulkOpen(false)}
+                        className="text-xs text-slate-500 hover:text-slate-800 ml-1"
+                      >
+                        Close
+                      </button>
+                    </div>
                   </div>
                   <textarea
                     rows={4}
@@ -1271,8 +1467,8 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
                     onChange={(e) => setBulkText(e.target.value)}
                     placeholder={
                       sheet.config.grading_mode === 'MARKS'
-                        ? 'Example:\nSGD-1001, 74\nSGD-1002, ABSENT\nSGD-1003, 41'
-                        : 'Example:\nSGD-1001, PASS\nSGD-1002, FAIL\nSGD-1003, ABSENT'
+                        ? 'Or paste lines directly:\nSGD-1001, 74\nSGD-1002, ABSENT\nSGD-1003, 41'
+                        : 'Or paste lines directly:\nSGD-1001, PASS\nSGD-1002, FAIL\nSGD-1003, ABSENT'
                     }
                     className="w-full rounded-lg border border-slate-300 bg-white p-3 text-xs font-mono text-slate-800"
                   />
@@ -1283,7 +1479,7 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
                       onClick={handleApplyBulkPaste}
                       className="min-h-[44px] px-4 py-2 rounded-lg bg-[#0F294A] text-xs font-semibold text-white hover:bg-[#1a3d6b]"
                     >
-                      Apply to Sheet
+                      Apply Pasted Lines
                     </button>
                   </div>
                 </div>

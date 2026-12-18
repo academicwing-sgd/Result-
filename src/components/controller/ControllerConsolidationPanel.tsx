@@ -11,6 +11,7 @@ import {
   Search,
   Send,
   ShieldCheck,
+  Trophy,
   X,
 } from 'lucide-react';
 import { apiClient } from '../../services/apiClient';
@@ -18,6 +19,7 @@ import {
   buildCollegeConsolidationPdfBlobUrl,
   exportCollegeConsolidationExcel,
   exportCollegeConsolidationPdf,
+  exportCollegeGazettePdf,
   exportStudentDmcsPdf,
   groupStudentDmcCards,
   type StudentDmcCard,
@@ -318,6 +320,42 @@ export function ControllerConsolidationPanel() {
     }
   }
 
+  async function handleExportGazette(overrideCards?: StudentDmcCard[]) {
+    if (!report?.exam) return;
+    setDmcExporting(true);
+    setError(null);
+    try {
+      let cards = overrideCards;
+      if (!cards) {
+        const analytics = await apiClient.getAnalyticsReport({ exam_id: report.exam.exam_id });
+        cards = groupStudentDmcCards(analytics.student_results);
+      }
+      if (cards.length === 0) {
+        setError('No compiled student marks found yet to generate the Result Gazette.');
+        return;
+      }
+      await exportCollegeGazettePdf(cards, {
+        collegeName: report.college.college_name,
+        examTitle: report.exam.exam_title,
+        examCode: report.exam.exam_code,
+        academicSession: report.exam.academic_session,
+        issuedDate: reportDate,
+        batchLabel: dmcClassFilter || `${report.college.college_code}_${report.exam.exam_code}`,
+      });
+      apiClient
+        .logReportExport({
+          format: 'PDF',
+          report_title: `College Result Gazette & Position Holders (${report.exam.exam_code})`,
+          exam_id: report.exam.exam_id,
+        })
+        .catch(() => {});
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to export College Result Gazette PDF.');
+    } finally {
+      setDmcExporting(false);
+    }
+  }
+
   const latestSub = report?.latest_submission || null;
   const currentWorkflowStatus =
     report?.workflow_status || latestSub?.workflow_status || 'NOT_SUBMITTED';
@@ -407,6 +445,15 @@ export function ControllerConsolidationPanel() {
             >
               <Printer className="h-4 w-4" />
               Student DMCs
+            </button>
+            <button
+              type="button"
+              disabled={!report?.exam || dmcExporting}
+              onClick={() => void handleExportGazette()}
+              className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#0F294A] text-xs font-semibold text-white hover:bg-[#1a3d6b] disabled:opacity-50"
+            >
+              <Trophy className="h-4 w-4" />
+              {dmcExporting ? 'Generating...' : 'Gazette & Merit PDF'}
             </button>
           </div>
         </div>
@@ -1143,17 +1190,28 @@ export function ControllerConsolidationPanel() {
                 </select>
               </div>
 
-              <button
-                type="button"
-                disabled={dmcLoading || filteredDmcCards.length === 0 || dmcExporting}
-                onClick={() => void handlePrintDmcs(filteredDmcCards.slice(0, 250))}
-                className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#15803D] text-xs font-semibold text-white hover:bg-[#166534] disabled:opacity-50 shrink-0"
-              >
-                <Printer className="h-4 w-4" />
-                {dmcExporting
-                  ? 'Generating PDF...'
-                  : `Print All Filtered DMCs (${Math.min(filteredDmcCards.length, 250)})`}
-              </button>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={dmcLoading || filteredDmcCards.length === 0 || dmcExporting}
+                  onClick={() => void handleExportGazette(filteredDmcCards)}
+                  className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#0F294A] bg-white text-xs font-semibold text-[#0F294A] hover:bg-slate-50 disabled:opacity-50"
+                >
+                  <Trophy className="h-4 w-4" />
+                  Gazette &amp; Merit PDF
+                </button>
+                <button
+                  type="button"
+                  disabled={dmcLoading || filteredDmcCards.length === 0 || dmcExporting}
+                  onClick={() => void handlePrintDmcs(filteredDmcCards.slice(0, 250))}
+                  className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#15803D] text-xs font-semibold text-white hover:bg-[#166534] disabled:opacity-50"
+                >
+                  <Printer className="h-4 w-4" />
+                  {dmcExporting
+                    ? 'Generating PDF...'
+                    : `Print All Filtered DMCs (${Math.min(filteredDmcCards.length, 250)})`}
+                </button>
+              </div>
             </div>
 
             <div className="p-6 overflow-y-auto flex-1">

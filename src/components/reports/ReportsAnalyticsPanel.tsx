@@ -8,9 +8,11 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
+  Trophy,
 } from 'lucide-react';
 import { apiClient } from '../../services/apiClient';
 import {
+  exportCollegeGazettePdf,
   exportComprehensiveReportExcel,
   exportComprehensiveReportPdf,
   exportStudentDmcsPdf,
@@ -140,6 +142,32 @@ export function ReportsAnalyticsPanel({ user }: ReportsAnalyticsPanelProps) {
         .catch(() => {});
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to generate Student DMC PDF.');
+    } finally {
+      setDmcExporting(false);
+    }
+  };
+
+  const handleExportGazetteCards = async () => {
+    if (dmcCards.length === 0 || !report) return;
+    setDmcExporting(true);
+    try {
+      await exportCollegeGazettePdf(dmcCards, {
+        collegeName: user.college_name || report.viewer.college_name || undefined,
+        examTitle: report.selected_exam?.exam_title,
+        examCode: report.selected_exam?.exam_code,
+        academicSession: report.selected_exam?.academic_session,
+        preparedBy: user.full_name,
+        batchLabel: report.selected_exam?.exam_code || 'Gazette',
+      });
+      apiClient
+        .logReportExport({
+          format: 'PDF',
+          report_title: `Result Gazette & Position Holders (${dmcCards.length} students)`,
+          exam_id: report.selected_exam?.exam_id || 'ALL',
+        })
+        .catch(() => {});
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to generate Result Gazette PDF.');
     } finally {
       setDmcExporting(false);
     }
@@ -851,6 +879,18 @@ export function ReportsAnalyticsPanel({ user }: ReportsAnalyticsPanelProps) {
                           Subject Rows ({filteredStudents.length})
                         </button>
                       </div>
+
+                      {user.role !== 'TEACHER' ? (
+                        <button
+                          type="button"
+                          disabled={dmcCards.length === 0 || dmcExporting}
+                          onClick={() => void handleExportGazetteCards()}
+                          className="min-h-[44px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#0F294A] bg-white text-xs font-semibold text-[#0F294A] hover:bg-slate-50 disabled:opacity-50"
+                        >
+                          <Trophy className="h-3.5 w-3.5" />
+                          Gazette &amp; Merit PDF
+                        </button>
+                      ) : null}
 
                       <button
                         type="button"
