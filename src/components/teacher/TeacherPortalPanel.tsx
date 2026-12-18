@@ -25,6 +25,8 @@ import {
   exportBlankAttendanceSheetPdf,
   exportSubjectAwardListPdf,
   parseSpreadsheetBuffer,
+  preloadPdfDeps,
+  type GeneratedPdfDownload,
 } from '../../services/reportExport';
 import type {
   TeacherDashboardResponse,
@@ -117,6 +119,11 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
   const [savingDraft, setSavingDraft] = useState(false);
   const [submittingSheet, setSubmittingSheet] = useState(false);
   const [confirmSubmitOpen, setConfirmSubmitOpen] = useState(false);
+  const [exportingPdfMode, setExportingPdfMode] = useState<'award' | 'blank' | null>(null);
+  const [pdfDownload, setPdfDownload] = useState<GeneratedPdfDownload | null>(null);
+  const [quickExportKey, setQuickExportKey] = useState<string | null>(null);
+  const [quickPdfDownload, setQuickPdfDownload] = useState<GeneratedPdfDownload | null>(null);
+  const [quickExportError, setQuickExportError] = useState<string | null>(null);
 
   const desktopInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const mobileInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
@@ -150,6 +157,7 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
 
   useEffect(() => {
     loadDashboard();
+    void preloadPdfDeps();
   }, [loadDashboard]);
 
   const hydrateDraftFromSheet = useCallback((loaded: TeacherMarkSheetResponse) => {
@@ -977,9 +985,21 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
         </div>
 
         <section className="bg-white border border-slate-200 rounded-xl p-5 sm:p-6">
-          <h3 className="text-sm font-semibold text-slate-900 pb-3 border-b border-slate-200">
-            Active Subject &amp; Class Combinations
-          </h3>
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200">
+            <h3 className="text-sm font-semibold text-slate-900">
+              Active Subject &amp; Class Combinations
+            </h3>
+            {profile.assignments.length > 0 ? (
+              <button
+                type="button"
+                onClick={() => onSelectNav('results')}
+                className="min-h-[36px] inline-flex items-center gap-1.5 rounded-lg border border-[#0F294A] bg-white px-3 py-1.5 text-xs font-semibold text-[#0F294A] hover:bg-slate-50"
+              >
+                <FileSpreadsheet className="h-3.5 w-3.5" />
+                Open Marks &amp; Award List PDF
+              </button>
+            ) : null}
+          </div>
           {profile.assignments.length === 0 ? (
             <p className="mt-4 text-sm text-slate-500">
               Your College Controller will assign your teaching classes and subjects here.
@@ -1004,6 +1024,49 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
     );
   }
 
+  const handleQuickAwardListDownload = async (item: TeacherDashboardSheetItem) => {
+    const key = `${item.exam_id}::${item.assignment_id}`;
+    setQuickExportKey(key);
+    setQuickExportError(null);
+    setQuickPdfDownload(null);
+    try {
+      const targetSheet = await apiClient.getTeacherMarkSheet(
+        item.submission_id && item.exam_status !== 'ACTIVE'
+          ? { submission_id: item.submission_id }
+          : { exam_id: item.exam_id, assignment_id: item.assignment_id }
+      );
+      const result = await exportSubjectAwardListPdf({
+        examTitle: targetSheet.exam.exam_title,
+        examCode: targetSheet.exam.exam_code,
+        collegeName: profile.college_name || profile.college_id,
+        className: targetSheet.assignment.class_name,
+        yearLevel: targetSheet.assignment.year_level,
+        sectionName: targetSheet.assignment.section_name,
+        subjectName: targetSheet.assignment.subject_name,
+        subjectCode: targetSheet.assignment.subject_code,
+        teacherName: profile.full_name,
+        maxMarks: targetSheet.config.max_marks,
+        passMarks: targetSheet.config.pass_marks,
+        gradingMode: targetSheet.config.grading_mode,
+        workflowStatus: statusLabel(targetSheet.submission.status),
+        students: targetSheet.students.map((st) => ({
+          roll_no: st.roll_no,
+          student_name: st.student_name,
+          father_name: st.father_name,
+          marks_obtained: st.marks_obtained,
+          is_absent: st.is_absent,
+          computed_status: st.computed_status,
+          teacher_remark: st.teacher_remark,
+        })),
+      });
+      setQuickPdfDownload(result);
+    } catch (err) {
+      setQuickExportError(err instanceof Error ? err.message : 'Unable to generate Award List PDF.');
+    } finally {
+      setQuickExportKey(null);
+    }
+  };
+
   // SUBMISSION HISTORY & PREVIOUS EXAMINATIONS VIEW
   if (viewMode === 'history') {
     const allExamsForHistory = [...dashboard.active_exams, ...dashboard.previous_exams];
@@ -1014,7 +1077,7 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
             <div>
               <h2 className="text-lg font-semibold text-slate-900">Submission History &amp; Previous Examinations</h2>
               <p className="mt-0.5 text-xs text-slate-500">
-                Inspect submission statuses, Controller remarks, and authorized historical examination results.
+                Inspect submission statuses, Controller remarks, and download official Award List PDFs.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -1046,11 +1109,32 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
             </div>
           </div>
 
+          {quickExportError ? (
+            <div className="mt-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-800">
+              {quickExportError}
+            </div>
+          ) : null}
+
+          {quickPdfDownload ? (
+            <div className="mt-4 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs text-emerald-900 flex flex-wrap items-center justify-between gap-2">
+              <span>Award List PDF generated: {quickPdfDownload.filename}</span>
+              <a
+                href={quickPdfDownload.url}
+                download={quickPdfDownload.filename}
+                className="font-semibold text-[#0F294A] underline hover:text-[#15803D]"
+              >
+                Tap here if download didn&apos;t start
+              </a>
+            </div>
+          ) : null}
+
           {filteredHistorySheets.length === 0 ? (
             <p className="mt-5 text-sm text-slate-500">No historical or submitted result records match your filters yet.</p>
           ) : (
             <div className="mt-4 space-y-3">
-              {filteredHistorySheets.map((item) => (
+              {filteredHistorySheets.map((item) => {
+                const rowKey = `${item.exam_id}::${item.assignment_id}`;
+                return (
                 <div
                   key={`${item.exam_id}-${item.class_id}-${item.subject_id}`}
                   className="border border-slate-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4"
@@ -1083,22 +1167,34 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
                       </p>
                     ) : null}
                   </div>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      openMarkSheet(
-                        item.submission_id
-                          ? { submission_id: item.submission_id }
-                          : { exam_id: item.exam_id, assignment_id: item.assignment_id },
-                        true
-                      )
-                    }
-                    className="min-h-[44px] px-4 py-2 rounded-lg bg-[#0F294A] text-white text-xs font-semibold hover:bg-[#1a3d6b] whitespace-nowrap shrink-0"
-                  >
-                    {item.status === 'RETURNED' && item.exam_status === 'ACTIVE' ? 'Open & Correct' : 'View Sheet'}
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={quickExportKey !== null}
+                      onClick={() => void handleQuickAwardListDownload(item)}
+                      className="min-h-[44px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#0F294A] bg-white text-xs font-semibold text-[#0F294A] hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      {quickExportKey === rowKey ? 'Preparing PDF...' : 'Award List PDF'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        openMarkSheet(
+                          item.submission_id
+                            ? { submission_id: item.submission_id }
+                            : { exam_id: item.exam_id, assignment_id: item.assignment_id },
+                          true
+                        )
+                      }
+                      className="min-h-[44px] px-4 py-2 rounded-lg bg-[#0F294A] text-white text-xs font-semibold hover:bg-[#1a3d6b] whitespace-nowrap"
+                    >
+                      {item.status === 'RETURNED' && item.exam_status === 'ACTIVE' ? 'Open & Correct' : 'View Sheet'}
+                    </button>
+                  </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </section>
@@ -1211,64 +1307,92 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
                   <div className="flex flex-wrap items-center gap-1.5">
                     <button
                       type="button"
-                      onClick={() =>
-                        void exportBlankAttendanceSheetPdf({
-                          examTitle: sheet.exam.exam_title,
-                          examCode: sheet.exam.exam_code,
-                          collegeName: profile.college_name || profile.college_id,
-                          className: sheet.assignment.class_name,
-                          yearLevel: sheet.assignment.year_level,
-                          sectionName: sheet.assignment.section_name,
-                          subjectName: sheet.assignment.subject_name,
-                          subjectCode: sheet.assignment.subject_code,
-                          teacherName: profile.full_name,
-                          maxMarks: sheet.config.max_marks,
-                          passMarks: sheet.config.pass_marks,
-                          gradingMode: sheet.config.grading_mode,
-                          students: draftRows.map((r) => ({
-                            roll_no: r.roll_no,
-                            student_name: r.student_name,
-                            father_name: r.father_name,
-                          })),
-                        })
-                      }
-                      className="min-h-[34px] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-300 bg-white text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                      disabled={exportingPdfMode !== null}
+                      onClick={async () => {
+                        setExportingPdfMode('blank');
+                        setSheetError(null);
+                        setPdfDownload(null);
+                        try {
+                          const res = await exportBlankAttendanceSheetPdf({
+                            examTitle: sheet.exam.exam_title,
+                            examCode: sheet.exam.exam_code,
+                            collegeName: profile.college_name || profile.college_id,
+                            className: sheet.assignment.class_name,
+                            yearLevel: sheet.assignment.year_level,
+                            sectionName: sheet.assignment.section_name,
+                            subjectName: sheet.assignment.subject_name,
+                            subjectCode: sheet.assignment.subject_code,
+                            teacherName: profile.full_name,
+                            maxMarks: sheet.config.max_marks,
+                            passMarks: sheet.config.pass_marks,
+                            gradingMode: sheet.config.grading_mode,
+                            students: draftRows.map((r) => ({
+                              roll_no: r.roll_no,
+                              student_name: r.student_name,
+                              father_name: r.father_name,
+                            })),
+                          });
+                          setPdfDownload(res);
+                          setSheetNotice(`Blank Attendance Sheet PDF ready: ${res.filename}`);
+                        } catch (err) {
+                          setSheetError(
+                            err instanceof Error ? err.message : 'Unable to generate Blank Attendance Sheet PDF.'
+                          );
+                        } finally {
+                          setExportingPdfMode(null);
+                        }
+                      }}
+                      className="min-h-[34px] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-300 bg-white text-[11px] font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
                     >
                       <Printer className="h-3.5 w-3.5" />
-                      Blank Attendance Sheet
+                      {exportingPdfMode === 'blank' ? 'Generating...' : 'Blank Attendance Sheet'}
                     </button>
                     <button
                       type="button"
-                      onClick={() =>
-                        void exportSubjectAwardListPdf({
-                          examTitle: sheet.exam.exam_title,
-                          examCode: sheet.exam.exam_code,
-                          collegeName: profile.college_name || profile.college_id,
-                          className: sheet.assignment.class_name,
-                          yearLevel: sheet.assignment.year_level,
-                          sectionName: sheet.assignment.section_name,
-                          subjectName: sheet.assignment.subject_name,
-                          subjectCode: sheet.assignment.subject_code,
-                          teacherName: profile.full_name,
-                          maxMarks: sheet.config.max_marks,
-                          passMarks: sheet.config.pass_marks,
-                          gradingMode: sheet.config.grading_mode,
-                          workflowStatus: statusLabel(sheet.submission.status),
-                          students: draftRows.map((r) => ({
-                            roll_no: r.roll_no,
-                            student_name: r.student_name,
-                            father_name: r.father_name,
-                            marks_obtained: r.marks_input !== '' ? r.marks_input : null,
-                            is_absent: r.is_absent,
-                            computed_status: computeRowOutcome(r, sheet.config),
-                            teacher_remark: r.teacher_remark,
-                          })),
-                        })
-                      }
-                      className="min-h-[34px] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-[#0F294A] bg-white text-[11px] font-semibold text-[#0F294A] hover:bg-slate-50"
+                      disabled={exportingPdfMode !== null}
+                      onClick={async () => {
+                        setExportingPdfMode('award');
+                        setSheetError(null);
+                        setPdfDownload(null);
+                        try {
+                          const res = await exportSubjectAwardListPdf({
+                            examTitle: sheet.exam.exam_title,
+                            examCode: sheet.exam.exam_code,
+                            collegeName: profile.college_name || profile.college_id,
+                            className: sheet.assignment.class_name,
+                            yearLevel: sheet.assignment.year_level,
+                            sectionName: sheet.assignment.section_name,
+                            subjectName: sheet.assignment.subject_name,
+                            subjectCode: sheet.assignment.subject_code,
+                            teacherName: profile.full_name,
+                            maxMarks: sheet.config.max_marks,
+                            passMarks: sheet.config.pass_marks,
+                            gradingMode: sheet.config.grading_mode,
+                            workflowStatus: statusLabel(sheet.submission.status),
+                            students: draftRows.map((r) => ({
+                              roll_no: r.roll_no,
+                              student_name: r.student_name,
+                              father_name: r.father_name,
+                              marks_obtained: r.marks_input !== '' ? r.marks_input : null,
+                              is_absent: r.is_absent,
+                              computed_status: computeRowOutcome(r, sheet.config),
+                              teacher_remark: r.teacher_remark,
+                            })),
+                          });
+                          setPdfDownload(res);
+                          setSheetNotice(`Award List PDF ready: ${res.filename}`);
+                        } catch (err) {
+                          setSheetError(
+                            err instanceof Error ? err.message : 'Unable to generate Award List PDF.'
+                          );
+                        } finally {
+                          setExportingPdfMode(null);
+                        }
+                      }}
+                      className="min-h-[34px] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-[#0F294A] bg-white text-[11px] font-semibold text-[#0F294A] hover:bg-slate-50 disabled:opacity-50"
                     >
                       <FileSpreadsheet className="h-3.5 w-3.5" />
-                      Award List PDF
+                      {exportingPdfMode === 'award' ? 'Generating PDF...' : 'Award List PDF'}
                     </button>
                   </div>
                 </div>
@@ -1301,9 +1425,20 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
               ) : null}
 
               {sheetNotice ? (
-                <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs text-emerald-900 flex items-center gap-2">
-                  <CheckCircle2 className="h-4 w-4 text-[#15803D] shrink-0" />
-                  <span>{sheetNotice}</span>
+                <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs text-emerald-900 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <CheckCircle2 className="h-4 w-4 text-[#15803D] shrink-0" />
+                    <span>{sheetNotice}</span>
+                  </div>
+                  {pdfDownload ? (
+                    <a
+                      href={pdfDownload.url}
+                      download={pdfDownload.filename}
+                      className="font-semibold text-[#0F294A] underline hover:text-[#15803D]"
+                    >
+                      Tap here if download didn&apos;t start
+                    </a>
+                  ) : null}
                 </div>
               ) : null}
 

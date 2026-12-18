@@ -12,7 +12,10 @@ import type {
 let xlsxPromise: Promise<typeof import('xlsx')> | null = null;
 function loadXlsx(): Promise<typeof import('xlsx')> {
   if (!xlsxPromise) {
-    xlsxPromise = import('xlsx');
+    xlsxPromise = import('xlsx').catch((err) => {
+      xlsxPromise = null;
+      throw err;
+    });
   }
   return xlsxPromise;
 }
@@ -23,14 +26,59 @@ let pdfDepsPromise: Promise<{
 }> | null = null;
 function loadPdfDeps() {
   if (!pdfDepsPromise) {
-    pdfDepsPromise = Promise.all([import('jspdf'), import('jspdf-autotable')]).then(
-      ([jspdfMod, autoTableMod]) => ({
-        jsPDF: jspdfMod.jsPDF,
-        autoTable: autoTableMod.default,
+    pdfDepsPromise = Promise.all([import('jspdf'), import('jspdf-autotable')])
+      .then(([jspdfMod, autoTableMod]) => {
+        const autoTableFn =
+          typeof autoTableMod.default === 'function'
+            ? autoTableMod.default
+            : (autoTableMod as unknown as { autoTable?: typeof autoTableMod.default }).autoTable;
+        if (typeof jspdfMod.jsPDF !== 'function' || typeof autoTableFn !== 'function') {
+          throw new Error('PDF library failed to initialize.');
+        }
+        return {
+          jsPDF: jspdfMod.jsPDF,
+          autoTable: autoTableFn,
+        };
       })
-    );
+      .catch((err) => {
+        pdfDepsPromise = null;
+        throw err;
+      });
   }
   return pdfDepsPromise;
+}
+
+export function preloadPdfDeps(): Promise<void> {
+  return loadPdfDeps()
+    .then(() => undefined)
+    .catch(() => undefined);
+}
+
+export interface GeneratedPdfDownload {
+  filename: string;
+  url: string;
+}
+
+function savePdfDocument(doc: JsPdfType, filename: string): GeneratedPdfDownload {
+  const blob = doc.output('blob');
+  const url = URL.createObjectURL(blob);
+  try {
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.rel = 'noopener';
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  } catch {
+    doc.save(filename);
+  }
+  // Keep blob URL valid for 3 minutes so fallback manual click works inside mobile WebViews/iframes
+  window.setTimeout(() => {
+    URL.revokeObjectURL(url);
+  }, 180_000);
+  return { filename, url };
 }
 
 export async function parseSpreadsheetBuffer(buffer: ArrayBuffer): Promise<Record<string, unknown>[]> {
@@ -1804,15 +1852,25 @@ export interface SubjectSheetPdfPayload {
   preparedBy?: string;
 }
 
-export async function exportSubjectAwardListPdf(payload: SubjectSheetPdfPayload): Promise<void> {
+export async function exportSubjectAwardListPdf(
+  payload: SubjectSheetPdfPayload
+): Promise<GeneratedPdfDownload> {
   const { jsPDF, autoTable } = await loadPdfDeps();
   const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'a4' });
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
   const generatedStr = new Date().toLocaleString('en-PK');
 
-  const sorted = [...payload.students].sort((a, b) =>
-    a.roll_no.localeCompare(b.roll_no, undefined, { numeric: true })
+  const safeCollegeName = String(payload.collegeName || 'Government College');
+  const safeExamTitle = String(payload.examTitle || 'Examination');
+  const safeExamCode = String(payload.examCode || '');
+  const safeClassName = String(payload.className || 'Class');
+  const safeSubjectName = String(payload.subjectName || 'Subject');
+  const safeSubjectCode = String(payload.subjectCode || '');
+  const safeTeacherName = String(payload.teacherName || 'Subject Teacher');
+
+  const sorted = [...(payload.students || [])].sort((a, b) =>
+    String(a.roll_no ?? '').localeCompare(String(b.roll_no ?? ''), undefined, { numeric: true })
   );
 
   // Official Banner
@@ -1834,21 +1892,21 @@ export async function exportSubjectAwardListPdf(payload: SubjectSheetPdfPayload)
     61
   );
 
-  const subjectDisplay = payload.subjectCode
-    ? `${payload.subjectCode} · ${payload.subjectName}`
-    : payload.subjectName;
-  const classDisplay = `${payload.className}${
+  const subjectDisplay = safeSubjectCode
+    ? `${safeSubjectCode} · ${safeSubjectName}`
+    : safeSubjectName;
+  const classDisplay = `${safeClassName}${
     payload.yearLevel ? ` (${payload.yearLevel === 2 ? 'HSSC-II' : 'HSSC-I'})` : ''
   }${payload.sectionName ? ` · Sec ${payload.sectionName}` : ''}`;
 
   autoTable(doc, {
     startY: 88,
     body: [
-      ['College', payload.collegeName, 'Examination', `${payload.examTitle}${payload.examCode ? ` (${payload.examCode})` : ''}`],
+      ['College', safeCollegeName, 'Examination', `${safeExamTitle}${safeExamCode ? ` (${safeExamCode})` : ''}`],
       ['Class / Section', classDisplay, 'Subject', subjectDisplay],
       [
         'Subject Teacher',
-        payload.teacherName,
+        safeTeacherName,
         'Marks Standard',
         payload.gradingMode === 'PASS_FAIL'
           ? 'Pass / Fail Grading'
@@ -1919,9 +1977,9 @@ export async function exportSubjectAwardListPdf(payload: SubjectSheetPdfPayload)
     head: [['Sr.', 'Roll No', 'Student Name', 'Father Name', 'Max', 'Obtained', 'Result', 'Remarks']],
     body: sorted.map((st, i) => [
       String(i + 1),
-      st.roll_no,
-      st.student_name,
-      st.father_name || '—',
+      String(st.roll_no ?? '—'),
+      String(st.student_name ?? '—'),
+      String(st.father_name || '—'),
       payload.gradingMode === 'PASS_FAIL' ? 'P/F' : String(payload.maxMarks),
       st.is_absent
         ? 'ABSENT'
@@ -1930,8 +1988,8 @@ export async function exportSubjectAwardListPdf(payload: SubjectSheetPdfPayload)
           : st.computed_status === 'PASS' || st.computed_status === 'FAIL'
             ? st.computed_status
             : '—',
-      st.computed_status || 'PENDING',
-      st.teacher_remark || '—',
+      String(st.computed_status || 'PENDING'),
+      String(st.teacher_remark || '—'),
     ]),
     styles: { fontSize: 8, cellPadding: 4, textColor: [15, 23, 42] },
     headStyles: { fillColor: [15, 41, 74], textColor: 255, fontStyle: 'bold' },
@@ -1959,7 +2017,7 @@ export async function exportSubjectAwardListPdf(payload: SubjectSheetPdfPayload)
 
   const colW = (pageWidth - 96) / 3;
   const sigLabels = [
-    `Subject Teacher (${payload.teacherName})`,
+    `Subject Teacher (${safeTeacherName})`,
     'Controller of Examinations',
     'Principal Signature & Official Stamp',
   ];
@@ -1981,22 +2039,32 @@ export async function exportSubjectAwardListPdf(payload: SubjectSheetPdfPayload)
     doc.text(`Page ${i} of ${pageCount}`, pageWidth - 36, pageHeight - 18, { align: 'right' });
   }
 
-  const safeSubject = `${payload.className}_${payload.subjectCode || payload.subjectName}`.replace(
+  const safeSubject = `${safeClassName}_${safeSubjectCode || safeSubjectName}`.replace(
     /[^a-zA-Z0-9_-]+/g,
     '_'
   );
-  doc.save(`HED_Sargodha_Award_List_${safeSubject}.pdf`);
+  return savePdfDocument(doc, `HED_Sargodha_Award_List_${safeSubject}.pdf`);
 }
 
-export async function exportBlankAttendanceSheetPdf(payload: SubjectSheetPdfPayload): Promise<void> {
+export async function exportBlankAttendanceSheetPdf(
+  payload: SubjectSheetPdfPayload
+): Promise<GeneratedPdfDownload> {
   const { jsPDF, autoTable } = await loadPdfDeps();
   const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'a4' });
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
   const generatedStr = new Date().toLocaleDateString('en-PK');
 
-  const sorted = [...payload.students].sort((a, b) =>
-    a.roll_no.localeCompare(b.roll_no, undefined, { numeric: true })
+  const safeCollegeName = String(payload.collegeName || 'Government College');
+  const safeExamTitle = String(payload.examTitle || 'Examination');
+  const safeExamCode = String(payload.examCode || '');
+  const safeClassName = String(payload.className || 'Class');
+  const safeSubjectName = String(payload.subjectName || 'Subject');
+  const safeSubjectCode = String(payload.subjectCode || '');
+  const safeTeacherName = String(payload.teacherName || 'Subject Teacher');
+
+  const sorted = [...(payload.students || [])].sort((a, b) =>
+    String(a.roll_no ?? '').localeCompare(String(b.roll_no ?? ''), undefined, { numeric: true })
   );
 
   doc.setFillColor(15, 41, 74);
@@ -2017,21 +2085,21 @@ export async function exportBlankAttendanceSheetPdf(payload: SubjectSheetPdfPayl
     59
   );
 
-  const subjectDisplay = payload.subjectCode
-    ? `${payload.subjectCode} · ${payload.subjectName}`
-    : payload.subjectName;
-  const classDisplay = `${payload.className}${
+  const subjectDisplay = safeSubjectCode
+    ? `${safeSubjectCode} · ${safeSubjectName}`
+    : safeSubjectName;
+  const classDisplay = `${safeClassName}${
     payload.yearLevel ? ` (${payload.yearLevel === 2 ? 'HSSC-II' : 'HSSC-I'})` : ''
   }${payload.sectionName ? ` · Sec ${payload.sectionName}` : ''}`;
 
   autoTable(doc, {
     startY: 86,
     body: [
-      ['College', payload.collegeName, 'Examination', `${payload.examTitle}${payload.examCode ? ` (${payload.examCode})` : ''}`],
+      ['College', safeCollegeName, 'Examination', `${safeExamTitle}${safeExamCode ? ` (${safeExamCode})` : ''}`],
       ['Class / Section', classDisplay, 'Subject', subjectDisplay],
       [
         'Teacher / Examiner',
-        payload.teacherName,
+        safeTeacherName,
         'Max / Pass Marks',
         payload.gradingMode === 'PASS_FAIL'
           ? 'Pass / Fail'
@@ -2057,9 +2125,9 @@ export async function exportBlankAttendanceSheetPdf(payload: SubjectSheetPdfPayl
     head: [['Sr.', 'Roll No', 'Student Name', 'Father Name', 'Candidate Signature / ABS', 'Marks', 'Remarks']],
     body: sorted.map((st, i) => [
       String(i + 1),
-      st.roll_no,
-      st.student_name,
-      st.father_name || '—',
+      String(st.roll_no ?? '—'),
+      String(st.student_name ?? '—'),
+      String(st.father_name || '—'),
       '',
       '',
       '',
@@ -2118,11 +2186,11 @@ export async function exportBlankAttendanceSheetPdf(payload: SubjectSheetPdfPayl
     doc.text(`Page ${i} of ${pageCount}`, pageWidth - 36, pageHeight - 18, { align: 'right' });
   }
 
-  const safeSubject = `${payload.className}_${payload.subjectCode || payload.subjectName}`.replace(
+  const safeSubject = `${safeClassName}_${safeSubjectCode || safeSubjectName}`.replace(
     /[^a-zA-Z0-9_-]+/g,
     '_'
   );
-  doc.save(`HED_Sargodha_Attendance_Sheet_${safeSubject}.pdf`);
+  return savePdfDocument(doc, `HED_Sargodha_Attendance_Sheet_${safeSubject}.pdf`);
 }
 
 export interface RollSlipSubjectItem {

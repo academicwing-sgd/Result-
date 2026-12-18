@@ -15,6 +15,8 @@ import { apiClient } from '../../services/apiClient';
 import {
   exportBlankAttendanceSheetPdf,
   exportSubjectAwardListPdf,
+  preloadPdfDeps,
+  type GeneratedPdfDownload,
 } from '../../services/reportExport';
 import type {
   ControllerMonitoringRow,
@@ -51,6 +53,8 @@ export function ControllerMonitoringPanel({ onNavigate }: ControllerMonitoringPa
   const [bulkApproving, setBulkApproving] = useState(false);
   const [remindingKey, setRemindingKey] = useState<string | null>(null);
   const [exportingPdf, setExportingPdf] = useState(false);
+  const [downloadingRowId, setDownloadingRowId] = useState<string | null>(null);
+  const [pdfDownload, setPdfDownload] = useState<GeneratedPdfDownload | null>(null);
 
   // Inspect Marks Modal
   const [inspectRow, setInspectRow] = useState<ControllerMonitoringRow | null>(null);
@@ -89,6 +93,7 @@ export function ControllerMonitoringPanel({ onNavigate }: ControllerMonitoringPa
 
   useEffect(() => {
     void loadMonitoring();
+    void preloadPdfDeps();
   }, []);
 
   const filteredRows = useMemo(() => {
@@ -287,9 +292,55 @@ export function ControllerMonitoringPanel({ onNavigate }: ControllerMonitoringPa
     }
   }
 
+  async function handleQuickRowAwardList(row: ControllerMonitoringRow) {
+    if (!row.submission_id) return;
+    setDownloadingRowId(row.assignment_id);
+    setError(null);
+    setFeedback(null);
+    setPdfDownload(null);
+    try {
+      const data = await apiClient.getSubmissionStudentEntries(row.submission_id);
+      if (data.length === 0) {
+        setError(`No student mark entries saved yet for ${row.subject_name} (${row.class_name}).`);
+        return;
+      }
+      const firstEntry = data[0];
+      const res = await exportSubjectAwardListPdf({
+        examTitle: selectedExamRecord?.exam_title || 'Examination',
+        examCode: selectedExamRecord?.exam_code || '',
+        collegeName: user?.college_name || user?.college_id || 'College Examination Branch',
+        className: row.class_name,
+        yearLevel: row.year_level,
+        sectionName: row.section_name,
+        subjectName: row.subject_name,
+        subjectCode: row.subject_code,
+        teacherName: row.teacher_name,
+        maxMarks: firstEntry?.max_marks ?? 100,
+        passMarks: firstEntry?.pass_marks ?? 33,
+        workflowStatus: row.workflow_status || row.status,
+        students: data.map((en) => ({
+          roll_no: en.roll_no,
+          student_name: en.student_name,
+          father_name: en.father_name,
+          marks_obtained: en.marks_obtained,
+          is_absent: en.is_absent,
+          computed_status: en.computed_status,
+          teacher_remark: en.teacher_remark,
+        })),
+      });
+      setPdfDownload(res);
+      setFeedback(`Award List PDF ready: ${res.filename}`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to generate Award List PDF.');
+    } finally {
+      setDownloadingRowId(null);
+    }
+  }
+
   async function handlePrintInspectPdf(mode: 'award' | 'blank') {
     if (!inspectRow) return;
     setExportingPdf(true);
+    setPdfDownload(null);
     try {
       const firstEntry = entries[0];
       const payload = {
@@ -315,11 +366,12 @@ export function ControllerMonitoringPanel({ onNavigate }: ControllerMonitoringPa
           teacher_remark: en.teacher_remark,
         })),
       };
-      if (mode === 'award') {
-        await exportSubjectAwardListPdf(payload);
-      } else {
-        await exportBlankAttendanceSheetPdf(payload);
-      }
+      const res =
+        mode === 'award'
+          ? await exportSubjectAwardListPdf(payload)
+          : await exportBlankAttendanceSheetPdf(payload);
+      setPdfDownload(res);
+      setFeedback(`PDF ready: ${res.filename}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to generate PDF.');
     } finally {
@@ -375,8 +427,17 @@ export function ControllerMonitoringPanel({ onNavigate }: ControllerMonitoringPa
         <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">{error}</div>
       ) : null}
       {feedback ? (
-        <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
-          {feedback}
+        <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800 flex flex-wrap items-center justify-between gap-2">
+          <span>{feedback}</span>
+          {pdfDownload ? (
+            <a
+              href={pdfDownload.url}
+              download={pdfDownload.filename}
+              className="text-xs font-semibold text-[#0F294A] underline hover:text-[#15803D]"
+            >
+              Tap here if download didn&apos;t start
+            </a>
+          ) : null}
         </div>
       ) : null}
 
@@ -590,6 +651,15 @@ export function ControllerMonitoringPanel({ onNavigate }: ControllerMonitoringPa
                           >
                             <Eye className="h-3.5 w-3.5" />
                             Marks
+                          </button>
+                          <button
+                            type="button"
+                            disabled={downloadingRowId !== null}
+                            onClick={() => void handleQuickRowAwardList(r)}
+                            className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#0F294A] text-xs font-semibold text-[#0F294A] hover:bg-slate-50 disabled:opacity-50"
+                          >
+                            <FileSpreadsheet className="h-3.5 w-3.5" />
+                            {downloadingRowId === r.assignment_id ? 'PDF...' : 'Award List'}
                           </button>
                           {!examLocked && (r.status === 'SUBMITTED' || r.status === 'RETURNED') ? (
                             <button
