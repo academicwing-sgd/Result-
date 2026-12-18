@@ -101,7 +101,14 @@ const MUTATION_INVALIDATION_RULES: Array<{ match: string; invalidate: string[] }
   },
   {
     match: '/api/subjects',
-    invalidate: ['/api/subjects', '/api/forms/catalogs', '/api/examinations', '/api/dashboard/summary'],
+    invalidate: [
+      '/api/subjects',
+      '/api/forms/catalogs',
+      '/api/examinations',
+      '/api/dashboard/summary',
+      '/api/controller/assignments',
+      '/api/controller/teachers',
+    ],
   },
   {
     match: '/api/examinations',

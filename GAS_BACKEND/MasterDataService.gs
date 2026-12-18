@@ -198,7 +198,7 @@ const MasterDataService = {
   },
 
   updateSubject: function (token, payload, ipHash) {
-    const auth = Security.requireSession(token, ['SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON']);
+    const auth = Security.requireSession(token, ['SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON', 'COLLEGE_CONTROLLER']);
     const subjectId = String((payload && payload.subject_id) || '').trim();
     const rows = SheetRepository.readAll('Subjects');
     const existing = rows.find(function (s) { return String(s.subject_id) === subjectId; });
@@ -210,6 +210,15 @@ const MasterDataService = {
     const passMarks = Number(payload && payload.default_pass_marks !== undefined ? payload.default_pass_marks : existing.default_pass_marks);
     const mode = String(payload && payload.grading_mode !== undefined ? payload.grading_mode : (existing.grading_mode || 'MARKS')).trim().toUpperCase();
     if (!code || !name) throw new Error('VALIDATION: Subject code and name are required.');
+    if (mode !== 'MARKS' && mode !== 'PASS_FAIL') {
+      throw new Error('VALIDATION: Grading mode must be MARKS or PASS_FAIL.');
+    }
+    if (!isFinite(maxMarks) || maxMarks <= 0) {
+      throw new Error('VALIDATION: Maximum marks must be positive.');
+    }
+    if (!isFinite(passMarks) || passMarks < 0 || passMarks > maxMarks) {
+      throw new Error('VALIDATION: Pass marks must be between 0 and maximum marks.');
+    }
     const dup = rows.find(function (s) { return String(s.subject_code).toUpperCase() === code && String(s.subject_id) !== subjectId; });
     if (dup) throw new Error('VALIDATION: Another subject already uses this code.');
     const updates = {

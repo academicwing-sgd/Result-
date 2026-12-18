@@ -627,7 +627,7 @@ export async function createApp(options: { attachFrontend?: boolean } = {}) {
   app.put(
     '/api/subjects/:subjectId',
     authenticateRequest(),
-    requireRoles('SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON'),
+    requireRoles('SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON', 'COLLEGE_CONTROLLER'),
     async (req: AuthedRequest, res: Response) => {
       try {
         const data = await dispatchAction(

@@ -61,7 +61,7 @@ export const ROLE_NAV_ITEMS: NavItem[] = [
     path: '/district/academics',
     label: 'Subjects & Classes',
     icon: <GraduationCap className="h-4 w-4" />,
-    roles: ['SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON', 'COLLEGE_CONTROLLER'],
+    roles: ['SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON'],
   },
   {
     id: 'examinations',
@@ -82,6 +82,13 @@ export const ROLE_NAV_ITEMS: NavItem[] = [
     path: '/controller/teachers',
     label: 'Teachers & Assignments',
     icon: <Users className="h-4 w-4" />,
+    roles: ['COLLEGE_CONTROLLER'],
+  },
+  {
+    id: 'controller-subjects',
+    path: '/controller/subjects',
+    label: 'Subjects & Assignments',
+    icon: <GraduationCap className="h-4 w-4" />,
     roles: ['COLLEGE_CONTROLLER'],
   },
   {

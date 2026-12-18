@@ -2756,7 +2756,7 @@ export function handleLocalSqliteAction(
     }
 
     case 'subjects.update': {
-      const auth = requireSession(db, token, ['SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON']);
+      const auth = requireSession(db, token, ['SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON', 'COLLEGE_CONTROLLER']);
       const subjectId = String(payload.subject_id || '').trim();
       const existing = db.prepare('SELECT * FROM Subjects WHERE subject_id = ?').get(subjectId) as
         | Record<string, unknown>

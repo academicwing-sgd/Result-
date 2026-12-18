@@ -45,6 +45,9 @@ const ControllerProfilePanel = lazy(() =>
 const ControllerTeachersPanel = lazy(() =>
   import('../components/controller/ControllerTeachersPanel').then((m) => ({ default: m.ControllerTeachersPanel }))
 );
+const ControllerSubjectsPanel = lazy(() =>
+  import('../components/controller/ControllerSubjectsPanel').then((m) => ({ default: m.ControllerSubjectsPanel }))
+);
 const ControllerStudentsPanel = lazy(() =>
   import('../components/controller/ControllerStudentsPanel').then((m) => ({ default: m.ControllerStudentsPanel }))
 );
@@ -169,9 +172,7 @@ export function RoleDashboard({ user, activeNav, onSelectNav }: RoleDashboardPro
 
   if (
     activeNav === 'academics' &&
-    (user.role === 'SYSTEM_ADMIN' ||
-      user.role === 'DISTRICT_FOCAL_PERSON' ||
-      user.role === 'COLLEGE_CONTROLLER')
+    (user.role === 'SYSTEM_ADMIN' || user.role === 'DISTRICT_FOCAL_PERSON')
   ) {
     return withSuspense(<SubjectsClassesPanel currentUser={user} />);
   }
@@ -198,6 +199,9 @@ export function RoleDashboard({ user, activeNav, onSelectNav }: RoleDashboardPro
   if (user.role === 'COLLEGE_CONTROLLER') {
     if (activeNav === 'controller-teachers') {
       return withSuspense(<ControllerTeachersPanel currentUser={user} />);
+    }
+    if (activeNav === 'controller-subjects') {
+      return withSuspense(<ControllerSubjectsPanel currentUser={user} onNavigate={onSelectNav} />);
     }
     if (activeNav === 'students') {
       return withSuspense(<ControllerStudentsPanel currentUser={user} />);

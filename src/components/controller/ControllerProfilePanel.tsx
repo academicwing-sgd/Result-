@@ -73,9 +73,9 @@ export function ControllerProfilePanel({ onNavigate }: ControllerProfilePanelPro
     {
       label: 'Subject Assignments',
       value: stats.active_assignments,
-      sub: 'Active class mappings',
+      sub: 'Add, edit & assign subjects',
       icon: <UserCheck className="h-4 w-4" />,
-      nav: 'controller-teachers',
+      nav: 'controller-subjects',
     },
     {
       label: 'Enrolled Students',
@@ -124,10 +124,10 @@ export function ControllerProfilePanel({ onNavigate }: ControllerProfilePanelPro
             </button>
             <button
               type="button"
-              onClick={() => onNavigate('academics')}
+              onClick={() => onNavigate('controller-subjects')}
               className="min-h-[40px] px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap"
             >
-              Subjects &amp; Classes
+              Subjects &amp; Assignments
             </button>
             <button
               type="button"
