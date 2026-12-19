@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
   ChevronLeft,
@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { apiClient } from '../../services/apiClient';
+import { VirtualTableBody } from '../common/VirtualTable';
 import {
   buildCollegeConsolidationPdfBlobUrl,
   exportCollegeConsolidationExcel,
@@ -163,6 +164,7 @@ export function ControllerConsolidationPanel() {
   const [dmcClassFilter, setDmcClassFilter] = useState('');
   const [dmcSearch, setDmcSearch] = useState('');
   const [dmcExporting, setDmcExporting] = useState(false);
+  const dmcTableScrollRef = useRef<HTMLDivElement | null>(null);
 
   async function loadConsolidation(examId?: string) {
     setLoading(true);
@@ -1224,9 +1226,12 @@ export function ControllerConsolidationPanel() {
                   No student marks records found for this examination or filter.
                 </div>
               ) : (
-                <div className="overflow-x-auto">
+                <div
+                  ref={dmcTableScrollRef}
+                  className={`overflow-auto ${filteredDmcCards.length > 50 ? 'max-h-[540px]' : ''}`}
+                >
                   <table className="w-full text-left border-collapse text-xs">
-                    <thead>
+                    <thead className="sticky top-0 z-10 bg-slate-50">
                       <tr className="border-b border-slate-200 bg-slate-50 text-slate-600 uppercase tracking-wider text-[11px]">
                         <th className="py-2.5 px-3 font-semibold">Roll No</th>
                         <th className="py-2.5 px-3 font-semibold">Student &amp; Father Name</th>
@@ -1238,8 +1243,15 @@ export function ControllerConsolidationPanel() {
                         <th className="py-2.5 px-3 font-semibold text-right">Action</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {filteredDmcCards.slice(0, 250).map((card) => (
+                    <VirtualTableBody
+                      items={filteredDmcCards}
+                      scrollRef={dmcTableScrollRef}
+                      colSpan={8}
+                      estimateSize={52}
+                      virtualizeThreshold={50}
+                      className="divide-y divide-slate-100"
+                      getRowKey={(card) => card.key}
+                      renderRow={(card) => (
                         <tr key={card.key} className="hover:bg-slate-50">
                           <td className="py-2.5 px-3 font-mono font-semibold text-slate-900">
                             {card.roll_no}
@@ -1285,8 +1297,8 @@ export function ControllerConsolidationPanel() {
                             </button>
                           </td>
                         </tr>
-                      ))}
-                    </tbody>
+                      )}
+                    />
                   </table>
                 </div>
               )}

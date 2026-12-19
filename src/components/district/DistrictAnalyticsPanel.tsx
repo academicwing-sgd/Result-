@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   Award,
   Bell,
@@ -18,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { apiClient } from '../../services/apiClient';
+import { VirtualTableBody } from '../common/VirtualTable';
 import {
   exportCollegeConsolidationPdf,
   exportDistrictReportExcel,
@@ -92,6 +93,8 @@ export function DistrictAnalyticsPanel({ onNavigate }: DistrictAnalyticsPanelPro
   const [drillLoading, setDrillLoading] = useState(false);
 
   const [remindingTarget, setRemindingTarget] = useState<string | null>(null);
+  const collegeTableScrollRef = useRef<HTMLDivElement | null>(null);
+  const drillTableScrollRef = useRef<HTMLDivElement | null>(null);
 
   const loadAnalytics = useCallback(async (examIdParam?: string) => {
     setLoading(true);
@@ -537,14 +540,17 @@ export function DistrictAnalyticsPanel({ onNavigate }: DistrictAnalyticsPanelPro
           </div>
         </div>
 
-        <div className="mt-4 overflow-x-auto">
+        <div
+          ref={collegeTableScrollRef}
+          className={`mt-4 overflow-auto ${filteredColleges.length > 40 ? 'max-h-[580px]' : ''}`}
+        >
           {loading ? (
             <p className="text-sm text-slate-500">Loading college rankings...</p>
           ) : filteredColleges.length === 0 ? (
             <p className="text-sm text-slate-500 py-4">No colleges match your current search or filter criteria.</p>
           ) : (
             <table className="w-full text-left border-collapse text-sm">
-              <thead>
+              <thead className="sticky top-0 z-10 bg-white">
                 <tr className="border-b border-slate-200 text-xs text-slate-500">
                   <th className="py-2.5 pr-3 font-semibold">Rank</th>
                   <th className="py-2.5 pr-4 font-semibold">College</th>
@@ -556,8 +562,15 @@ export function DistrictAnalyticsPanel({ onNavigate }: DistrictAnalyticsPanelPro
                   <th className="py-2.5 font-semibold text-right">Inspection</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
-                {filteredColleges.map((c) => {
+              <VirtualTableBody
+                items={filteredColleges}
+                scrollRef={collegeTableScrollRef}
+                colSpan={8}
+                estimateSize={64}
+                virtualizeThreshold={40}
+                className="divide-y divide-slate-100"
+                getRowKey={(c) => c.college_id}
+                renderRow={(c) => {
                   const wf = c.workflow_status || c.submission_status;
                   return (
                     <tr key={c.college_id} className="hover:bg-slate-50">
@@ -617,8 +630,8 @@ export function DistrictAnalyticsPanel({ onNavigate }: DistrictAnalyticsPanelPro
                       </td>
                     </tr>
                   );
-                })}
-              </tbody>
+                }}
+              />
             </table>
           )}
         </div>
@@ -957,9 +970,12 @@ export function DistrictAnalyticsPanel({ onNavigate }: DistrictAnalyticsPanelPro
                       ) : drillEntries.length === 0 ? (
                         <p className="text-xs text-slate-500">No individual student mark rows found.</p>
                       ) : (
-                        <div className="overflow-x-auto bg-white border border-slate-200 rounded-lg">
+                        <div
+                          ref={drillTableScrollRef}
+                          className={`overflow-auto bg-white border border-slate-200 rounded-lg ${drillEntries.length > 40 ? 'max-h-[340px]' : ''}`}
+                        >
                           <table className="w-full text-left border-collapse text-xs">
-                            <thead className="border-b border-slate-200 text-slate-500">
+                            <thead className="sticky top-0 z-10 bg-white border-b border-slate-200 text-slate-500">
                               <tr>
                                 <th className="py-1.5 px-3">Roll No</th>
                                 <th className="py-1.5 px-3">Student</th>
@@ -967,18 +983,25 @@ export function DistrictAnalyticsPanel({ onNavigate }: DistrictAnalyticsPanelPro
                                 <th className="py-1.5 px-3">Status</th>
                               </tr>
                             </thead>
-                            <tbody className="divide-y divide-slate-100">
-                              {drillEntries.map((en) => (
+                            <VirtualTableBody
+                              items={drillEntries}
+                              scrollRef={drillTableScrollRef}
+                              colSpan={4}
+                              estimateSize={36}
+                              virtualizeThreshold={40}
+                              className="divide-y divide-slate-100"
+                              getRowKey={(en) => en.result_id}
+                              renderRow={(en) => (
                                 <tr key={en.result_id}>
                                   <td className="py-1.5 px-3 font-mono">{en.roll_no}</td>
                                   <td className="py-1.5 px-3">{en.student_name}</td>
-                                  <td className="py-1.5 px-3 text-right font-mono">
+                                  <td className="py-1.5 px-3 text-right font-mono tabular-nums">
                                     {en.is_absent ? 'ABS' : en.marks_obtained ?? '—'} / {en.max_marks}
                                   </td>
                                   <td className="py-1.5 px-3 font-semibold">{en.computed_status}</td>
                                 </tr>
-                              ))}
-                            </tbody>
+                              )}
+                            />
                           </table>
                         </div>
                       )}

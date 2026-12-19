@@ -66,17 +66,31 @@ let memoryToken: string | null = readStoredSessionToken();
 interface CachedGetEntry {
   expiresAt: number;
   data: unknown;
+  etag?: string;
 }
 
+const MAX_CACHE_ENTRIES = 120;
 const getResponseCache = new Map<string, CachedGetEntry>();
 const inFlightGetRequests = new Map<string, Promise<unknown>>();
+
+function setCacheEntry(key: string, entry: CachedGetEntry): void {
+  if (getResponseCache.has(key)) {
+    getResponseCache.delete(key);
+  } else if (getResponseCache.size >= MAX_CACHE_ENTRIES) {
+    const oldestKey = getResponseCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      getResponseCache.delete(oldestKey);
+    }
+  }
+  getResponseCache.set(key, entry);
+}
 
 export function invalidateApiCache(prefix?: string): void {
   if (!prefix) {
     getResponseCache.clear();
     return;
   }
-  for (const key of getResponseCache.keys()) {
+  for (const key of Array.from(getResponseCache.keys())) {
     if (key.includes(prefix)) {
       getResponseCache.delete(key);
     }
@@ -237,6 +251,7 @@ function invalidateCacheForMutation(url: string): void {
 function getCacheTtlMs(url: string): number {
   if (url.startsWith('/api/auth/')) return 0;
   if (url.startsWith('/api/sessions/')) return 0;
+  if (url.startsWith('/api/system/gas-status')) return 0;
   if (
     url.startsWith('/api/colleges') ||
     url.startsWith('/api/classes') ||
@@ -246,8 +261,24 @@ function getCacheTtlMs(url: string): number {
   ) {
     return 180_000;
   }
-  if (url.startsWith('/api/examinations') || url.startsWith('/api/controller/profile')) {
+  if (
+    url.startsWith('/api/examinations') ||
+    url.startsWith('/api/controller/profile') ||
+    url.startsWith('/api/controller/teachers') ||
+    url.startsWith('/api/controller/assignments')
+  ) {
     return 60_000;
+  }
+  if (
+    url.startsWith('/api/controller/students') ||
+    url.startsWith('/api/controller/monitoring') ||
+    url.startsWith('/api/controller/consolidation') ||
+    url.startsWith('/api/controller/submissions/') ||
+    url.startsWith('/api/teacher/') ||
+    url.startsWith('/api/district/') ||
+    url.startsWith('/api/reports/')
+  ) {
+    return 45_000;
   }
   return 25_000;
 }
@@ -280,15 +311,20 @@ async function requestJson<T>(url: string, options: RequestInit = {}, retries = 
   const isGet = method === 'GET';
   const cacheKey = `${memoryToken || 'anon'}::${url}`;
 
+  let staleCachedEntry: CachedGetEntry | undefined;
+
   if (isGet) {
     const ttl = getCacheTtlMs(url);
     if (ttl > 0) {
       const cached = getResponseCache.get(cacheKey);
       if (cached && cached.expiresAt > Date.now()) {
+        // Refresh LRU position.
+        getResponseCache.delete(cacheKey);
+        getResponseCache.set(cacheKey, cached);
         return cached.data as T;
       }
       if (cached) {
-        getResponseCache.delete(cacheKey);
+        staleCachedEntry = cached;
       }
     }
 
@@ -306,6 +342,9 @@ async function requestJson<T>(url: string, options: RequestInit = {}, retries = 
     if (memoryToken) {
       headers.set('Authorization', `Bearer ${memoryToken}`);
     }
+    if (isGet && staleCachedEntry?.etag) {
+      headers.set('If-None-Match', staleCachedEntry.etag);
+    }
 
     const targetUrl = `${API_BASE}${url}`;
     let res: Response;
@@ -317,6 +356,18 @@ async function requestJson<T>(url: string, options: RequestInit = {}, retries = 
         return execute(remainingRetries - 1);
       }
       throw new Error(networkErr instanceof Error ? networkErr.message : 'Network error reaching server.');
+    }
+
+    // Reuse cached payload without re-parsing JSON when server confirms data is unchanged (304 Not Modified).
+    if (isGet && res.status === 304 && staleCachedEntry) {
+      const ttl = getCacheTtlMs(url);
+      if (ttl > 0) {
+        setCacheEntry(cacheKey, {
+          ...staleCachedEntry,
+          expiresAt: Date.now() + ttl,
+        });
+      }
+      return staleCachedEntry.data as T;
     }
 
     if ((res.status === 502 || res.status === 503 || res.status === 504) && remainingRetries > 0 && isGet) {
@@ -346,9 +397,11 @@ async function requestJson<T>(url: string, options: RequestInit = {}, retries = 
     if (isGet) {
       const ttl = getCacheTtlMs(url);
       if (ttl > 0) {
-        getResponseCache.set(cacheKey, {
+        const etag = res.headers.get('ETag') || res.headers.get('etag') || undefined;
+        setCacheEntry(cacheKey, {
           expiresAt: Date.now() + ttl,
           data: body.data,
+          etag,
         });
       }
     } else {
@@ -871,12 +924,16 @@ export const apiClient = {
     class_id?: string;
     search?: string;
     include_inactive?: boolean;
+    limit?: number;
+    offset?: number;
   }): Promise<StudentRecord[]> {
     const params = new URLSearchParams();
     if (filters?.college_id) params.set('college_id', filters.college_id);
     if (filters?.class_id) params.set('class_id', filters.class_id);
     if (filters?.search) params.set('search', filters.search);
     if (filters?.include_inactive) params.set('include_inactive', 'true');
+    if (filters?.limit && filters.limit > 0) params.set('limit', String(filters.limit));
+    if (filters?.offset && filters.offset > 0) params.set('offset', String(filters.offset));
     const q = params.toString();
     return requestJson<StudentRecord[]>(`/api/controller/students${q ? `?${q}` : ''}`);
   },

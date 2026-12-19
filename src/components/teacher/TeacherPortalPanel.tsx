@@ -19,7 +19,9 @@ import {
   Upload,
   UserCheck,
 } from 'lucide-react';
+import type { Virtualizer } from '@tanstack/react-virtual';
 import { apiClient } from '../../services/apiClient';
+import { VirtualTableBody } from '../common/VirtualTable';
 import {
   downloadTeacherMarksTemplateExcel,
   exportBlankAttendanceSheetPdf,
@@ -127,6 +129,8 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
 
   const desktopInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const mobileInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  const desktopTableScrollRef = useRef<HTMLDivElement | null>(null);
+  const desktopVirtualizerRef = useRef<Virtualizer<HTMLDivElement, Element> | null>(null);
   const marksFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const draftBackupKey = useMemo(() => {
@@ -759,21 +763,41 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
     });
   }, [computeRowOutcome, draftRows, sheet, studentSearch, studentStatusFilter]);
 
-  const focusStudentInput = useCallback((studentId: string) => {
-    const desktopEl = desktopInputRefs.current[studentId];
-    const mobileEl = mobileInputRefs.current[studentId];
-    const target =
-      desktopEl && desktopEl.offsetParent !== null
-        ? desktopEl
-        : mobileEl && mobileEl.offsetParent !== null
-          ? mobileEl
-          : desktopEl || mobileEl;
-    if (target) {
-      target.focus();
-      target.select();
-      target.scrollIntoView({ block: 'center', behavior: 'smooth' });
-    }
-  }, []);
+  const focusStudentInput = useCallback(
+    (studentId: string) => {
+      const attemptFocus = () => {
+        const desktopEl = desktopInputRefs.current[studentId];
+        const mobileEl = mobileInputRefs.current[studentId];
+        const target =
+          desktopEl && desktopEl.offsetParent !== null
+            ? desktopEl
+            : mobileEl && mobileEl.offsetParent !== null
+              ? mobileEl
+              : desktopEl || mobileEl;
+        if (target) {
+          target.focus();
+          target.select();
+          target.scrollIntoView({ block: 'center', behavior: 'auto' });
+          return true;
+        }
+        return false;
+      };
+
+      if (attemptFocus()) return;
+
+      // If row is outside the virtualized viewport window, scroll it into view first and focus on next frame.
+      const rowIndex = filteredDraftRows.findIndex((r) => r.student_id === studentId);
+      if (rowIndex >= 0 && desktopVirtualizerRef.current) {
+        desktopVirtualizerRef.current.scrollToIndex(rowIndex, { align: 'center' });
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            attemptFocus();
+          });
+        });
+      }
+    },
+    [filteredDraftRows]
+  );
 
   const handleKeyNavigate = useCallback(
     (currentIdx: number, direction: 'NEXT' | 'PREV') => {
@@ -1767,9 +1791,12 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
 
                 {/* Desktop Table Layout (md+) */}
                 <div className="hidden md:block bg-white border border-slate-200 rounded-xl overflow-hidden">
-                  <div className="overflow-x-auto">
+                  <div
+                    ref={desktopTableScrollRef}
+                    className={`overflow-auto ${filteredDraftRows.length > 50 ? 'max-h-[620px]' : ''}`}
+                  >
                     <table className="w-full text-left border-collapse text-sm">
-                      <thead className="bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600">
+                      <thead className="sticky top-0 z-10 bg-slate-50 border-b border-slate-200 text-xs font-semibold text-slate-600">
                         <tr>
                           <th className="py-3 px-4">Roll No</th>
                           <th className="py-3 px-4">Student Name</th>
@@ -1783,8 +1810,16 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
                           <th className="py-3 px-4">Remark</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {filteredDraftRows.map((row, idx) => {
+                      <VirtualTableBody
+                        items={filteredDraftRows}
+                        scrollRef={desktopTableScrollRef}
+                        virtualizerRef={desktopVirtualizerRef}
+                        colSpan={sheet.config.grading_mode === 'MARKS' ? 6 : 5}
+                        estimateSize={64}
+                        virtualizeThreshold={50}
+                        className="divide-y divide-slate-100"
+                        getRowKey={(row) => row.student_id}
+                        renderRow={(row, idx) => {
                           const outcome = computeRowOutcome(row, sheet.config);
                           const err = rowValidationErrors[row.student_id];
                           return (
@@ -1903,8 +1938,8 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
                               </td>
                             </tr>
                           );
-                        })}
-                      </tbody>
+                        }}
+                      />
                     </table>
                   </div>
                 </div>

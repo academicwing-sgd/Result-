@@ -12,6 +12,7 @@ import {
 import { apiClient } from '../services/apiClient';
 import { ROLE_LABELS, type AuthUser, type DashboardSummary } from '../types/domain';
 import { PanelErrorBoundary, lazyWithRetry } from '../components/common/ChunkErrorBoundary';
+import { ExamWorkflowFlowchart } from '../components/dashboard/ExamWorkflowFlowchart';
 
 const SystemIntegrationPanel = lazyWithRetry(() =>
   import('../components/admin/SystemIntegrationPanel').then((m) => ({ default: m.SystemIntegrationPanel }))
@@ -216,7 +217,12 @@ export function RoleDashboard({ user, activeNav, onSelectNav }: RoleDashboardPro
       return withSuspense(<ControllerConsolidationPanel />);
     }
     if (activeNav === 'overview') {
-      return withSuspense(<ControllerProfilePanel onNavigate={onSelectNav} />);
+      return (
+        <div className="space-y-6">
+          <ExamWorkflowFlowchart userRole={user.role} onNavigate={onSelectNav} />
+          {withSuspense(<ControllerProfilePanel onNavigate={onSelectNav} />)}
+        </div>
+      );
     }
   }
 
@@ -232,12 +238,22 @@ export function RoleDashboard({ user, activeNav, onSelectNav }: RoleDashboardPro
       return withSuspense(<TeacherPortalPanel viewMode="profile" onSelectNav={onSelectNav} />);
     }
     if (activeNav === 'overview') {
-      return withSuspense(<TeacherPortalPanel viewMode="overview" onSelectNav={onSelectNav} />);
+      return (
+        <div className="space-y-6">
+          <ExamWorkflowFlowchart userRole={user.role} onNavigate={onSelectNav} />
+          {withSuspense(<TeacherPortalPanel viewMode="overview" onSelectNav={onSelectNav} />)}
+        </div>
+      );
     }
   }
 
   if (user.role === 'DISTRICT_FOCAL_PERSON') {
-    return withSuspense(<DistrictAnalyticsPanel onNavigate={onSelectNav} />);
+    return (
+      <div className="space-y-6">
+        <ExamWorkflowFlowchart userRole={user.role} onNavigate={onSelectNav} />
+        {withSuspense(<DistrictAnalyticsPanel onNavigate={onSelectNav} />)}
+      </div>
+    );
   }
 
   const m = summary?.metrics;
@@ -357,6 +373,8 @@ export function RoleDashboard({ user, activeNav, onSelectNav }: RoleDashboardPro
           </div>
         ))}
       </section>
+
+      <ExamWorkflowFlowchart userRole={user.role} onNavigate={onSelectNav} />
 
       <section className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <div className="bg-white border border-slate-200 rounded-xl p-6">

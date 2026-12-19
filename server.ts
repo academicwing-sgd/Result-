@@ -3,6 +3,7 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
 import { createServer as createViteServer, type ViteDevServer } from 'vite';
 import {
   authenticateRequest,
@@ -125,7 +126,8 @@ export async function createApp(options: { attachFrontend?: boolean } = {}) {
       res.setHeader('Access-Control-Allow-Origin', reqOrigin);
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, If-None-Match');
+      res.setHeader('Access-Control-Expose-Headers', 'ETag');
       res.setHeader('Access-Control-Max-Age', '86400');
     }
     if (req.method === 'OPTIONS') {
@@ -136,6 +138,61 @@ export async function createApp(options: { attachFrontend?: boolean } = {}) {
   });
 
   app.use(express.json({ limit: '12mb' }));
+
+  // Payload optimization: Weak ETag (304 Not Modified), safe Cache-Control, and gzip compression for API JSON responses.
+  app.use('/api', (req: Request, res: Response, next: NextFunction) => {
+    res.json = (body: unknown) => {
+      if (res.headersSent) return res;
+      const serialized = JSON.stringify(body);
+      if (typeof serialized !== 'string') {
+        res.end();
+        return res;
+      }
+      const buffer = Buffer.from(serialized, 'utf8');
+      const isGet = req.method === 'GET';
+      const isAuthSensitive =
+        req.path.startsWith('/auth/') ||
+        req.path.startsWith('/sessions/') ||
+        req.path === '/health';
+
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+
+      if (isGet && !isAuthSensitive && res.statusCode === 200) {
+        const digest = crypto.createHash('sha1').update(buffer).digest('hex').slice(0, 16);
+        const etag = `W/"${buffer.length.toString(36)}-${digest}"`;
+        res.setHeader('ETag', etag);
+        res.setHeader('Cache-Control', 'private, no-cache');
+        const ifNoneMatch = req.headers['if-none-match'];
+        if (ifNoneMatch && String(ifNoneMatch).split(',').map((s) => s.trim()).includes(etag)) {
+          res.status(304).end();
+          return res;
+        }
+      } else if (isAuthSensitive && isGet) {
+        res.setHeader('Cache-Control', 'private, no-store');
+      }
+
+      const acceptEncoding = String(req.headers['accept-encoding'] || '');
+      if (buffer.length >= 1024 && /\bgzip\b/i.test(acceptEncoding) && !res.getHeader('Content-Encoding')) {
+        const compressed = zlib.gzipSync(buffer, { level: 6 });
+        if (compressed.length < buffer.length) {
+          res.setHeader('Content-Encoding', 'gzip');
+          const existingVary = res.getHeader('Vary');
+          res.setHeader(
+            'Vary',
+            existingVary ? `${String(existingVary)}, Accept-Encoding` : 'Accept-Encoding'
+          );
+          res.setHeader('Content-Length', String(compressed.length));
+          res.send(compressed);
+          return res;
+        }
+      }
+
+      res.setHeader('Content-Length', String(buffer.length));
+      res.send(buffer);
+      return res;
+    };
+    next();
+  });
 
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({
@@ -1153,6 +1210,8 @@ export async function createApp(options: { attachFrontend?: boolean } = {}) {
           class_id: req.query.class_id ? String(req.query.class_id) : '',
           search: req.query.search ? String(req.query.search) : '',
           include_inactive: req.query.include_inactive === 'true',
+          limit: req.query.limit ? Number(req.query.limit) : 0,
+          offset: req.query.offset ? Number(req.query.offset) : 0,
         },
         extractBearerToken(req),
         hashIpAddress(req)

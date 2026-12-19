@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { apiClient } from '../../services/apiClient';
+import { VirtualTableBody } from '../common/VirtualTable';
 import {
   downloadStudentImportTemplateExcel,
   exportCollegeStudentsExcel,
@@ -80,6 +81,7 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
 
   // Excel/CSV Bulk Upload & Pre-Import Preview State
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const studentsTableScrollRef = useRef<HTMLDivElement | null>(null);
   const [importFileName, setImportFileName] = useState('');
   const [previewRows, setPreviewRows] = useState<PreviewImportRow[] | null>(null);
   const [duplicateMode, setDuplicateMode] = useState<'SKIP' | 'UPDATE'>('SKIP');
@@ -788,9 +790,12 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
             No students match the selected criteria. Use &ldquo;Add Student&rdquo; or &ldquo;Upload Excel/CSV&rdquo; to populate your college roster.
           </div>
         ) : (
-          <div className="overflow-x-auto">
+          <div
+            ref={studentsTableScrollRef}
+            className={`overflow-auto ${filteredStudents.length > 50 ? 'max-h-[620px]' : ''}`}
+          >
             <table className="w-full text-left border-collapse">
-              <thead>
+              <thead className="sticky top-0 z-10 bg-white">
                 <tr className="border-b border-slate-200 text-xs font-semibold text-slate-500 uppercase tracking-wider">
                   <th className="py-3 pr-4">Roll No</th>
                   <th className="py-3 px-4">Student &amp; Father Name</th>
@@ -800,8 +805,15 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
                   <th className="py-3 pl-4 text-right">Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 text-sm">
-                {filteredStudents.map((s) => (
+              <VirtualTableBody
+                items={filteredStudents}
+                scrollRef={studentsTableScrollRef}
+                colSpan={6}
+                estimateSize={66}
+                virtualizeThreshold={50}
+                className="divide-y divide-slate-100 text-sm"
+                getRowKey={(s) => s.student_id}
+                renderRow={(s) => (
                   <tr key={s.student_id} className="hover:bg-slate-50/70">
                     <td className="py-3 pr-4 font-mono">
                       <p className="font-semibold text-slate-900">{s.roll_no}</p>
@@ -870,8 +882,8 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
                       </div>
                     </td>
                   </tr>
-                ))}
-              </tbody>
+                )}
+              />
             </table>
           </div>
         )}

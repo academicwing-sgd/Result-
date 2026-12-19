@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   Bell,
   CheckCircle2,
@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../hooks/useAuth';
 import { apiClient } from '../../services/apiClient';
+import { VirtualTableBody } from '../common/VirtualTable';
 import {
   exportBlankAttendanceSheetPdf,
   exportSubjectAwardListPdf,
@@ -60,6 +61,8 @@ export function ControllerMonitoringPanel({ onNavigate }: ControllerMonitoringPa
   const [inspectRow, setInspectRow] = useState<ControllerMonitoringRow | null>(null);
   const [entries, setEntries] = useState<ResultEntryDetailRow[]>([]);
   const [entriesLoading, setEntriesLoading] = useState(false);
+  const monitoringScrollRef = useRef<HTMLDivElement | null>(null);
+  const entriesScrollRef = useRef<HTMLDivElement | null>(null);
 
   // Return / Reopen Remarks Modal
   const [remarkAction, setRemarkAction] = useState<{
@@ -542,9 +545,12 @@ export function ControllerMonitoringPanel({ onNavigate }: ControllerMonitoringPa
             No teacher subject assignments or submissions found for the selected filter.
           </div>
         ) : (
-          <div className="overflow-x-auto">
+          <div
+            ref={monitoringScrollRef}
+            className={`overflow-auto ${filteredRows.length > 40 ? 'max-h-[600px]' : ''}`}
+          >
             <table className="w-full text-left border-collapse">
-              <thead>
+              <thead className="sticky top-0 z-10 bg-white">
                 <tr className="border-b border-slate-200 text-xs font-semibold text-slate-500 uppercase tracking-wider">
                   <th className="py-3 pr-2 w-8">
                     {!examLocked && approvableVisibleSubIds.length > 0 ? (
@@ -567,8 +573,15 @@ export function ControllerMonitoringPanel({ onNavigate }: ControllerMonitoringPa
                   <th className="py-3 pl-4 text-right">Review Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 text-sm">
-                {filteredRows.map((r) => {
+              <VirtualTableBody
+                items={filteredRows}
+                scrollRef={monitoringScrollRef}
+                colSpan={8}
+                estimateSize={82}
+                virtualizeThreshold={40}
+                className="divide-y divide-slate-100 text-sm"
+                getRowKey={(r) => r.assignment_id}
+                renderRow={(r) => {
                   const canBulkSelect = !examLocked && r.status === 'SUBMITTED' && Boolean(r.submission_id);
                   const isSelected = Boolean(r.submission_id && selectedSubIds.includes(r.submission_id));
                   return (
@@ -731,8 +744,8 @@ export function ControllerMonitoringPanel({ onNavigate }: ControllerMonitoringPa
                     </td>
                   </tr>
                   );
-                })}
-              </tbody>
+                }}
+              />
             </table>
           </div>
         )}
@@ -783,14 +796,14 @@ export function ControllerMonitoringPanel({ onNavigate }: ControllerMonitoringPa
                 </button>
               </div>
             </div>
-            <div className="p-6 overflow-y-auto flex-1">
+            <div ref={entriesScrollRef} className="p-6 overflow-y-auto flex-1">
               {entriesLoading ? (
                 <p className="text-sm text-slate-500">Loading student marks...</p>
               ) : entries.length === 0 ? (
                 <p className="text-sm text-slate-500">No individual student mark entries found in this submission.</p>
               ) : (
                 <table className="w-full text-left border-collapse text-sm">
-                  <thead>
+                  <thead className="sticky top-0 z-10 bg-white">
                     <tr className="border-b border-slate-200 text-xs font-semibold text-slate-500 uppercase">
                       <th className="py-2 pr-3">Roll No</th>
                       <th className="py-2 px-3">Student Name</th>
@@ -800,8 +813,15 @@ export function ControllerMonitoringPanel({ onNavigate }: ControllerMonitoringPa
                       <th className="py-2 pl-3">Remark</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {entries.map((en) => (
+                  <VirtualTableBody
+                    items={entries}
+                    scrollRef={entriesScrollRef}
+                    colSpan={6}
+                    estimateSize={42}
+                    virtualizeThreshold={50}
+                    className="divide-y divide-slate-100"
+                    getRowKey={(en) => en.result_id}
+                    renderRow={(en) => (
                       <tr key={en.result_id}>
                         <td className="py-2 pr-3 font-mono font-medium">{en.roll_no}</td>
                         <td className="py-2 px-3">{en.student_name}</td>
@@ -826,8 +846,8 @@ export function ControllerMonitoringPanel({ onNavigate }: ControllerMonitoringPa
                         </td>
                         <td className="py-2 pl-3 text-xs text-slate-500">{en.teacher_remark || '—'}</td>
                       </tr>
-                    ))}
-                  </tbody>
+                    )}
+                  />
                 </table>
               )}
             </div>

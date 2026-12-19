@@ -501,9 +501,13 @@ function initializeAll28Tables(db: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS idx_sessions_user ON Sessions(user_id, revoked);
     CREATE INDEX IF NOT EXISTS idx_users_role_college ON Users(role, college_id, is_active);
     CREATE INDEX IF NOT EXISTS idx_students_college_class ON Students(college_id, class_id, is_active);
+    CREATE INDEX IF NOT EXISTS idx_students_college_active ON Students(college_id, is_active, class_id, roll_no);
     CREATE INDEX IF NOT EXISTS idx_assignments_scope ON Teacher_Assignments(college_id, teacher_id, is_active);
     CREATE INDEX IF NOT EXISTS idx_teacher_sub_scope ON Teacher_Submissions(exam_id, college_id, status);
     CREATE INDEX IF NOT EXISTS idx_results_scope ON Result_Entries(exam_id, college_id, class_id, subject_id, teacher_id);
+    CREATE INDEX IF NOT EXISTS idx_ser_scope ON Student_Exam_Registrations(exam_id, college_id, class_id, subject_id);
+    CREATE INDEX IF NOT EXISTS idx_exam_subjects_scope ON Exam_Subjects(exam_id, class_id, subject_id, is_enabled);
+    CREATE INDEX IF NOT EXISTS idx_college_sub_exam ON College_Submissions(exam_id, college_id, version_no);
     CREATE INDEX IF NOT EXISTS idx_audit_time_role ON Audit_Logs(timestamp, actor_role, entity_type);
     CREATE INDEX IF NOT EXISTS idx_notifications_scope ON Notifications(recipient_user_id, recipient_role, college_id, created_at);
     CREATE INDEX IF NOT EXISTS idx_form_submissions_scope ON Form_Submissions(form_id, submitted_by_user_id, college_id);
@@ -4434,15 +4438,26 @@ export function handleLocalSqliteAction(
         params.push(like, like, like, like);
       }
 
+      const rawLimit = Number(payload.limit || 0);
+      const rawOffset = Number(payload.offset || 0);
+      const usePagination = Number.isFinite(rawLimit) && rawLimit > 0;
+      const limitClause = usePagination ? ' LIMIT ? OFFSET ?' : '';
+      if (usePagination) {
+        params.push(Math.min(5000, Math.floor(rawLimit)), Math.max(0, Math.floor(rawOffset || 0)));
+      }
+
       const rows = db
         .prepare(`
           SELECT
-            st.*,
+            st.student_id, st.college_id, st.roll_no, st.registration_no,
+            st.student_name, st.father_name, st.class_id, st.section_name,
+            st.enrolled_subject_ids, st.admission_year, st.is_active,
+            st.import_batch_id, st.created_at, st.updated_at,
             cls.class_code, cls.class_name, cls.year_level
           FROM Students st
           LEFT JOIN Classes cls ON cls.class_id = st.class_id
           WHERE ${conditions.join(' AND ')}
-          ORDER BY cls.year_level ASC, cls.class_name ASC, st.roll_no ASC
+          ORDER BY cls.year_level ASC, cls.class_name ASC, st.roll_no ASC${limitClause}
         `)
         .all(...params) as Array<Record<string, unknown>>;
 
@@ -4967,7 +4982,8 @@ export function handleLocalSqliteAction(
       const entries = db
         .prepare(`
           SELECT
-            re.*,
+            re.result_id, re.student_id, re.marks_obtained, re.max_marks,
+            re.pass_marks, re.is_absent, re.computed_status, re.teacher_remark, re.updated_at,
             st.roll_no, st.student_name, st.father_name
           FROM Result_Entries re
           LEFT JOIN Students st ON st.student_id = re.student_id
@@ -5471,39 +5487,79 @@ export function handleLocalSqliteAction(
         subByKey.set(`${s.exam_id}::${s.class_id}::${s.subject_id}`, s);
       }
 
-      const getEligibleCount = (examId: string, classId: string, subjectId: string): number => {
-        const regRows = db
-          .prepare(
-            'SELECT student_id, is_eligible FROM Student_Exam_Registrations WHERE exam_id = ? AND college_id = ? AND class_id = ? AND subject_id = ?'
-          )
-          .all(examId, collegeId, classId, subjectId) as Array<{ student_id: string; is_eligible: number }>;
-        if (regRows.length > 0) {
-          const eligibleSet = new Set(regRows.filter((r) => Number(r.is_eligible) === 1).map((r) => r.student_id));
-          const clsStudents = db
-            .prepare('SELECT student_id FROM Students WHERE college_id = ? AND class_id = ? AND is_active = 1')
-            .all(collegeId, classId) as Array<{ student_id: string }>;
-          return clsStudents.filter((s) => eligibleSet.has(s.student_id)).length;
+      // Batch-load registrations, active students, and entered result counts to eliminate N+1 queries per sheet card.
+      const allCollegeRegistrations = db
+        .prepare(
+          'SELECT exam_id, class_id, subject_id, student_id, is_eligible FROM Student_Exam_Registrations WHERE college_id = ?'
+        )
+        .all(collegeId) as Array<{
+          exam_id: string;
+          class_id: string;
+          subject_id: string;
+          student_id: string;
+          is_eligible: number;
+        }>;
+      const regsByScopeKey = new Map<string, { hasRows: boolean; eligibleIds: Set<string> }>();
+      for (const r of allCollegeRegistrations) {
+        const key = `${r.exam_id}::${r.class_id}::${r.subject_id}`;
+        let bucket = regsByScopeKey.get(key);
+        if (!bucket) {
+          bucket = { hasRows: true, eligibleIds: new Set<string>() };
+          regsByScopeKey.set(key, bucket);
         }
-        const clsStudents = db
-          .prepare('SELECT student_id, enrolled_subject_ids FROM Students WHERE college_id = ? AND class_id = ? AND is_active = 1')
-          .all(collegeId, classId) as Array<{ student_id: string; enrolled_subject_ids: string }>;
-        return clsStudents.filter((s) => {
-          try {
-            const arr = JSON.parse(String(s.enrolled_subject_ids || '[]'));
-            return !Array.isArray(arr) || arr.length === 0 || arr.map(String).includes(subjectId);
-          } catch {
-            return true;
+        if (Number(r.is_eligible) === 1) {
+          bucket.eligibleIds.add(String(r.student_id));
+        }
+      }
+
+      const allCollegeStudents = db
+        .prepare('SELECT student_id, class_id, enrolled_subject_ids FROM Students WHERE college_id = ? AND is_active = 1')
+        .all(collegeId) as Array<{ student_id: string; class_id: string; enrolled_subject_ids: string }>;
+      const studentsByClass = new Map<string, Array<{ student_id: string; subjectSet: Set<string> | null }>>();
+      for (const s of allCollegeStudents) {
+        let subjectSet: Set<string> | null = null;
+        try {
+          const arr = JSON.parse(String(s.enrolled_subject_ids || '[]'));
+          if (Array.isArray(arr) && arr.length > 0) {
+            subjectSet = new Set(arr.map(String));
           }
-        }).length;
+        } catch {
+          subjectSet = null;
+        }
+        const clsList = studentsByClass.get(s.class_id) || [];
+        clsList.push({ student_id: String(s.student_id), subjectSet });
+        studentsByClass.set(s.class_id, clsList);
+      }
+
+      const enteredCountRows = db
+        .prepare(
+          'SELECT exam_id, class_id, subject_id, COUNT(*) AS cnt FROM Result_Entries WHERE college_id = ? AND teacher_id = ? GROUP BY exam_id, class_id, subject_id'
+        )
+        .all(collegeId, teacherId) as Array<{ exam_id: string; class_id: string; subject_id: string; cnt: number }>;
+      const enteredCountByKey = new Map<string, number>();
+      for (const row of enteredCountRows) {
+        enteredCountByKey.set(`${row.exam_id}::${row.class_id}::${row.subject_id}`, Number(row.cnt || 0));
+      }
+
+      const getEligibleCount = (examId: string, classId: string, subjectId: string): number => {
+        const clsStudents = studentsByClass.get(classId) || [];
+        const regBucket = regsByScopeKey.get(`${examId}::${classId}::${subjectId}`);
+        if (regBucket && regBucket.hasRows) {
+          let cnt = 0;
+          for (const s of clsStudents) {
+            if (regBucket.eligibleIds.has(s.student_id)) cnt += 1;
+          }
+          return cnt;
+        }
+        let cnt = 0;
+        for (const s of clsStudents) {
+          if (!s.subjectSet || s.subjectSet.has(subjectId)) cnt += 1;
+        }
+        return cnt;
       };
 
       const countEnteredEntries = (examId: string, classId: string, subjectId: string): number => {
-        const row = db
-          .prepare(
-            'SELECT COUNT(*) AS cnt FROM Result_Entries WHERE exam_id = ? AND college_id = ? AND class_id = ? AND subject_id = ? AND teacher_id = ?'
-          )
-          .get(examId, collegeId, classId, subjectId, teacherId) as { cnt: number };
-        return Number(row.cnt || 0);
+        return enteredCountByKey.get(`${examId}::${classId}::${subjectId}`) || 0;
       };
 
       const buildSheetCard = (exam: Record<string, unknown>, a: Record<string, unknown>, es: Record<string, unknown>) => {
@@ -5586,22 +5642,34 @@ export function handleLocalSqliteAction(
         }
       }
 
+      // Batch-load Class & Subject metadata maps for historical fallback lookups.
+      const allClassesMeta = db
+        .prepare('SELECT class_id, class_code, class_name, year_level FROM Classes')
+        .all() as Array<{ class_id: string; class_code?: string; class_name?: string; year_level?: number }>;
+      const classMetaById = new Map(allClassesMeta.map((c) => [c.class_id, c]));
+      const allSubjectsMeta = db
+        .prepare('SELECT subject_id, subject_code, subject_name FROM Subjects')
+        .all() as Array<{ subject_id: string; subject_code?: string; subject_name?: string }>;
+      const subjectMetaById = new Map(allSubjectsMeta.map((s) => [s.subject_id, s]));
+
       // History covers all existing teacher submissions (both active and previous exams) plus previous-exam assigned sheets
       const historyMap = new Map<string, ReturnType<typeof buildSheetCard>>();
       for (const s of submissions) {
         const exam = nonDraftExams.find((e) => String(e.exam_id) === String(s.exam_id));
         if (!exam) continue;
+        const clsMeta = classMetaById.get(String(s.class_id));
+        const subMeta = subjectMetaById.get(String(s.subject_id));
         const a = assignments.find((x) => String(x.assignment_id) === String(s.assignment_id)) || {
           assignment_id: String(s.assignment_id || ''),
           class_id: String(s.class_id),
           subject_id: String(s.subject_id),
           academic_session: String(exam.academic_session || ''),
           section_name: '',
-          class_code: (db.prepare('SELECT class_code FROM Classes WHERE class_id = ?').get(String(s.class_id)) as { class_code?: string } | undefined)?.class_code || '',
-          class_name: (db.prepare('SELECT class_name FROM Classes WHERE class_id = ?').get(String(s.class_id)) as { class_name?: string } | undefined)?.class_name || String(s.class_id),
-          year_level: (db.prepare('SELECT year_level FROM Classes WHERE class_id = ?').get(String(s.class_id)) as { year_level?: number } | undefined)?.year_level || 1,
-          subject_code: (db.prepare('SELECT subject_code FROM Subjects WHERE subject_id = ?').get(String(s.subject_id)) as { subject_code?: string } | undefined)?.subject_code || '',
-          subject_name: (db.prepare('SELECT subject_name FROM Subjects WHERE subject_id = ?').get(String(s.subject_id)) as { subject_name?: string } | undefined)?.subject_name || String(s.subject_id),
+          class_code: clsMeta?.class_code || '',
+          class_name: clsMeta?.class_name || String(s.class_id),
+          year_level: clsMeta?.year_level || 1,
+          subject_code: subMeta?.subject_code || '',
+          subject_name: subMeta?.subject_name || String(s.subject_id),
         };
         const es = examSubjectMap.get(`${s.exam_id}::${s.class_id}::${s.subject_id}`) || {
           grading_mode: 'MARKS',
@@ -5793,7 +5861,9 @@ export function handleLocalSqliteAction(
       const eligibleRegSet = new Set(regRows.filter((r) => Number(r.is_eligible) === 1).map((r) => r.student_id));
 
       const allClassStudents = db
-        .prepare('SELECT * FROM Students WHERE college_id = ? AND class_id = ? AND is_active = 1 ORDER BY roll_no ASC')
+        .prepare(
+          'SELECT student_id, roll_no, registration_no, student_name, father_name, section_name, enrolled_subject_ids FROM Students WHERE college_id = ? AND class_id = ? AND is_active = 1 ORDER BY roll_no ASC'
+        )
         .all(collegeId, classId) as Array<Record<string, unknown>>;
 
       const eligibleStudents = allClassStudents.filter((st) => {
@@ -5810,7 +5880,7 @@ export function handleLocalSqliteAction(
 
       const savedEntries = db
         .prepare(
-          'SELECT * FROM Result_Entries WHERE exam_id = ? AND college_id = ? AND class_id = ? AND subject_id = ? AND teacher_id = ?'
+          'SELECT result_id, student_id, marks_obtained, is_absent, computed_status, teacher_remark, updated_at FROM Result_Entries WHERE exam_id = ? AND college_id = ? AND class_id = ? AND subject_id = ? AND teacher_id = ?'
         )
         .all(examId, collegeId, classId, subjectId, ownTeacherId) as Array<Record<string, unknown>>;
       const entryByStudent = new Map<string, Record<string, unknown>>();
