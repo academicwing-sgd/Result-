@@ -21,6 +21,7 @@ import {
   Landmark,
   Loader2,
   Lock,
+  Search,
   Shield,
   UserCheck,
   UserRound,
@@ -124,7 +125,11 @@ function HedAcademicCrest() {
 
 const EASE_OUT_EXPO: [number, number, number, number] = [0.16, 1, 0.3, 1];
 
-export function LoginPage() {
+interface LoginPageProps {
+  onOpenPublicResults?: () => void;
+}
+
+export function LoginPage({ onOpenPublicResults }: LoginPageProps) {
   const { bootstrap, login, claimAdmin } = useAuth();
   const isSetupMode = Boolean(bootstrap?.needsAdminSetup);
 
@@ -593,7 +598,25 @@ export function LoginPage() {
                   </motion.button>
                 </form>
 
-                {isSetupMode ? (
+                {!isSetupMode ? (
+                  <div className="mt-5 pt-4 border-t border-slate-200 flex items-center justify-between gap-3">
+                    <span className="text-xs text-slate-500">Student or parent?</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (onOpenPublicResults) {
+                          onOpenPublicResults();
+                        } else {
+                          window.location.hash = '#/results-lookup';
+                        }
+                      }}
+                      className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-[#0F294A] hover:bg-slate-50 whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F294A]"
+                    >
+                      <Search className="h-3.5 w-3.5 text-[#15803D] shrink-0" />
+                      Check Student Result
+                    </button>
+                  </div>
+                ) : (
                   <div className="mt-5 pt-4 border-t border-slate-200">
                     <button
                       type="button"
@@ -613,7 +636,7 @@ export function LoginPage() {
                       )}
                     </button>
                   </div>
-                ) : null}
+                )}
               </div>
             </section>
           </motion.div>

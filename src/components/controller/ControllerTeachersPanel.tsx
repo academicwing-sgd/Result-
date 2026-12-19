@@ -7,10 +7,12 @@ import {
   Plus,
   Search,
   Unlock,
+  Upload,
   UserPlus,
   X,
 } from 'lucide-react';
 import { apiClient } from '../../services/apiClient';
+import { BulkImportTeachersModal } from './BulkImportTeachersModal';
 import type {
   AuthUser,
   ClassRecord,
@@ -37,6 +39,7 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
 
   // Create Teacher Modal
   const [showCreateModal, setShowCreateModal] = useState(false);
+  const [showImportModal, setShowImportModal] = useState(false);
   const [createForm, setCreateForm] = useState({
     username: '',
     password: '',
@@ -143,6 +146,11 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
         )
     );
   }, [teachers, search]);
+
+  const existingUsernames = useMemo(
+    () => new Set(teachers.map((t) => t.username.trim().toLowerCase())),
+    [teachers]
+  );
 
   const duplicateAssignMatch = useMemo(() => {
     if (!assignForm.is_active) return null;
@@ -386,6 +394,14 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
             >
               <BookOpen className="h-4 w-4 text-[#15803D]" />
               Add Subject
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowImportModal(true)}
+              className="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-800 hover:bg-slate-50 transition-colors whitespace-nowrap"
+            >
+              <Upload className="h-4 w-4 text-[#0F294A]" />
+              Import Teachers
             </button>
             <button
               type="button"
@@ -1312,6 +1328,19 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
           </div>
         </div>
       ) : null}
+
+      <BulkImportTeachersModal
+        open={showImportModal}
+        onClose={() => setShowImportModal(false)}
+        existingUsernames={existingUsernames}
+        onImported={(res) => {
+          setError(null);
+          setFeedback(
+            `Bulk import finished: ${res.created_count} teacher(s) created, ${res.assigned_count} initial assignment(s) added, ${res.skipped_count} skipped.`
+          );
+          void loadAll();
+        }}
+      />
     </div>
   );
 }

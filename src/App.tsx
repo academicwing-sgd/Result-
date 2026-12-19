@@ -17,6 +17,9 @@ const ForcePasswordChangePage = lazyWithRetry(() =>
     default: m.ForcePasswordChangePage,
   }))
 );
+const PublicResultsPage = lazyWithRetry(() =>
+  import('./pages/PublicResultsPage').then((m) => ({ default: m.PublicResultsPage }))
+);
 
 function resolveNavFromHash(hashValue: string, userRole: string): string | null {
   const path = hashValue.replace(/^#/, '') || '/';
@@ -35,6 +38,19 @@ function PortalRouter() {
   const [passwordModalOpen, setPasswordModalOpen] = useState(false);
   const [bannerMessage, setBannerMessage] = useState<string | null>(null);
   const [routeWarning, setRouteWarning] = useState<string | null>(null);
+  const [publicResultsOpen, setPublicResultsOpen] = useState(
+    () => window.location.hash === '#/results-lookup'
+  );
+
+  const openPublicResults = useCallback(() => {
+    setPublicResultsOpen(true);
+    window.location.hash = '#/results-lookup';
+  }, []);
+
+  const backToLogin = useCallback(() => {
+    setPublicResultsOpen(false);
+    window.location.hash = '#/login';
+  }, []);
 
   const navigateToNav = useCallback(
     (navId: string) => {
@@ -54,10 +70,26 @@ function PortalRouter() {
     [user]
   );
 
+  // Keep unauthenticated public results lookup route synced with hash changes
+  useEffect(() => {
+    const onHashChange = () => {
+      if (!user) {
+        setPublicResultsOpen(window.location.hash === '#/results-lookup');
+      }
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, [user]);
+
   // Role-based redirection & protected hash route enforcement
   useEffect(() => {
     if (loading) return;
     if (!user) {
+      if (window.location.hash === '#/results-lookup') {
+        setPublicResultsOpen(true);
+        return;
+      }
+      setPublicResultsOpen(false);
       window.location.hash = '#/login';
       return;
     }
@@ -130,7 +162,20 @@ function PortalRouter() {
   }
 
   if (!user) {
-    return <LoginPage />;
+    if (publicResultsOpen) {
+      return (
+        <Suspense
+          fallback={
+            <div className="min-h-screen flex items-center justify-center bg-slate-50 px-4 text-sm text-slate-600">
+              Loading Student Result Lookup Portal...
+            </div>
+          }
+        >
+          <PublicResultsPage onBackToLogin={backToLogin} />
+        </Suspense>
+      );
+    }
+    return <LoginPage onOpenPublicResults={openPublicResults} />;
   }
 
   if (user.must_change_password) {

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
+  ArrowRightCircle,
   CheckCircle2,
   Download,
   Edit3,
@@ -13,6 +14,7 @@ import {
 } from 'lucide-react';
 import { apiClient } from '../../services/apiClient';
 import { VirtualTableBody } from '../common/VirtualTable';
+import { PromoteClassModal } from './PromoteClassModal';
 import {
   downloadStudentImportTemplateExcel,
   exportCollegeStudentsExcel,
@@ -87,6 +89,7 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
   const [duplicateMode, setDuplicateMode] = useState<'SKIP' | 'UPDATE'>('SKIP');
   const [importing, setImporting] = useState(false);
   const [showImportHistory, setShowImportHistory] = useState(false);
+  const [promoteModalOpen, setPromoteModalOpen] = useState(false);
 
   async function loadAll() {
     setLoading(true);
@@ -492,8 +495,17 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
             </button>
             <button
               type="button"
+              onClick={() => setPromoteModalOpen(true)}
+              disabled={classes.length === 0 || students.length === 0}
+              className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
+            >
+              <ArrowRightCircle className="h-4 w-4 text-[#0F294A]" />
+              Promote Class
+            </button>
+            <button
+              type="button"
               onClick={openCreateModal}
-              className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0F294A] text-xs font-semibold text-white hover:bg-[#1a3d6b]"
+              className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0F294A] text-xs font-semibold text-white hover:bg-[#1a3d6b] whitespace-nowrap"
             >
               <Plus className="h-4 w-4" />
               Add Student
@@ -1027,6 +1039,19 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
           </div>
         </div>
       ) : null}
+
+      <PromoteClassModal
+        open={promoteModalOpen}
+        onClose={() => setPromoteModalOpen(false)}
+        classes={classes}
+        students={students}
+        initialClassId={classFilter}
+        onCompleted={(summary) => {
+          setError(null);
+          setFeedback(summary);
+          void loadAll();
+        }}
+      />
     </div>
   );
 }

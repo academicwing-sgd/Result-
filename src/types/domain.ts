@@ -1487,6 +1487,161 @@ export interface ComprehensiveAnalyticsReport {
   pending_items: AnalyticsPendingItemRow[];
 }
 
+// Public Student Result Lookup Portal
+export interface PublicResultMetaResponse {
+  exams: Array<{
+    exam_id: string;
+    exam_code: string;
+    exam_title: string;
+    exam_type: string;
+    academic_session: string;
+    status: ExamStatus;
+    published_colleges_count: number;
+  }>;
+  colleges: Array<{
+    college_id: string;
+    college_code: string;
+    college_name: string;
+    tehsil: string;
+  }>;
+}
+
+export interface PublicResultSubjectRow {
+  subject_id: string;
+  subject_code: string;
+  subject_name: string;
+  max_marks: number;
+  pass_marks: number;
+  marks_obtained: number | null;
+  is_absent: boolean;
+  computed_status: 'PASS' | 'FAIL' | 'ABSENT';
+}
+
+export interface PublicStudentResultLookupResponse {
+  exam: {
+    exam_id: string;
+    exam_code: string;
+    exam_title: string;
+    exam_type: string;
+    academic_session: string;
+    status: ExamStatus;
+  };
+  college: {
+    college_id: string;
+    college_code: string;
+    college_name: string;
+    tehsil: string;
+  };
+  student: {
+    student_id: string;
+    roll_no: string;
+    registration_no: string;
+    student_name: string;
+    father_name: string;
+    class_id: string;
+    class_name: string;
+    year_level: 1 | 2;
+    section_name: string;
+  };
+  verification: {
+    district_accepted: boolean;
+    controller_approved_subjects: number;
+    verified_label: string;
+    verified_at: string | null;
+  };
+  summary: {
+    subjects_count: number;
+    total_max_marks: number;
+    total_obtained_marks: number;
+    percentage: number;
+    grade: string;
+    passed_count: number;
+    failed_count: number;
+    absent_count: number;
+    overall_status: 'PASS' | 'FAIL' | 'ABSENT';
+  };
+  subjects: PublicResultSubjectRow[];
+}
+
+// Student Class Promotion & Rollover
+export interface StudentPromoteResult {
+  mode: 'PROMOTE' | 'ARCHIVE';
+  source_class_id: string;
+  target_class_id: string | null;
+  promoted_count: number;
+  archived_count: number;
+  excluded_count: number;
+  skipped_conflicts: Array<{ roll_no: string; student_name: string; reason: string }>;
+}
+
+// Teacher Bulk Import
+export interface TeacherBulkImportRowInput {
+  username: string;
+  full_name: string;
+  password?: string;
+  email?: string;
+  phone?: string;
+  employee_code?: string;
+  designation?: string;
+  department?: string;
+  qualification?: string;
+  class_name?: string;
+  subject_code?: string;
+  section_name?: string;
+}
+
+export interface TeacherBulkImportResult {
+  total_rows: number;
+  created_count: number;
+  assigned_count: number;
+  skipped_count: number;
+  errors: Array<{ row_index: number; username: string; reason: string }>;
+}
+
+// Multi-Exam Student Progress Comparison
+export interface StudentProgressExamCell {
+  exam_id: string;
+  exam_code: string;
+  exam_title: string;
+  subjects_count: number;
+  obtained_marks: number;
+  max_marks: number;
+  percentage: number;
+  overall_status: 'PASS' | 'FAIL' | 'ABSENT';
+}
+
+export interface StudentProgressRow {
+  student_id: string;
+  roll_no: string;
+  student_name: string;
+  father_name: string;
+  college_id: string;
+  college_name: string;
+  class_id: string;
+  class_name: string;
+  year_level: 1 | 2;
+  exams: Record<string, StudentProgressExamCell>;
+  latest_percentage: number | null;
+  previous_percentage: number | null;
+  delta_percentage: number | null;
+  trend: 'UP' | 'DOWN' | 'FLAT' | 'SINGLE';
+}
+
+export interface StudentProgressComparisonResponse {
+  exams: Array<{
+    exam_id: string;
+    exam_code: string;
+    exam_title: string;
+    academic_session: string;
+    created_at: string;
+    average_percentage: number;
+    appeared_students: number;
+  }>;
+  classes: Array<{ class_id: string; class_name: string; year_level: 1 | 2 }>;
+  students: StudentProgressRow[];
+}
+
+
 
 
 

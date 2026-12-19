@@ -53,7 +53,12 @@ const STATIC_ROUTE_ACTION_MAP: Record<string, string> = {
   'GET /api/forms': 'forms.list',
   'POST /api/forms': 'forms.save',
   'GET /api/reports/overview': 'reports.generate',
+  'GET /api/reports/student-progress': 'reports.studentProgress',
   'POST /api/reports/audit-export': 'reports.logExport',
+  'GET /api/public/results/meta': 'public.results.meta',
+  'GET /api/public/results/lookup': 'public.results.lookup',
+  'POST /api/controller/students/promote': 'controller.students.promote',
+  'POST /api/controller/teachers/import': 'controller.teachers.import',
 };
 
 function isOriginAllowed(normalizedOrigin: string, allowedList: string[], requestOrigin: string): boolean {

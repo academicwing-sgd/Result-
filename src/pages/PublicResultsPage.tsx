@@ -1,0 +1,427 @@
+import { useEffect, useState, type FormEvent } from 'react';
+import {
+  ArrowLeft,
+  Award,
+  CheckCircle2,
+  Printer,
+  Search,
+  ShieldCheck,
+} from 'lucide-react';
+import { apiClient } from '../services/apiClient';
+import { exportStudentDmcsPdf, type StudentDmcCard } from '../services/reportExport';
+import type {
+  PublicResultMetaResponse,
+  PublicStudentResultLookupResponse,
+} from '../types/domain';
+import { GovtFooter } from '../components/layout/GovtFooter';
+
+interface PublicResultsPageProps {
+  onBackToLogin: () => void;
+}
+
+export function PublicResultsPage({ onBackToLogin }: PublicResultsPageProps) {
+  const [meta, setMeta] = useState<PublicResultMetaResponse | null>(null);
+  const [loadingMeta, setLoadingMeta] = useState(true);
+  const [examId, setExamId] = useState('');
+  const [collegeId, setCollegeId] = useState('');
+  const [rollNo, setRollNo] = useState('');
+  const [registrationNo, setRegistrationNo] = useState('');
+  const [searching, setSearching] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [result, setResult] = useState<PublicStudentResultLookupResponse | null>(null);
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    setLoadingMeta(true);
+    apiClient
+      .getPublicResultsMeta()
+      .then((data) => {
+        if (!active) return;
+        setMeta(data);
+        if (data.exams.length > 0) {
+          const withPublished = data.exams.find((e) => e.published_colleges_count > 0) || data.exams[0];
+          setExamId(withPublished.exam_id);
+        }
+        if (data.colleges.length > 0) {
+          setCollegeId(data.colleges[0].college_id);
+        }
+      })
+      .catch((err) => {
+        if (active) setError(err instanceof Error ? err.message : 'Unable to load published examinations.');
+      })
+      .finally(() => {
+        if (active) setLoadingMeta(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleLookup = async (e: FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setResult(null);
+    if (!examId || !collegeId || (!rollNo.trim() && !registrationNo.trim())) {
+      setError('Please select an examination, college, and enter a Roll Number.');
+      return;
+    }
+    setSearching(true);
+    try {
+      const data = await apiClient.lookupPublicStudentResult({
+        exam_id: examId,
+        college_id: collegeId,
+        roll_no: rollNo.trim(),
+        registration_no: registrationNo.trim() || undefined,
+      });
+      setResult(data);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No matching verified result was found.');
+    } finally {
+      setSearching(false);
+    }
+  };
+
+  const handleDownloadDmc = async () => {
+    if (!result) return;
+    setDownloadingPdf(true);
+    try {
+      const card: StudentDmcCard = {
+        key: `${result.exam.exam_id}::${result.student.student_id}`,
+        exam_id: result.exam.exam_id,
+        exam_title: result.exam.exam_title,
+        college_id: result.college.college_id,
+        college_name: result.college.college_name,
+        class_id: result.student.class_id,
+        class_name: result.student.class_name,
+        year_level: result.student.year_level,
+        student_id: result.student.student_id,
+        roll_no: result.student.roll_no,
+        student_name: result.student.student_name,
+        father_name: result.student.father_name,
+        subjects: result.subjects.map((s) => ({
+          result_id: `${result.student.student_id}-${s.subject_id}`,
+          exam_id: result.exam.exam_id,
+          exam_title: result.exam.exam_title,
+          college_id: result.college.college_id,
+          college_name: result.college.college_name,
+          class_id: result.student.class_id,
+          class_name: result.student.class_name,
+          year_level: result.student.year_level,
+          subject_id: s.subject_id,
+          subject_code: s.subject_code,
+          subject_name: s.subject_name,
+          student_id: result.student.student_id,
+          roll_no: result.student.roll_no,
+          student_name: result.student.student_name,
+          father_name: result.student.father_name,
+          marks_obtained: s.marks_obtained,
+          max_marks: s.max_marks,
+          pass_marks: s.pass_marks,
+          is_absent: s.is_absent,
+          computed_status: s.computed_status,
+          teacher_id: '',
+          teacher_name: '',
+          teacher_remark: '',
+          submission_status: 'APPROVED',
+          updated_at: result.verification.verified_at || new Date().toISOString(),
+        })),
+        total_max_marks: result.summary.total_max_marks,
+        total_obtained_marks: result.summary.total_obtained_marks,
+        percentage: result.summary.percentage,
+        grade: result.summary.grade,
+        passed_count: result.summary.passed_count,
+        failed_count: result.summary.failed_count,
+        absent_count: result.summary.absent_count,
+        overall_status: result.summary.overall_status,
+      };
+      await exportStudentDmcsPdf([card], {
+        preparedBy: result.verification.verified_label,
+        batchLabel: `Roll-${result.student.roll_no}`,
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to download DMC PDF.');
+    } finally {
+      setDownloadingPdf(false);
+    }
+  };
+
+  return (
+    <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
+      {/* Clean Institutional Top Bar */}
+      <header className="bg-[#0F294A] text-white border-b border-slate-800">
+        <div className="max-w-5xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <Award className="h-5 w-5 text-emerald-400 shrink-0" aria-hidden="true" />
+            <span className="font-semibold text-sm sm:text-base tracking-tight whitespace-nowrap truncate">
+              HED Sargodha Student Result Portal
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={onBackToLogin}
+            className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg border border-white/25 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-white/10 transition-colors whitespace-nowrap shrink-0"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+            Staff Sign In
+          </button>
+        </div>
+      </header>
+
+      <main className="flex-1 max-w-5xl w-full mx-auto px-4 sm:px-6 py-8 sm:py-10 space-y-6">
+        <section className="bg-white border border-slate-200 rounded-xl p-6 sm:p-8 space-y-5">
+          <div>
+            <p className="text-xs font-medium text-[#15803D]">
+              Verified Public Gazette · Higher Education Department Punjab
+            </p>
+            <h1 className="mt-1 text-xl sm:text-2xl font-semibold text-slate-900 tracking-tight">
+              Check Official Examination Result
+            </h1>
+            <p className="mt-1 text-sm text-slate-600 max-w-2xl">
+              Select your examination and college, then enter your Roll Number to view and download your verified Detailed Marks Certificate. Only approved results are shown.
+            </p>
+          </div>
+
+          <form onSubmit={handleLookup} className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 items-end">
+            <div className="lg:col-span-2">
+              <label htmlFor="pub-exam" className="block text-xs font-medium text-slate-700 mb-1.5">
+                Examination
+              </label>
+              <select
+                id="pub-exam"
+                required
+                disabled={loadingMeta || !meta || meta.exams.length === 0}
+                value={examId}
+                onChange={(e) => setExamId(e.target.value)}
+                className="w-full min-h-[42px] rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0F294A]"
+              >
+                {loadingMeta ? (
+                  <option value="">Loading examinations...</option>
+                ) : meta && meta.exams.length > 0 ? (
+                  meta.exams.map((ex) => (
+                    <option key={ex.exam_id} value={ex.exam_id}>
+                      {ex.exam_title} ({ex.academic_session})
+                    </option>
+                  ))
+                ) : (
+                  <option value="">No published examinations available</option>
+                )}
+              </select>
+            </div>
+
+            <div className="lg:col-span-2">
+              <label htmlFor="pub-college" className="block text-xs font-medium text-slate-700 mb-1.5">
+                College
+              </label>
+              <select
+                id="pub-college"
+                required
+                disabled={loadingMeta || !meta || meta.colleges.length === 0}
+                value={collegeId}
+                onChange={(e) => setCollegeId(e.target.value)}
+                className="w-full min-h-[42px] rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0F294A]"
+              >
+                {loadingMeta ? (
+                  <option value="">Loading colleges...</option>
+                ) : meta && meta.colleges.length > 0 ? (
+                  meta.colleges.map((c) => (
+                    <option key={c.college_id} value={c.college_id}>
+                      {c.college_name} ({c.college_code})
+                    </option>
+                  ))
+                ) : (
+                  <option value="">No active colleges found</option>
+                )}
+              </select>
+            </div>
+
+            <div>
+              <label htmlFor="pub-roll" className="block text-xs font-medium text-slate-700 mb-1.5">
+                Roll Number
+              </label>
+              <input
+                id="pub-roll"
+                type="text"
+                required
+                value={rollNo}
+                onChange={(e) => setRollNo(e.target.value)}
+                placeholder="e.g. 101"
+                className="w-full min-h-[42px] rounded-lg border border-slate-300 bg-white px-3 text-sm font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0F294A]"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="pub-reg" className="block text-xs font-medium text-slate-700 mb-1.5">
+                Registration No. (optional)
+              </label>
+              <input
+                id="pub-reg"
+                type="text"
+                value={registrationNo}
+                onChange={(e) => setRegistrationNo(e.target.value)}
+                placeholder="Optional verification"
+                className="w-full min-h-[42px] rounded-lg border border-slate-300 bg-white px-3 text-sm font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0F294A]"
+              />
+            </div>
+
+            <div className="md:col-span-2">
+              <button
+                type="submit"
+                disabled={searching || loadingMeta || !examId || !collegeId}
+                className="w-full min-h-[42px] inline-flex items-center justify-center gap-2 rounded-lg bg-[#0F294A] px-5 text-sm font-semibold text-white hover:bg-[#1a3d6b] disabled:opacity-50 transition-colors"
+              >
+                <Search className="h-4 w-4" aria-hidden="true" />
+                {searching ? 'Checking Verified Records...' : 'Search Result'}
+              </button>
+            </div>
+          </form>
+
+          {error ? (
+            <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
+              {error}
+            </div>
+          ) : null}
+        </section>
+
+        {result ? (
+          <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            {/* Result Card Header */}
+            <div className="bg-[#0F294A] text-white px-6 py-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+              <div>
+                <p className="text-xs text-emerald-300 font-medium flex items-center gap-1.5">
+                  <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+                  <span>{result.verification.verified_label}</span>
+                </p>
+                <h2 className="mt-1 text-lg sm:text-xl font-semibold">
+                  {result.student.student_name}
+                </h2>
+                <p className="text-xs text-slate-200 mt-0.5">
+                  Father&apos;s Name: {result.student.father_name || '—'} · Roll No:{' '}
+                  <span className="font-mono font-semibold">{result.student.roll_no}</span>
+                  {result.student.registration_no ? ` · Reg: ${result.student.registration_no}` : ''}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={downloadingPdf}
+                onClick={() => void handleDownloadDmc()}
+                className="min-h-[40px] self-start sm:self-auto inline-flex items-center gap-2 rounded-lg bg-[#15803D] px-4 py-2 text-xs font-semibold text-white hover:bg-[#166534] disabled:opacity-60 transition-colors whitespace-nowrap"
+              >
+                <Printer className="h-4 w-4" aria-hidden="true" />
+                {downloadingPdf ? 'Preparing PDF...' : 'Download DMC PDF'}
+              </button>
+            </div>
+
+            {/* Metadata Strip */}
+            <div className="px-6 py-4 bg-slate-50 border-b border-slate-200 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+              <div>
+                <span className="text-slate-500 block">Examination</span>
+                <span className="font-semibold text-slate-900">{result.exam.exam_title}</span>
+              </div>
+              <div>
+                <span className="text-slate-500 block">College</span>
+                <span className="font-semibold text-slate-900">{result.college.college_name}</span>
+              </div>
+              <div>
+                <span className="text-slate-500 block">Class &amp; Session</span>
+                <span className="font-semibold text-slate-900">
+                  {result.student.class_name} ({result.student.year_level === 2 ? 'HSSC-II' : 'HSSC-I'}) ·{' '}
+                  {result.exam.academic_session}
+                </span>
+              </div>
+            </div>
+
+            {/* Subject-wise Marks Table */}
+            <div className="p-6 space-y-6">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-sm">
+                  <thead>
+                    <tr className="border-b border-slate-200 text-xs font-semibold text-slate-500 uppercase tracking-wider">
+                      <th className="py-2.5 pr-4">Code</th>
+                      <th className="py-2.5 px-4">Subject</th>
+                      <th className="py-2.5 px-4 text-right">Max Marks</th>
+                      <th className="py-2.5 px-4 text-right">Pass Marks</th>
+                      <th className="py-2.5 px-4 text-right">Obtained</th>
+                      <th className="py-2.5 pl-4 text-right">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {result.subjects.map((sub) => (
+                      <tr key={sub.subject_id}>
+                        <td className="py-3 pr-4 font-mono text-xs text-slate-600">{sub.subject_code}</td>
+                        <td className="py-3 px-4 font-medium text-slate-900">{sub.subject_name}</td>
+                        <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-600">
+                          {sub.max_marks}
+                        </td>
+                        <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-500">
+                          {sub.pass_marks}
+                        </td>
+                        <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold text-slate-900">
+                          {sub.is_absent ? 'ABS' : sub.marks_obtained ?? '—'}
+                        </td>
+                        <td className="py-3 pl-4 text-right">
+                          <span
+                            className={`text-xs font-semibold ${
+                              sub.computed_status === 'PASS'
+                                ? 'text-[#15803D]'
+                                : sub.computed_status === 'ABSENT'
+                                  ? 'text-amber-700'
+                                  : 'text-red-700'
+                            }`}
+                          >
+                            {sub.computed_status}
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Overall Summary Totals */}
+              <div className="border-t border-slate-200 pt-5 grid grid-cols-2 sm:grid-cols-4 gap-4">
+                <div>
+                  <p className="text-xs text-slate-500">Total Marks</p>
+                  <p className="mt-1 text-lg font-semibold font-mono tabular-nums text-slate-900">
+                    {result.summary.total_obtained_marks} / {result.summary.total_max_marks}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-xs text-slate-500">Percentage</p>
+                  <p className="mt-1 text-lg font-semibold font-mono tabular-nums text-[#0F294A]">
+                    {result.summary.percentage.toFixed(2)}%
+                  </p>
+                </div>
+                <div>
+                  <p className="text-xs text-slate-500">Grade</p>
+                  <p className="mt-1 text-lg font-semibold font-mono text-slate-900">
+                    {result.summary.grade}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-xs text-slate-500">Overall Result</p>
+                  <p
+                    className={`mt-1 text-lg font-semibold inline-flex items-center gap-1.5 ${
+                      result.summary.overall_status === 'PASS'
+                        ? 'text-[#15803D]'
+                        : result.summary.overall_status === 'ABSENT'
+                          ? 'text-amber-700'
+                          : 'text-red-700'
+                    }`}
+                  >
+                    {result.summary.overall_status === 'PASS' ? (
+                      <CheckCircle2 className="h-5 w-5" aria-hidden="true" />
+                    ) : null}
+                    {result.summary.overall_status}
+                  </p>
+                </div>
+              </div>
+            </div>
+          </section>
+        ) : null}
+      </main>
+
+      <GovtFooter />
+    </div>
+  );
+}

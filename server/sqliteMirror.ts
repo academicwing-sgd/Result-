@@ -6395,6 +6395,704 @@ export function handleLocalSqliteAction(
       });
     }
 
+    case 'public.results.meta': {
+      const exams = db
+        .prepare(`
+          SELECT e.exam_id, e.exam_code, e.exam_title, e.exam_type, e.academic_session, e.status,
+            COUNT(DISTINCT CASE WHEN ts.status = 'APPROVED' THEN ts.college_id END) AS published_colleges_count
+          FROM Examinations e
+          LEFT JOIN Teacher_Submissions ts ON ts.exam_id = e.exam_id
+          WHERE e.status != 'DRAFT'
+          GROUP BY e.exam_id
+          ORDER BY e.created_at DESC
+        `)
+        .all() as Array<Record<string, unknown>>;
+
+      const colleges = db
+        .prepare(
+          'SELECT college_id, college_code, college_name, tehsil FROM Colleges WHERE is_active = 1 ORDER BY college_name ASC'
+        )
+        .all() as Array<Record<string, unknown>>;
+
+      return {
+        exams: exams.map((e) => ({
+          exam_id: String(e.exam_id),
+          exam_code: String(e.exam_code),
+          exam_title: String(e.exam_title),
+          exam_type: String(e.exam_type),
+          academic_session: String(e.academic_session),
+          status: String(e.status),
+          published_colleges_count: Number(e.published_colleges_count || 0),
+        })),
+        colleges: colleges.map((c) => ({
+          college_id: String(c.college_id),
+          college_code: String(c.college_code),
+          college_name: String(c.college_name),
+          tehsil: String(c.tehsil || 'Sargodha'),
+        })),
+      };
+    }
+
+    case 'public.results.lookup': {
+      const examId = String(payload.exam_id || '').trim();
+      const collegeId = String(payload.college_id || '').trim();
+      const rollNo = String(payload.roll_no || '').trim();
+      const registrationNo = String(payload.registration_no || '').trim();
+
+      if (!examId || !collegeId || (!rollNo && !registrationNo)) {
+        throw new Error('VALIDATION: Examination, College, and Roll Number (or Registration Number) are required.');
+      }
+
+      const exam = db
+        .prepare("SELECT exam_id, exam_code, exam_title, exam_type, academic_session, status FROM Examinations WHERE exam_id = ? AND status != 'DRAFT'")
+        .get(examId) as Record<string, unknown> | undefined;
+      if (!exam) throw new Error('NOT_FOUND: Selected examination is not published or does not exist.');
+
+      const college = db
+        .prepare('SELECT college_id, college_code, college_name, tehsil FROM Colleges WHERE college_id = ? AND is_active = 1')
+        .get(collegeId) as Record<string, unknown> | undefined;
+      if (!college) throw new Error('NOT_FOUND: Selected college was not found.');
+
+      const studentConditions = ['st.college_id = ?'];
+      const studentParams: string[] = [collegeId];
+      if (rollNo) {
+        studentConditions.push('lower(st.roll_no) = lower(?)');
+        studentParams.push(rollNo);
+      }
+      if (registrationNo) {
+        studentConditions.push('lower(st.registration_no) = lower(?)');
+        studentParams.push(registrationNo);
+      }
+
+      const student = db
+        .prepare(`
+          SELECT st.student_id, st.roll_no, st.registration_no, st.student_name, st.father_name,
+                 st.class_id, st.section_name, cls.class_name, cls.year_level
+          FROM Students st
+          LEFT JOIN Classes cls ON cls.class_id = st.class_id
+          WHERE ${studentConditions.join(' AND ')}
+          ORDER BY st.is_active DESC, st.updated_at DESC
+          LIMIT 1
+        `)
+        .get(...studentParams) as Record<string, unknown> | undefined;
+
+      if (!student) {
+        throw new Error('NOT_FOUND: No student record matched that Roll Number in the selected college.');
+      }
+
+      const studentId = String(student.student_id);
+      const classId = String(student.class_id);
+
+      const collegeSub = db
+        .prepare(
+          "SELECT status, reviewed_at, submitted_at FROM College_Submissions WHERE exam_id = ? AND college_id = ? AND status IN ('APPROVED', 'DISTRICT_ACCEPTED') ORDER BY version_no DESC LIMIT 1"
+        )
+        .get(examId, collegeId) as { status?: string; reviewed_at?: string; submitted_at?: string } | undefined;
+
+      // Only expose marks belonging to APPROVED teacher submissions (never drafts or unverified entries).
+      const approvedRows = db
+        .prepare(`
+          SELECT
+            re.subject_id, re.max_marks, re.pass_marks, re.marks_obtained, re.is_absent, re.computed_status,
+            sub.subject_code, sub.subject_name,
+            ts.reviewed_at
+          FROM Result_Entries re
+          INNER JOIN Teacher_Submissions ts
+            ON ts.exam_id = re.exam_id
+            AND ts.college_id = re.college_id
+            AND ts.class_id = re.class_id
+            AND ts.subject_id = re.subject_id
+            AND ts.teacher_id = re.teacher_id
+            AND ts.status = 'APPROVED'
+          LEFT JOIN Subjects sub ON sub.subject_id = re.subject_id
+          WHERE re.exam_id = ? AND re.college_id = ? AND re.student_id = ?
+          ORDER BY sub.subject_name ASC
+        `)
+        .all(examId, collegeId, studentId) as Array<Record<string, unknown>>;
+
+      if (approvedRows.length === 0) {
+        throw new Error(
+          'NOT_FOUND: Verified results for this Roll Number are not yet approved or published for the selected examination.'
+        );
+      }
+
+      const subjects = approvedRows.map((r) => ({
+        subject_id: String(r.subject_id),
+        subject_code: String(r.subject_code || r.subject_id),
+        subject_name: String(r.subject_name || r.subject_id),
+        max_marks: Number(r.max_marks || 100),
+        pass_marks: Number(r.pass_marks || 33),
+        marks_obtained: r.marks_obtained === null || r.marks_obtained === undefined ? null : Number(r.marks_obtained),
+        is_absent: Number(r.is_absent) === 1,
+        computed_status: String(r.computed_status || 'PASS') as 'PASS' | 'FAIL' | 'ABSENT',
+      }));
+
+      let totalMax = 0;
+      let totalObtained = 0;
+      let passedCount = 0;
+      let failedCount = 0;
+      let absentCount = 0;
+      for (const s of subjects) {
+        totalMax += s.max_marks;
+        if (s.is_absent || s.computed_status === 'ABSENT') {
+          absentCount += 1;
+        } else {
+          totalObtained += s.marks_obtained ?? 0;
+          if (s.computed_status === 'PASS') passedCount += 1;
+          else failedCount += 1;
+        }
+      }
+      const percentage = totalMax > 0 ? Number(((totalObtained / totalMax) * 100).toFixed(2)) : 0;
+      const grade =
+        percentage >= 80
+          ? 'A+'
+          : percentage >= 70
+            ? 'A'
+            : percentage >= 60
+              ? 'B'
+              : percentage >= 50
+                ? 'C'
+                : percentage >= 40
+                  ? 'D'
+                  : percentage >= 33
+                    ? 'E'
+                    : 'F';
+      const overallStatus: 'PASS' | 'FAIL' | 'ABSENT' =
+        absentCount === subjects.length ? 'ABSENT' : failedCount > 0 || absentCount > 0 ? 'FAIL' : 'PASS';
+
+      const latestApprovedAt = approvedRows.reduce<string | null>((latest, row) => {
+        const ts = row.reviewed_at ? String(row.reviewed_at) : null;
+        if (!ts) return latest;
+        if (!latest || ts > latest) return ts;
+        return latest;
+      }, null);
+
+      return {
+        exam: {
+          exam_id: String(exam.exam_id),
+          exam_code: String(exam.exam_code),
+          exam_title: String(exam.exam_title),
+          exam_type: String(exam.exam_type),
+          academic_session: String(exam.academic_session),
+          status: String(exam.status),
+        },
+        college: {
+          college_id: String(college.college_id),
+          college_code: String(college.college_code),
+          college_name: String(college.college_name),
+          tehsil: String(college.tehsil || 'Sargodha'),
+        },
+        student: {
+          student_id: studentId,
+          roll_no: String(student.roll_no),
+          registration_no: String(student.registration_no || ''),
+          student_name: String(student.student_name),
+          father_name: String(student.father_name || ''),
+          class_id: classId,
+          class_name: String(student.class_name || classId),
+          year_level: (Number(student.year_level) === 2 ? 2 : 1) as 1 | 2,
+          section_name: String(student.section_name || ''),
+        },
+        verification: {
+          district_accepted: Boolean(collegeSub),
+          controller_approved_subjects: subjects.length,
+          verified_label: collegeSub
+            ? 'Verified & Accepted by District Office'
+            : 'Verified by College Controller of Examinations',
+          verified_at: collegeSub?.reviewed_at || latestApprovedAt || null,
+        },
+        summary: {
+          subjects_count: subjects.length,
+          total_max_marks: totalMax,
+          total_obtained_marks: totalObtained,
+          percentage,
+          grade,
+          passed_count: passedCount,
+          failed_count: failedCount,
+          absent_count: absentCount,
+          overall_status: overallStatus,
+        },
+        subjects,
+      };
+    }
+
+    case 'controller.students.promote': {
+      const auth = requireSession(db, token, ['COLLEGE_CONTROLLER', 'SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON']);
+      const collegeId = enforceCollegeScope(
+        auth.sanitized,
+        payload.college_id ? String(payload.college_id) : null
+      );
+      if (!collegeId) throw new Error('VALIDATION: College ID is required.');
+
+      const mode = String(payload.mode || 'PROMOTE').toUpperCase() === 'ARCHIVE' ? 'ARCHIVE' : 'PROMOTE';
+      const sourceClassId = String(payload.source_class_id || '').trim();
+      const targetClassId = String(payload.target_class_id || '').trim();
+      const newAdmissionYear = String(payload.admission_year || '').trim();
+      const excludedIds = new Set<string>(
+        Array.isArray(payload.excluded_student_ids) ? payload.excluded_student_ids.map(String) : []
+      );
+
+      if (!sourceClassId) throw new Error('VALIDATION: Source class is required.');
+      if (mode === 'PROMOTE') {
+        if (!targetClassId) throw new Error('VALIDATION: Target class is required for promotion.');
+        if (sourceClassId === targetClassId) {
+          throw new Error('VALIDATION: Source and target classes must be different.');
+        }
+        const targetExists = db.prepare('SELECT class_id FROM Classes WHERE class_id = ?').get(targetClassId);
+        if (!targetExists) throw new Error('NOT_FOUND: Target class not found.');
+      }
+
+      const sourceStudents = db
+        .prepare('SELECT student_id, roll_no, student_name FROM Students WHERE college_id = ? AND class_id = ? AND is_active = 1')
+        .all(collegeId, sourceClassId) as Array<{ student_id: string; roll_no: string; student_name: string }>;
+
+      const targetRollNos = new Set<string>();
+      if (mode === 'PROMOTE') {
+        const existingTarget = db
+          .prepare('SELECT lower(roll_no) AS rn FROM Students WHERE college_id = ? AND class_id = ? AND is_active = 1')
+          .all(collegeId, targetClassId) as Array<{ rn: string }>;
+        for (const r of existingTarget) targetRollNos.add(r.rn);
+      }
+
+      const now = new Date().toISOString();
+      let promotedCount = 0;
+      let archivedCount = 0;
+      let excludedCount = 0;
+      const skippedConflicts: Array<{ roll_no: string; student_name: string; reason: string }> = [];
+
+      const updatePromote = db.prepare(
+        "UPDATE Students SET class_id = ?, admission_year = CASE WHEN ? != '' THEN ? ELSE admission_year END, updated_at = ? WHERE student_id = ?"
+      );
+      const updateArchive = db.prepare(
+        'UPDATE Students SET is_active = 0, updated_at = ? WHERE student_id = ?'
+      );
+
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        for (const st of sourceStudents) {
+          if (excludedIds.has(st.student_id)) {
+            excludedCount += 1;
+            continue;
+          }
+          if (mode === 'ARCHIVE') {
+            updateArchive.run(now, st.student_id);
+            archivedCount += 1;
+          } else {
+            const rnKey = st.roll_no.trim().toLowerCase();
+            if (targetRollNos.has(rnKey)) {
+              skippedConflicts.push({
+                roll_no: st.roll_no,
+                student_name: st.student_name,
+                reason: 'Roll number already exists in target class.',
+              });
+              continue;
+            }
+            updatePromote.run(targetClassId, newAdmissionYear, newAdmissionYear, now, st.student_id);
+            targetRollNos.add(rnKey);
+            promotedCount += 1;
+          }
+        }
+        db.exec('COMMIT');
+      } catch (err) {
+        db.exec('ROLLBACK');
+        throw err;
+      }
+
+      writeAudit(
+        db,
+        { user_id: auth.sanitized.user_id, role: auth.sanitized.role, college_id: auth.sanitized.college_id },
+        mode === 'ARCHIVE' ? 'CLASS_STUDENTS_ARCHIVED' : 'CLASS_STUDENTS_PROMOTED',
+        'Students',
+        sourceClassId,
+        mode === 'ARCHIVE'
+          ? `Archived ${archivedCount} graduating student(s) from ${sourceClassId}`
+          : `Promoted ${promotedCount} student(s) from ${sourceClassId} to ${targetClassId}`,
+        ipHash
+      );
+
+      return {
+        mode,
+        source_class_id: sourceClassId,
+        target_class_id: mode === 'PROMOTE' ? targetClassId : null,
+        promoted_count: promotedCount,
+        archived_count: archivedCount,
+        excluded_count: excludedCount,
+        skipped_conflicts: skippedConflicts,
+      };
+    }
+
+    case 'controller.teachers.import': {
+      const auth = requireSession(db, token, ['COLLEGE_CONTROLLER', 'SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON']);
+      const collegeId = enforceCollegeScope(
+        auth.sanitized,
+        payload.college_id ? String(payload.college_id) : null
+      );
+      if (!collegeId) throw new Error('VALIDATION: College ID is required.');
+
+      const rows = Array.isArray(payload.rows) ? (payload.rows as Array<Record<string, unknown>>) : [];
+      const defaultPassword = String(payload.default_password || 'Sargodha@2026').trim();
+      const academicSession = String(payload.academic_session || '2026-2027').trim();
+
+      if (rows.length === 0) throw new Error('VALIDATION: Provide at least one teacher row to import.');
+      if (defaultPassword.length < 8) {
+        throw new Error('VALIDATION: Default temporary password must be at least 8 characters.');
+      }
+
+      const existingUsers = new Set(
+        (db.prepare('SELECT lower(username) AS un FROM Users').all() as Array<{ un: string }>).map((u) => u.un)
+      );
+      const classesByKey = new Map<string, string>();
+      for (const c of db.prepare('SELECT class_id, class_code, class_name FROM Classes WHERE is_active = 1').all() as Array<{
+        class_id: string;
+        class_code: string;
+        class_name: string;
+      }>) {
+        classesByKey.set(c.class_id.toLowerCase(), c.class_id);
+        classesByKey.set(c.class_code.toLowerCase(), c.class_id);
+        classesByKey.set(c.class_name.toLowerCase(), c.class_id);
+      }
+      const subjectsByKey = new Map<string, string>();
+      for (const s of db.prepare('SELECT subject_id, subject_code, subject_name FROM Subjects WHERE is_active = 1').all() as Array<{
+        subject_id: string;
+        subject_code: string;
+        subject_name: string;
+      }>) {
+        subjectsByKey.set(s.subject_id.toLowerCase(), s.subject_id);
+        subjectsByKey.set(s.subject_code.toLowerCase(), s.subject_id);
+        subjectsByKey.set(s.subject_name.toLowerCase(), s.subject_id);
+      }
+
+      const enforceTeacherReset = getSettingValue(db, 'enforce_teacher_first_login_reset', 'true') !== 'false';
+      const now = new Date().toISOString();
+      let createdCount = 0;
+      let assignedCount = 0;
+      let skippedCount = 0;
+      const errors: Array<{ row_index: number; username: string; reason: string }> = [];
+
+      const insertUser = db.prepare(`
+        INSERT INTO Users (
+          user_id, username, password_hash, full_name, email, phone, role, college_id,
+          is_active, must_change_password, failed_attempts, locked_until, last_login_at,
+          created_by, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, 'TEACHER', ?, 1, ?, 0, NULL, NULL, ?, ?, ?)
+      `);
+      const insertTeacher = db.prepare(`
+        INSERT INTO Teachers (
+          teacher_id, user_id, college_id, employee_code, cnic_last4, designation,
+          department, phone, qualification, is_active, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, '', ?, ?, ?, ?, 1, ?, ?)
+      `);
+      const insertAssignment = db.prepare(`
+        INSERT INTO Teacher_Assignments (
+          assignment_id, teacher_id, college_id, subject_id, class_id, academic_session,
+          section_name, is_active, created_by, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
+      `);
+
+      const defaultHash = hashPassword(defaultPassword);
+
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        rows.forEach((row, idx) => {
+          const username = String(row.username || '').trim().toLowerCase();
+          const fullName = String(row.full_name || '').trim();
+          const rowPassword = String(row.password || '').trim();
+          const email = String(row.email || '').trim();
+          const phone = String(row.phone || '').trim();
+          const employeeCode = String(row.employee_code || '').trim();
+          const designation = String(row.designation || 'Lecturer').trim();
+          const department = String(row.department || '').trim();
+          const qualification = String(row.qualification || '').trim();
+          const classKey = String(row.class_name || '').trim().toLowerCase();
+          const subjectKey = String(row.subject_code || '').trim().toLowerCase();
+          const sectionName = String(row.section_name || '').trim();
+
+          if (!username || username.length < 3 || !fullName) {
+            skippedCount += 1;
+            errors.push({ row_index: idx + 1, username: username || '(blank)', reason: 'Username (min 3 chars) and Full Name are required.' });
+            return;
+          }
+          if (existingUsers.has(username)) {
+            skippedCount += 1;
+            errors.push({ row_index: idx + 1, username, reason: 'Username already exists.' });
+            return;
+          }
+          if (rowPassword && rowPassword.length < 8) {
+            skippedCount += 1;
+            errors.push({ row_index: idx + 1, username, reason: 'Password must be at least 8 characters.' });
+            return;
+          }
+
+          const userId = `USR-${crypto.randomUUID().slice(0, 12)}`;
+          const teacherId = `TCH-${crypto.randomUUID().slice(0, 10)}`;
+          insertUser.run(
+            userId,
+            username,
+            rowPassword ? hashPassword(rowPassword) : defaultHash,
+            fullName,
+            email,
+            phone,
+            collegeId,
+            enforceTeacherReset ? 1 : 0,
+            auth.sanitized.user_id,
+            now,
+            now
+          );
+          insertTeacher.run(
+            teacherId,
+            userId,
+            collegeId,
+            employeeCode,
+            designation,
+            department,
+            phone,
+            qualification,
+            now,
+            now
+          );
+          existingUsers.add(username);
+          createdCount += 1;
+
+          if (classKey && subjectKey) {
+            const matchedClassId = classesByKey.get(classKey);
+            const matchedSubjectId = subjectsByKey.get(subjectKey);
+            if (matchedClassId && matchedSubjectId) {
+              insertAssignment.run(
+                `ASN-${crypto.randomUUID().slice(0, 10)}`,
+                teacherId,
+                collegeId,
+                matchedSubjectId,
+                matchedClassId,
+                academicSession,
+                sectionName,
+                auth.sanitized.user_id,
+                now,
+                now
+              );
+              assignedCount += 1;
+            }
+          }
+        });
+        db.exec('COMMIT');
+      } catch (err) {
+        db.exec('ROLLBACK');
+        throw err;
+      }
+
+      writeAudit(
+        db,
+        { user_id: auth.sanitized.user_id, role: auth.sanitized.role, college_id: auth.sanitized.college_id },
+        'TEACHERS_BULK_IMPORTED',
+        'Teachers',
+        collegeId,
+        `Bulk imported ${createdCount} teacher(s) with ${assignedCount} initial assignment(s)`,
+        ipHash
+      );
+
+      return {
+        total_rows: rows.length,
+        created_count: createdCount,
+        assigned_count: assignedCount,
+        skipped_count: skippedCount,
+        errors,
+      };
+    }
+
+    case 'reports.studentProgress': {
+      const auth = requireSession(db, token, ['SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON', 'COLLEGE_CONTROLLER', 'TEACHER']);
+      const requestedCollegeId = payload.college_id ? String(payload.college_id).trim() : null;
+      const classIdFilter = payload.class_id ? String(payload.class_id).trim() : '';
+      const searchFilter = payload.search ? String(payload.search).trim().toLowerCase() : '';
+
+      let scopedCollegeId: string | null = requestedCollegeId || null;
+      let scopedTeacherId: string | null = null;
+
+      if (auth.sanitized.role === 'COLLEGE_CONTROLLER') {
+        scopedCollegeId = enforceCollegeScope(auth.sanitized, requestedCollegeId);
+      } else if (auth.sanitized.role === 'TEACHER') {
+        const teacherRow = db
+          .prepare('SELECT teacher_id, college_id FROM Teachers WHERE user_id = ?')
+          .get(auth.sanitized.user_id) as { teacher_id: string; college_id: string } | undefined;
+        if (!teacherRow) throw new Error('FORBIDDEN: Teacher profile not found.');
+        scopedCollegeId = teacherRow.college_id;
+        scopedTeacherId = teacherRow.teacher_id;
+      }
+
+      const exams = db
+        .prepare("SELECT exam_id, exam_code, exam_title, academic_session, created_at FROM Examinations WHERE status != 'DRAFT' ORDER BY created_at ASC")
+        .all() as Array<{ exam_id: string; exam_code: string; exam_title: string; academic_session: string; created_at: string }>;
+
+      const classesList = db
+        .prepare('SELECT class_id, class_name, year_level FROM Classes WHERE is_active = 1 ORDER BY year_level ASC, class_name ASC')
+        .all() as Array<{ class_id: string; class_name: string; year_level: number }>;
+
+      const conditions: string[] = ["e.status != 'DRAFT'"];
+      const params: Array<string> = [];
+      if (scopedCollegeId) {
+        conditions.push('re.college_id = ?');
+        params.push(scopedCollegeId);
+      }
+      if (scopedTeacherId) {
+        conditions.push('re.teacher_id = ?');
+        params.push(scopedTeacherId);
+      }
+      if (classIdFilter) {
+        conditions.push('re.class_id = ?');
+        params.push(classIdFilter);
+      }
+
+      const aggRows = db
+        .prepare(`
+          SELECT
+            re.student_id, re.exam_id, re.college_id, re.class_id,
+            st.roll_no, st.student_name, st.father_name,
+            col.college_name,
+            cls.class_name, cls.year_level,
+            COUNT(*) AS subjects_count,
+            SUM(COALESCE(re.max_marks, 100)) AS total_max,
+            SUM(CASE WHEN re.is_absent = 1 THEN 0 ELSE COALESCE(re.marks_obtained, 0) END) AS total_obtained,
+            SUM(CASE WHEN re.computed_status = 'FAIL' THEN 1 ELSE 0 END) AS failed_count,
+            SUM(CASE WHEN re.is_absent = 1 OR re.computed_status = 'ABSENT' THEN 1 ELSE 0 END) AS absent_count
+          FROM Result_Entries re
+          INNER JOIN Examinations e ON e.exam_id = re.exam_id
+          LEFT JOIN Students st ON st.student_id = re.student_id
+          LEFT JOIN Colleges col ON col.college_id = re.college_id
+          LEFT JOIN Classes cls ON cls.class_id = re.class_id
+          WHERE ${conditions.join(' AND ')}
+          GROUP BY re.student_id, re.exam_id
+          ORDER BY cls.year_level ASC, st.roll_no ASC
+        `)
+        .all(...params) as Array<Record<string, unknown>>;
+
+      const studentMap = new Map<
+        string,
+        {
+          student_id: string;
+          roll_no: string;
+          student_name: string;
+          father_name: string;
+          college_id: string;
+          college_name: string;
+          class_id: string;
+          class_name: string;
+          year_level: 1 | 2;
+          exams: Record<
+            string,
+            {
+              exam_id: string;
+              exam_code: string;
+              exam_title: string;
+              subjects_count: number;
+              obtained_marks: number;
+              max_marks: number;
+              percentage: number;
+              overall_status: 'PASS' | 'FAIL' | 'ABSENT';
+            }
+          >;
+        }
+      >();
+      const examMetaMap = new Map(exams.map((e) => [e.exam_id, e]));
+      const examTotals = new Map<string, { sumPct: number; count: number }>();
+
+      for (const r of aggRows) {
+        const sid = String(r.student_id);
+        const eid = String(r.exam_id);
+        const examMeta = examMetaMap.get(eid);
+        if (!examMeta) continue;
+        const rollNo = String(r.roll_no || sid);
+        const studentName = String(r.student_name || sid);
+        const fatherName = String(r.father_name || '');
+        if (
+          searchFilter &&
+          !rollNo.toLowerCase().includes(searchFilter) &&
+          !studentName.toLowerCase().includes(searchFilter) &&
+          !fatherName.toLowerCase().includes(searchFilter)
+        ) {
+          continue;
+        }
+        const totalMax = Number(r.total_max || 0);
+        const totalObt = Number(r.total_obtained || 0);
+        const pct = totalMax > 0 ? Number(((totalObt / totalMax) * 100).toFixed(2)) : 0;
+        const subjectsCount = Number(r.subjects_count || 0);
+        const absentCount = Number(r.absent_count || 0);
+        const failedCount = Number(r.failed_count || 0);
+        const overallStatus: 'PASS' | 'FAIL' | 'ABSENT' =
+          absentCount === subjectsCount ? 'ABSENT' : failedCount > 0 || absentCount > 0 ? 'FAIL' : 'PASS';
+
+        let stRec = studentMap.get(sid);
+        if (!stRec) {
+          stRec = {
+            student_id: sid,
+            roll_no: rollNo,
+            student_name: studentName,
+            father_name: fatherName,
+            college_id: String(r.college_id || ''),
+            college_name: String(r.college_name || ''),
+            class_id: String(r.class_id || ''),
+            class_name: String(r.class_name || ''),
+            year_level: (Number(r.year_level) === 2 ? 2 : 1) as 1 | 2,
+            exams: {},
+          };
+          studentMap.set(sid, stRec);
+        }
+        stRec.exams[eid] = {
+          exam_id: eid,
+          exam_code: examMeta.exam_code,
+          exam_title: examMeta.exam_title,
+          subjects_count: subjectsCount,
+          obtained_marks: totalObt,
+          max_marks: totalMax,
+          percentage: pct,
+          overall_status: overallStatus,
+        };
+
+        const et = examTotals.get(eid) || { sumPct: 0, count: 0 };
+        et.sumPct += pct;
+        et.count += 1;
+        examTotals.set(eid, et);
+      }
+
+      const activeExams = exams.filter((e) => examTotals.has(e.exam_id));
+      const students = Array.from(studentMap.values()).map((st) => {
+        const orderedScores = activeExams
+          .map((e) => st.exams[e.exam_id]?.percentage)
+          .filter((v): v is number => typeof v === 'number');
+        const latestPct = orderedScores.length > 0 ? orderedScores[orderedScores.length - 1] : null;
+        const prevPct = orderedScores.length > 1 ? orderedScores[orderedScores.length - 2] : null;
+        const delta = latestPct !== null && prevPct !== null ? Number((latestPct - prevPct).toFixed(2)) : null;
+        const trend: 'UP' | 'DOWN' | 'FLAT' | 'SINGLE' =
+          delta === null ? 'SINGLE' : delta > 0.25 ? 'UP' : delta < -0.25 ? 'DOWN' : 'FLAT';
+        return {
+          ...st,
+          latest_percentage: latestPct,
+          previous_percentage: prevPct,
+          delta_percentage: delta,
+          trend,
+        };
+      });
+
+      return {
+        exams: activeExams.map((e) => {
+          const et = examTotals.get(e.exam_id)!;
+          return {
+            exam_id: e.exam_id,
+            exam_code: e.exam_code,
+            exam_title: e.exam_title,
+            academic_session: e.academic_session,
+            created_at: e.created_at,
+            average_percentage: et.count > 0 ? Number((et.sumPct / et.count).toFixed(2)) : 0,
+            appeared_students: et.count,
+          };
+        }),
+        classes: classesList.map((c) => ({
+          class_id: c.class_id,
+          class_name: c.class_name,
+          year_level: (Number(c.year_level) === 2 ? 2 : 1) as 1 | 2,
+        })),
+        students,
+      };
+    }
+
     default:
       throw new Error(`UNKNOWN_ACTION: ${action}`);
   }

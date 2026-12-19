@@ -45,6 +45,12 @@ import type {
   TeacherDashboardResponse,
   TeacherMarkEntryInput,
   TeacherMarkSheetResponse,
+  PublicResultMetaResponse,
+  PublicStudentResultLookupResponse,
+  StudentProgressComparisonResponse,
+  StudentPromoteResult,
+  TeacherBulkImportResult,
+  TeacherBulkImportRowInput,
   UserRole,
   WorkflowAuditTrailItem,
 } from '../types/domain';
@@ -252,6 +258,7 @@ function getCacheTtlMs(url: string): number {
   if (url.startsWith('/api/auth/')) return 0;
   if (url.startsWith('/api/sessions/')) return 0;
   if (url.startsWith('/api/system/gas-status')) return 0;
+  if (url.startsWith('/api/public/results/lookup')) return 0;
   if (
     url.startsWith('/api/colleges') ||
     url.startsWith('/api/classes') ||
@@ -1281,6 +1288,63 @@ export const apiClient = {
     exam_id?: string;
   }): Promise<{ logged: boolean; format: string; report_title: string }> {
     return requestJson('/api/reports/audit-export', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  getStudentProgressComparison(filters: {
+    college_id?: string;
+    class_id?: string;
+    search?: string;
+  } = {}): Promise<StudentProgressComparisonResponse> {
+    const params = new URLSearchParams();
+    if (filters.college_id) params.set('college_id', filters.college_id);
+    if (filters.class_id) params.set('class_id', filters.class_id);
+    if (filters.search) params.set('search', filters.search);
+    const qs = params.toString();
+    return requestJson<StudentProgressComparisonResponse>(
+      `/api/reports/student-progress${qs ? `?${qs}` : ''}`
+    );
+  },
+
+  getPublicResultsMeta(): Promise<PublicResultMetaResponse> {
+    return requestJson<PublicResultMetaResponse>('/api/public/results/meta');
+  },
+
+  lookupPublicStudentResult(params: {
+    exam_id: string;
+    college_id: string;
+    roll_no: string;
+    registration_no?: string;
+  }): Promise<PublicStudentResultLookupResponse> {
+    const q = new URLSearchParams();
+    q.set('exam_id', params.exam_id);
+    q.set('college_id', params.college_id);
+    q.set('roll_no', params.roll_no);
+    if (params.registration_no) q.set('registration_no', params.registration_no);
+    return requestJson<PublicStudentResultLookupResponse>(`/api/public/results/lookup?${q.toString()}`);
+  },
+
+  promoteCollegeStudents(payload: {
+    mode: 'PROMOTE' | 'ARCHIVE';
+    source_class_id: string;
+    target_class_id?: string;
+    admission_year?: string;
+    excluded_student_ids?: string[];
+  }): Promise<StudentPromoteResult> {
+    return requestJson<StudentPromoteResult>('/api/controller/students/promote', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  bulkImportCollegeTeachers(payload: {
+    rows: TeacherBulkImportRowInput[];
+    default_password: string;
+    academic_session: string;
+  }): Promise<TeacherBulkImportResult> {
+    return requestJson<TeacherBulkImportResult>('/api/controller/teachers/import', {
       method: 'POST',
       body: JSON.stringify(payload),
     });

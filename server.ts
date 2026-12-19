@@ -202,6 +202,42 @@ export async function createApp(options: { attachFrontend?: boolean } = {}) {
     });
   });
 
+  // Public Student Result Lookup Portal (strictly returns approved/published marks only; rate-limited by IP)
+  app.get('/api/public/results/meta', async (req: Request, res: Response) => {
+    try {
+      const data = await dispatchAction('public.results.meta', {}, null, hashIpAddress(req));
+      res.json({ ok: true, data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to load published examinations';
+      res.status(mapErrorStatus(msg)).json({ ok: false, error: msg });
+    }
+  });
+
+  app.get('/api/public/results/lookup', async (req: Request, res: Response) => {
+    const ipHash = hashIpAddress(req);
+    if (!checkRateLimit(`public-result:${ipHash}`, 30, 5 * 60 * 1000)) {
+      res.status(429).json({ ok: false, error: 'Too many result lookup requests. Please wait a few minutes.' });
+      return;
+    }
+    try {
+      const data = await dispatchAction(
+        'public.results.lookup',
+        {
+          exam_id: req.query.exam_id ? String(req.query.exam_id) : '',
+          college_id: req.query.college_id ? String(req.query.college_id) : '',
+          roll_no: req.query.roll_no ? String(req.query.roll_no) : '',
+          registration_no: req.query.registration_no ? String(req.query.registration_no) : '',
+        },
+        null,
+        ipHash
+      );
+      res.json({ ok: true, data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Result lookup failed';
+      res.status(mapErrorStatus(msg)).json({ ok: false, error: msg });
+    }
+  });
+
   app.get('/api/auth/bootstrap-status', async (req: Request, res: Response) => {
     try {
       if (bootstrapStatusCache && bootstrapStatusCache.expiresAt > Date.now()) {
@@ -1273,6 +1309,26 @@ export async function createApp(options: { attachFrontend?: boolean } = {}) {
     }
   });
 
+  app.post('/api/controller/students/promote', authenticateRequest(), controllerRoles, controllerCollegeGuard, async (req: AuthedRequest, res: Response) => {
+    try {
+      const data = await dispatchAction('controller.students.promote', req.body || {}, extractBearerToken(req), hashIpAddress(req));
+      res.json({ ok: true, data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to promote students';
+      res.status(mapErrorStatus(msg)).json({ ok: false, error: msg });
+    }
+  });
+
+  app.post('/api/controller/teachers/import', authenticateRequest(), controllerRoles, controllerCollegeGuard, async (req: AuthedRequest, res: Response) => {
+    try {
+      const data = await dispatchAction('controller.teachers.import', req.body || {}, extractBearerToken(req), hashIpAddress(req));
+      res.status(201).json({ ok: true, data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to import teachers';
+      res.status(mapErrorStatus(msg)).json({ ok: false, error: msg });
+    }
+  });
+
   app.get('/api/controller/imports', authenticateRequest(), controllerRoles, controllerCollegeGuard, async (req: AuthedRequest, res: Response) => {
     try {
       const data = await dispatchAction(
@@ -1604,6 +1660,25 @@ export async function createApp(options: { attachFrontend?: boolean } = {}) {
       res.json({ ok: true, data });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to generate analytics report';
+      res.status(mapErrorStatus(msg)).json({ ok: false, error: msg });
+    }
+  });
+
+  app.get('/api/reports/student-progress', authenticateRequest(), async (req: AuthedRequest, res: Response) => {
+    try {
+      const data = await dispatchAction(
+        'reports.studentProgress',
+        {
+          college_id: req.query.college_id ? String(req.query.college_id) : '',
+          class_id: req.query.class_id ? String(req.query.class_id) : '',
+          search: req.query.search ? String(req.query.search) : '',
+        },
+        extractBearerToken(req),
+        hashIpAddress(req)
+      );
+      res.json({ ok: true, data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to load student progress comparison';
       res.status(mapErrorStatus(msg)).json({ ok: false, error: msg });
     }
   });

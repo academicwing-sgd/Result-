@@ -26,6 +26,7 @@ import type {
   ComprehensiveAnalyticsReport,
 } from '../../types/domain';
 import { DonutPieChart, HorizontalBarChart, YearComparisonChart } from './ReportCharts';
+import { StudentProgressPanel } from './StudentProgressPanel';
 
 interface ReportsAnalyticsPanelProps {
   user: AuthUser;
@@ -41,7 +42,8 @@ type ReportTabId =
   | 'history'
   | 'colleges'
   | 'monitoring'
-  | 'forms';
+  | 'forms'
+  | 'progress';
 
 export function ReportsAnalyticsPanel({ user }: ReportsAnalyticsPanelProps) {
   const [filters, setFilters] = useState<AnalyticsReportFilterInput>({});
@@ -83,6 +85,7 @@ export function ReportsAnalyticsPanel({ user }: ReportsAnalyticsPanelProps) {
       return [
         { id: 'overview', label: 'Subject Pass/Fail Stats' },
         { id: 'students', label: 'Student Marks & DMCs' },
+        { id: 'progress', label: 'Progress Trends' },
         { id: 'history', label: 'Submission History' },
       ];
     }
@@ -93,6 +96,7 @@ export function ReportsAnalyticsPanel({ user }: ReportsAnalyticsPanelProps) {
         { id: 'second-year', label: 'Second Year Report' },
         { id: 'teachers', label: 'Teacher Progress' },
         { id: 'students', label: 'Student Marks & DMCs' },
+        { id: 'progress', label: 'Progress Trends' },
         { id: 'forms', label: 'Forms & Pending Data' },
       ];
     }
@@ -101,6 +105,7 @@ export function ReportsAnalyticsPanel({ user }: ReportsAnalyticsPanelProps) {
       { id: 'overview', label: 'First vs Second Year' },
       { id: 'subjects', label: 'Subject Performance' },
       { id: 'students', label: 'Student Marks & DMCs' },
+      { id: 'progress', label: 'Progress Trends' },
       { id: 'monitoring', label: 'Submission Monitoring & Pending' },
       { id: 'history', label: 'Examination History' },
       { id: 'forms', label: 'District Form Statistics' },
@@ -684,7 +689,18 @@ export function ReportsAnalyticsPanel({ user }: ReportsAnalyticsPanelProps) {
         </div>
 
         <div className="p-4 sm:p-6">
-          {loading || !report ? (
+          {activeTab === 'progress' ? (
+            <StudentProgressPanel
+              collegeId={
+                user.role === 'SYSTEM_ADMIN' || user.role === 'DISTRICT_FOCAL_PERSON'
+                  ? filters.college_id
+                  : undefined
+              }
+              showCollegeColumn={
+                user.role === 'SYSTEM_ADMIN' || user.role === 'DISTRICT_FOCAL_PERSON'
+              }
+            />
+          ) : loading || !report ? (
             <div className="py-10 text-center text-sm text-slate-500">Generating report from live records...</div>
           ) : (
             <>
