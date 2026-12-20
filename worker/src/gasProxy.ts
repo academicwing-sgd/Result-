@@ -41,6 +41,49 @@ function mapErrorStatus(message: string): number {
   return 500;
 }
 
+export interface GasVersionProbe {
+  gasReachable: boolean;
+  gasVersion: string | null;
+  gasTimestamp: string | null;
+  gasProbeError?: string;
+}
+
+export async function probeGasVersion(gasUrl: string): Promise<GasVersionProbe> {
+  if (!gasUrl) {
+    return { gasReachable: false, gasVersion: null, gasTimestamp: null, gasProbeError: 'GAS_WEB_APP_URL is unset.' };
+  }
+  try {
+    const res = await fetch(gasUrl, {
+      method: 'GET',
+      redirect: 'follow',
+      signal: AbortSignal.timeout(4000),
+    });
+    const text = await res.text();
+    try {
+      const json = JSON.parse(text) as { version?: unknown; timestamp?: unknown };
+      return {
+        gasReachable: res.ok,
+        gasVersion: typeof json.version === 'string' && json.version.trim() ? json.version.trim() : null,
+        gasTimestamp: typeof json.timestamp === 'string' ? json.timestamp : null,
+      };
+    } catch {
+      return {
+        gasReachable: res.ok,
+        gasVersion: null,
+        gasTimestamp: null,
+        gasProbeError: `Non-JSON response (HTTP ${res.status})`,
+      };
+    }
+  } catch (err) {
+    return {
+      gasReachable: false,
+      gasVersion: null,
+      gasTimestamp: null,
+      gasProbeError: err instanceof Error ? err.message : 'Probe timed out',
+    };
+  }
+}
+
 export async function forwardToGas(
   env: WorkerEnv,
   action: string,
@@ -98,6 +141,19 @@ export async function forwardToGas(
   }
 
   if (data && data.ok === false && typeof data.error === 'string') {
+    if (data.error.includes('UNKNOWN_ACTION')) {
+      const probe = await probeGasVersion(env.GAS_WEB_APP_URL);
+      return Response.json(
+        {
+          ...data,
+          gasVersion: probe.gasVersion,
+          gasTimestamp: probe.gasTimestamp,
+          gasReachable: probe.gasReachable,
+          ...(probe.gasProbeError ? { gasProbeError: probe.gasProbeError } : {}),
+        },
+        { status: mapErrorStatus(data.error) }
+      );
+    }
     return Response.json(data, { status: mapErrorStatus(data.error) });
   }
 

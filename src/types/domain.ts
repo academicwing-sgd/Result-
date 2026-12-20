@@ -445,6 +445,7 @@ export interface GasStatusInfo {
   driveFolderConfigured: boolean;
   backendMode: 'GAS_GOOGLE_SHEETS' | 'LOCAL_SQLITE_MIRROR';
   gasReachable: boolean;
+  gasVersion?: string | null;
   gasMessage: string;
   worksheets: readonly string[];
 }

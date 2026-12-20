@@ -119,6 +119,11 @@ export function SystemIntegrationPanel() {
                   : 'Server-Side 28-Table SQLite Store'}
               </p>
               <p className="mt-1 text-xs text-slate-600">{status.gasMessage}</p>
+              {status.backendMode === 'GAS_GOOGLE_SHEETS' ? (
+                <p className="mt-1.5 text-[11px] font-mono text-slate-500">
+                  Live version: {status.gasVersion || 'Older / unversioned deployment'}
+                </p>
+              ) : null}
             </div>
 
             <div className="rounded-lg border border-slate-200 bg-slate-50 p-4">

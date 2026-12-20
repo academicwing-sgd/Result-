@@ -50,11 +50,7 @@ export function PublicResultsPage({ onBackToLogin }: PublicResultsPageProps) {
       .catch((err) => {
         if (!active) return;
         const msg = err instanceof Error ? err.message : 'Unable to load published examinations.';
-        setError(
-          msg.includes('UNKNOWN_ACTION')
-            ? 'Public result lookup requires updating the live Google Apps Script backend (Router.gs, ReportService.gs, and ControllerService.gs) and publishing a new deployment version.'
-            : msg
-        );
+        setError(msg);
       })
       .finally(() => {
         if (active) setLoadingMeta(false);
@@ -283,8 +279,23 @@ export function PublicResultsPage({ onBackToLogin }: PublicResultsPageProps) {
           </form>
 
           {error ? (
-            <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
-              {error}
+            <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800 space-y-2">
+              <p className="font-mono text-xs sm:text-sm break-words">{error}</p>
+              {error.includes('UNKNOWN_ACTION') ? (
+                <ul className="list-disc pl-5 text-xs text-red-700 space-y-1">
+                  <li>
+                    In Google Apps Script, use <strong>Deploy → Manage deployments → Edit</strong>, change{' '}
+                    <strong>Version</strong> to <strong>New version</strong>, and click <strong>Deploy</strong> (do not create a New deployment URL).
+                  </li>
+                  <li>
+                    Check the left file list for any extra/old file (such as <span className="font-mono">Code.gs</span>) containing another{' '}
+                    <span className="font-mono">function doPost</span>, which overrides <span className="font-mono">Router.gs</span>.
+                  </li>
+                  <li>
+                    Confirm Cloudflare&apos;s <span className="font-mono">GAS_WEB_APP_URL</span> secret points to the exact <span className="font-mono">/exec</span> URL of that updated deployment.
+                  </li>
+                </ul>
+              ) : null}
             </div>
           ) : null}
         </section>

@@ -1,4 +1,4 @@
-import { forwardToGas, type WorkerEnv } from './gasProxy';
+import { forwardToGas, probeGasVersion, type WorkerEnv } from './gasProxy';
 
 const STATIC_ROUTE_ACTION_MAP: Record<string, string> = {
   'GET /api/auth/bootstrap-status': 'auth.bootstrapStatus',
@@ -127,13 +127,27 @@ export default {
     }
 
     if (url.pathname === '/api/health') {
+      const gasConfigured = Boolean(env.GAS_WEB_APP_URL && env.GAS_SHARED_SECRET);
+      const shouldProbe = url.searchParams.get('probe') === '1';
+      if (shouldProbe && env.GAS_WEB_APP_URL) {
+        const probe = await probeGasVersion(env.GAS_WEB_APP_URL);
+        return Response.json(
+          {
+            ok: true,
+            gateway: 'cloudflare',
+            gasConfigured,
+            ...probe,
+          },
+          { headers: { ...headers, 'Cache-Control': 'no-store' } }
+        );
+      }
       return Response.json(
         {
           ok: true,
           gateway: 'cloudflare',
-          gasConfigured: Boolean(env.GAS_WEB_APP_URL && env.GAS_SHARED_SECRET),
+          gasConfigured,
         },
-        { headers }
+        { headers: { ...headers, 'Cache-Control': 'no-store' } }
       );
     }
 
@@ -301,6 +315,9 @@ export default {
     const proxied = await forwardToGas(env, action, bodyPayload, token, clientIp);
     const mergedHeaders = new Headers(proxied.headers);
     Object.entries(headers).forEach(([k, v]) => mergedHeaders.set(k, v));
+    if (url.pathname.startsWith('/api/public/results/')) {
+      mergedHeaders.set('Cache-Control', 'no-store');
+    }
 
     if (action === 'auth.bootstrapStatus' && edgeCache && proxied.ok) {
       const text = await proxied.text();

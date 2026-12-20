@@ -574,6 +574,7 @@ export async function createApp(options: { attachFrontend?: boolean } = {}) {
     requireRoles('SYSTEM_ADMIN'),
     async (_req: AuthedRequest, res: Response) => {
       let gasReachable = false;
+      let gasVersion: string | null = null;
       let gasMessage = 'GAS_WEB_APP_URL is not configured yet. Running on server-side 28-table SQLite store.';
       if (isGasConfigured()) {
         try {
@@ -582,6 +583,14 @@ export async function createApp(options: { attachFrontend?: boolean } = {}) {
             signal: AbortSignal.timeout(8000),
           });
           gasReachable = probe.ok;
+          if (probe.ok) {
+            try {
+              const probeJson = (await probe.json()) as { version?: unknown };
+              gasVersion = typeof probeJson.version === 'string' ? probeJson.version : null;
+            } catch {
+              gasVersion = null;
+            }
+          }
           gasMessage = probe.ok
             ? 'Connected to live Google Apps Script Web App.'
             : `GAS endpoint responded with HTTP ${probe.status}`;
@@ -599,6 +608,7 @@ export async function createApp(options: { attachFrontend?: boolean } = {}) {
           driveFolderConfigured: Boolean(process.env.DRIVE_ROOT_FOLDER_ID),
           backendMode: isGasConfigured() ? 'GAS_GOOGLE_SHEETS' : 'LOCAL_SQLITE_MIRROR',
           gasReachable,
+          gasVersion,
           gasMessage,
           worksheets: WORKSHEET_NAMES,
         },

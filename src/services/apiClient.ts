@@ -258,7 +258,7 @@ function getCacheTtlMs(url: string): number {
   if (url.startsWith('/api/auth/')) return 0;
   if (url.startsWith('/api/sessions/')) return 0;
   if (url.startsWith('/api/system/gas-status')) return 0;
-  if (url.startsWith('/api/public/results/lookup')) return 0;
+  if (url.startsWith('/api/public/results/')) return 0;
   if (
     url.startsWith('/api/colleges') ||
     url.startsWith('/api/classes') ||
@@ -383,9 +383,23 @@ async function requestJson<T>(url: string, options: RequestInit = {}, retries = 
     }
 
     const rawText = await res.text();
-    let body: { ok: boolean; data?: T; error?: string };
+    let body: {
+      ok: boolean;
+      data?: T;
+      error?: string;
+      gasVersion?: string | null;
+      gasReachable?: boolean;
+      gasProbeError?: string;
+    };
     try {
-      body = JSON.parse(rawText) as { ok: boolean; data?: T; error?: string };
+      body = JSON.parse(rawText) as {
+        ok: boolean;
+        data?: T;
+        error?: string;
+        gasVersion?: string | null;
+        gasReachable?: boolean;
+        gasProbeError?: string;
+      };
     } catch {
       const contentType = res.headers.get('content-type') || 'unknown';
       throw new Error(
@@ -394,10 +408,18 @@ async function requestJson<T>(url: string, options: RequestInit = {}, retries = 
     }
 
     if (!res.ok || !body.ok) {
-      const cleanMsg = (body.error || `Request failed (${res.status})`).replace(
+      let cleanMsg = (body.error || `Request failed (${res.status})`).replace(
         /^(UNAUTHORIZED|FORBIDDEN|VALIDATION|LOCKED|NOT_FOUND|PASSWORD_CHANGE_REQUIRED|GAS_GATEWAY_ERROR):\s*/,
         ''
       );
+      if (cleanMsg.includes('UNKNOWN_ACTION') && 'gasVersion' in body) {
+        const versionLabel = body.gasVersion
+          ? body.gasVersion
+          : body.gasProbeError
+            ? `unreadable (${body.gasProbeError})`
+            : 'older unversioned deployment';
+        cleanMsg = `${cleanMsg} [Live GAS version: ${versionLabel}]`;
+      }
       throw new Error(cleanMsg);
     }
 
