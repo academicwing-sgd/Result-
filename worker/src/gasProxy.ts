@@ -35,6 +35,7 @@ function mapErrorStatus(message: string): number {
   if (message.startsWith('FORBIDDEN:')) return 403;
   if (message.startsWith('NOT_FOUND:')) return 404;
   if (message.startsWith('LOCKED:')) return 423;
+  if (message.startsWith('RATE_LIMITED:')) return 429;
   if (message.startsWith('VALIDATION:')) return 400;
   if (message.startsWith('GAS_GATEWAY_ERROR:')) return 502;
   return 500;

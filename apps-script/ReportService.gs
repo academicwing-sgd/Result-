@@ -887,5 +887,480 @@ const ReportService = {
     const examId = String((payload && payload.exam_id) || 'ALL').trim();
     AuditNotificationService.log(auth.user, 'REPORT_EXPORTED', 'Reports', examId, 'Exported ' + format + ' report: ' + reportTitle, { format: format }, ipHash);
     return { logged: true, format: format, report_title: reportTitle };
+  },
+
+  getPublicResultsMeta: function () {
+    const allExams = SheetRepository.readAll('Examinations').filter(function (e) {
+      return String(e.status || '').toUpperCase() !== 'DRAFT';
+    });
+    const allSubmissions = SheetRepository.readAll('Teacher_Submissions');
+    const publishedCollegesByExam = {};
+    allSubmissions.forEach(function (ts) {
+      const st = String(ts.status || '').toUpperCase();
+      const wf = String(ts.workflow_status || '').toUpperCase();
+      if (st === 'APPROVED' || wf === 'CONTROLLER_APPROVED') {
+        const eid = String(ts.exam_id);
+        if (!publishedCollegesByExam[eid]) publishedCollegesByExam[eid] = {};
+        publishedCollegesByExam[eid][String(ts.college_id)] = true;
+      }
+    });
+
+    allExams.sort(function (a, b) {
+      return String(b.created_at || '').localeCompare(String(a.created_at || ''));
+    });
+
+    const colleges = SheetRepository.readAll('Colleges')
+      .filter(function (c) { return ReportService.isTrue_(c.is_active); })
+      .sort(function (a, b) {
+        return String(a.college_name || '').localeCompare(String(b.college_name || ''));
+      });
+
+    return {
+      exams: allExams.map(function (e) {
+        const eid = String(e.exam_id);
+        const pubMap = publishedCollegesByExam[eid] || {};
+        return {
+          exam_id: eid,
+          exam_code: String(e.exam_code || ''),
+          exam_title: String(e.exam_title || ''),
+          exam_type: String(e.exam_type || ''),
+          academic_session: String(e.academic_session || ''),
+          status: String(e.status || 'ACTIVE'),
+          published_colleges_count: Object.keys(pubMap).length
+        };
+      }),
+      colleges: colleges.map(function (c) {
+        return {
+          college_id: String(c.college_id),
+          college_code: String(c.college_code || ''),
+          college_name: String(c.college_name || ''),
+          tehsil: String(c.tehsil || 'Sargodha')
+        };
+      })
+    };
+  },
+
+  lookupPublicResult: function (payload, ipHash) {
+    if (ipHash) {
+      try {
+        const cache = CacheService.getScriptCache();
+        const rlKey = 'PUB_RES_RL_' + String(ipHash).slice(0, 24);
+        const current = Number(cache.get(rlKey) || '0');
+        if (current >= 30) {
+          throw new Error('RATE_LIMITED: Too many result lookup requests. Please wait a few minutes and try again.');
+        }
+        cache.put(rlKey, String(current + 1), 300);
+      } catch (rlErr) {
+        if (rlErr && String(rlErr.message || '').indexOf('RATE_LIMITED:') === 0) {
+          throw rlErr;
+        }
+      }
+    }
+
+    const p = payload || {};
+    const examId = String(p.exam_id || '').trim();
+    const collegeId = String(p.college_id || '').trim();
+    const rollNo = String(p.roll_no || '').trim();
+    const registrationNo = String(p.registration_no || '').trim();
+
+    if (!examId || !collegeId || (!rollNo && !registrationNo)) {
+      throw new Error('VALIDATION: Examination, College, and Roll Number (or Registration Number) are required.');
+    }
+
+    const exam = SheetRepository.readAll('Examinations').find(function (e) {
+      return String(e.exam_id) === examId && String(e.status || '').toUpperCase() !== 'DRAFT';
+    });
+    if (!exam) throw new Error('NOT_FOUND: Selected examination is not published or does not exist.');
+
+    const college = SheetRepository.readAll('Colleges').find(function (c) {
+      return String(c.college_id) === collegeId && ReportService.isTrue_(c.is_active);
+    });
+    if (!college) throw new Error('NOT_FOUND: Selected college was not found.');
+
+    const rollLower = rollNo.toLowerCase();
+    const regLower = registrationNo.toLowerCase();
+    const matchedStudents = SheetRepository.readAll('Students').filter(function (st) {
+      if (String(st.college_id) !== collegeId) return false;
+      if (rollNo && String(st.roll_no || '').trim().toLowerCase() !== rollLower) return false;
+      if (registrationNo && String(st.registration_no || '').trim().toLowerCase() !== regLower) return false;
+      return true;
+    });
+    matchedStudents.sort(function (a, b) {
+      const aAct = ReportService.isTrue_(a.is_active) ? 1 : 0;
+      const bAct = ReportService.isTrue_(b.is_active) ? 1 : 0;
+      if (bAct !== aAct) return bAct - aAct;
+      return String(b.updated_at || '').localeCompare(String(a.updated_at || ''));
+    });
+
+    const student = matchedStudents[0];
+    if (!student) {
+      throw new Error('NOT_FOUND: No student record matched that Roll Number in the selected college.');
+    }
+
+    const studentId = String(student.student_id);
+    const classId = String(student.class_id || '');
+    const cls = SheetRepository.readAll('Classes').find(function (c) {
+      return String(c.class_id) === classId;
+    }) || {};
+
+    const collegeSubs = SheetRepository.readAll('College_Submissions').filter(function (cs) {
+      const st = String(cs.status || '').toUpperCase();
+      const wf = String(cs.workflow_status || '').toUpperCase();
+      return String(cs.exam_id) === examId &&
+        String(cs.college_id) === collegeId &&
+        (st === 'APPROVED' || st === 'DISTRICT_ACCEPTED' || wf === 'DISTRICT_ACCEPTED');
+    });
+    collegeSubs.sort(function (a, b) {
+      return Number(b.version_no || 0) - Number(a.version_no || 0);
+    });
+    const collegeSub = collegeSubs[0] || null;
+
+    const approvedSubsByKey = {};
+    SheetRepository.readAll('Teacher_Submissions').forEach(function (ts) {
+      const st = String(ts.status || '').toUpperCase();
+      const wf = String(ts.workflow_status || '').toUpperCase();
+      if (
+        String(ts.exam_id) === examId &&
+        String(ts.college_id) === collegeId &&
+        (st === 'APPROVED' || wf === 'CONTROLLER_APPROVED')
+      ) {
+        const key = [
+          String(ts.exam_id),
+          String(ts.college_id),
+          String(ts.class_id),
+          String(ts.subject_id),
+          String(ts.teacher_id)
+        ].join('::');
+        approvedSubsByKey[key] = ts;
+      }
+    });
+
+    const subjectMap = {};
+    SheetRepository.readAll('Subjects').forEach(function (sb) {
+      subjectMap[String(sb.subject_id)] = sb;
+    });
+
+    const approvedEntries = [];
+    let latestApprovedAt = null;
+    SheetRepository.readAll('Result_Entries').forEach(function (re) {
+      if (
+        String(re.exam_id) !== examId ||
+        String(re.college_id) !== collegeId ||
+        String(re.student_id) !== studentId
+      ) {
+        return;
+      }
+      const key = [
+        String(re.exam_id),
+        String(re.college_id),
+        String(re.class_id),
+        String(re.subject_id),
+        String(re.teacher_id)
+      ].join('::');
+      const subRec = approvedSubsByKey[key];
+      if (!subRec) return;
+
+      const revAt = subRec.reviewed_at ? String(subRec.reviewed_at) : null;
+      if (revAt && (!latestApprovedAt || revAt > latestApprovedAt)) {
+        latestApprovedAt = revAt;
+      }
+      const sb = subjectMap[String(re.subject_id)] || {};
+      const isAbsent = ReportService.isTrue_(re.is_absent) || String(re.computed_status || '').toUpperCase() === 'ABSENT';
+      const rawMarks = re.marks_obtained;
+      const parsedMarks = (rawMarks === '' || rawMarks === null || rawMarks === undefined) ? null : Number(rawMarks);
+      approvedEntries.push({
+        subject_id: String(re.subject_id),
+        subject_code: String(sb.subject_code || re.subject_id),
+        subject_name: String(sb.subject_name || re.subject_id),
+        max_marks: Number(re.max_marks || 100),
+        pass_marks: Number(re.pass_marks || 33),
+        marks_obtained: isAbsent ? null : (isFinite(parsedMarks) ? parsedMarks : null),
+        is_absent: isAbsent,
+        computed_status: isAbsent ? 'ABSENT' : (String(re.computed_status || 'PASS').toUpperCase() === 'FAIL' ? 'FAIL' : 'PASS')
+      });
+    });
+
+    if (approvedEntries.length === 0) {
+      throw new Error('NOT_FOUND: Verified results for this Roll Number are not yet approved or published for the selected examination.');
+    }
+
+    approvedEntries.sort(function (a, b) {
+      return a.subject_name.localeCompare(b.subject_name);
+    });
+
+    let totalMax = 0;
+    let totalObtained = 0;
+    let passedCount = 0;
+    let failedCount = 0;
+    let absentCount = 0;
+    approvedEntries.forEach(function (s) {
+      totalMax += s.max_marks;
+      if (s.is_absent || s.computed_status === 'ABSENT') {
+        absentCount += 1;
+      } else {
+        totalObtained += s.marks_obtained !== null ? s.marks_obtained : 0;
+        if (s.computed_status === 'PASS') passedCount += 1;
+        else failedCount += 1;
+      }
+    });
+
+    const percentage = totalMax > 0 ? Number(((totalObtained / totalMax) * 100).toFixed(2)) : 0;
+    const grade =
+      percentage >= 80 ? 'A+' :
+      percentage >= 70 ? 'A' :
+      percentage >= 60 ? 'B' :
+      percentage >= 50 ? 'C' :
+      percentage >= 40 ? 'D' :
+      percentage >= 33 ? 'E' : 'F';
+    const overallStatus =
+      absentCount === approvedEntries.length ? 'ABSENT' :
+      (failedCount > 0 || absentCount > 0) ? 'FAIL' : 'PASS';
+
+    return {
+      exam: {
+        exam_id: String(exam.exam_id),
+        exam_code: String(exam.exam_code || ''),
+        exam_title: String(exam.exam_title || ''),
+        exam_type: String(exam.exam_type || ''),
+        academic_session: String(exam.academic_session || ''),
+        status: String(exam.status || 'ACTIVE')
+      },
+      college: {
+        college_id: String(college.college_id),
+        college_code: String(college.college_code || ''),
+        college_name: String(college.college_name || ''),
+        tehsil: String(college.tehsil || 'Sargodha')
+      },
+      student: {
+        student_id: studentId,
+        roll_no: String(student.roll_no || ''),
+        registration_no: String(student.registration_no || ''),
+        student_name: String(student.student_name || ''),
+        father_name: String(student.father_name || ''),
+        class_id: classId,
+        class_name: String(cls.class_name || classId),
+        year_level: Number(cls.year_level) === 2 ? 2 : 1,
+        section_name: String(student.section_name || '')
+      },
+      verification: {
+        district_accepted: Boolean(collegeSub),
+        controller_approved_subjects: approvedEntries.length,
+        verified_label: collegeSub
+          ? 'Verified & Accepted by District Office'
+          : 'Verified by College Controller of Examinations',
+        verified_at: (collegeSub && collegeSub.reviewed_at) ? String(collegeSub.reviewed_at) : latestApprovedAt
+      },
+      summary: {
+        subjects_count: approvedEntries.length,
+        total_max_marks: totalMax,
+        total_obtained_marks: totalObtained,
+        percentage: percentage,
+        grade: grade,
+        passed_count: passedCount,
+        failed_count: failedCount,
+        absent_count: absentCount,
+        overall_status: overallStatus
+      },
+      subjects: approvedEntries
+    };
+  },
+
+  getStudentProgress: function (token, payload) {
+    const auth = Security.requireSession(token, [
+      'SYSTEM_ADMIN',
+      'DISTRICT_FOCAL_PERSON',
+      'COLLEGE_CONTROLLER',
+      'TEACHER'
+    ]);
+    const p = payload || {};
+    const requestedCollegeId = p.college_id ? String(p.college_id).trim() : '';
+    const classIdFilter = p.class_id ? String(p.class_id).trim() : '';
+    const searchFilter = p.search ? String(p.search).trim().toLowerCase() : '';
+
+    let scopedCollegeId = requestedCollegeId || null;
+    let scopedTeacherId = null;
+
+    if (String(auth.user.role) === 'COLLEGE_CONTROLLER') {
+      scopedCollegeId = Security.enforceCollegeScope(auth.user, requestedCollegeId || null);
+    } else if (String(auth.user.role) === 'TEACHER') {
+      const tRow = SheetRepository.readAll('Teachers').find(function (t) {
+        return String(t.user_id) === String(auth.user.user_id);
+      });
+      if (!tRow) throw new Error('FORBIDDEN: Teacher profile not found.');
+      scopedCollegeId = String(tRow.college_id);
+      scopedTeacherId = String(tRow.teacher_id);
+    }
+
+    const exams = SheetRepository.readAll('Examinations')
+      .filter(function (e) { return String(e.status || '').toUpperCase() !== 'DRAFT'; })
+      .sort(function (a, b) {
+        return String(a.created_at || '').localeCompare(String(b.created_at || ''));
+      });
+    const examMetaMap = {};
+    exams.forEach(function (e) { examMetaMap[String(e.exam_id)] = e; });
+
+    const classesList = SheetRepository.readAll('Classes')
+      .filter(function (c) { return ReportService.isTrue_(c.is_active); })
+      .sort(function (a, b) {
+        const yd = (Number(a.year_level) || 1) - (Number(b.year_level) || 1);
+        return yd !== 0 ? yd : String(a.class_name || '').localeCompare(String(b.class_name || ''));
+      });
+    const classMap = {};
+    classesList.forEach(function (c) { classMap[String(c.class_id)] = c; });
+
+    const collegeMap = {};
+    SheetRepository.readAll('Colleges').forEach(function (c) { collegeMap[String(c.college_id)] = c; });
+
+    const studentInfoMap = {};
+    SheetRepository.readAll('Students').forEach(function (s) { studentInfoMap[String(s.student_id)] = s; });
+
+    const aggMap = {};
+    SheetRepository.readAll('Result_Entries').forEach(function (re) {
+      const eid = String(re.exam_id);
+      if (!examMetaMap[eid]) return;
+      if (scopedCollegeId && String(re.college_id) !== scopedCollegeId) return;
+      if (scopedTeacherId && String(re.teacher_id) !== scopedTeacherId) return;
+      if (classIdFilter && String(re.class_id) !== classIdFilter) return;
+
+      const sid = String(re.student_id);
+      const key = sid + '::' + eid;
+      if (!aggMap[key]) {
+        aggMap[key] = {
+          student_id: sid,
+          exam_id: eid,
+          college_id: String(re.college_id || ''),
+          class_id: String(re.class_id || ''),
+          subjects_count: 0,
+          total_max: 0,
+          total_obtained: 0,
+          failed_count: 0,
+          absent_count: 0
+        };
+      }
+      const bucket = aggMap[key];
+      bucket.subjects_count += 1;
+      bucket.total_max += Number(re.max_marks || 100);
+      const isAbs = ReportService.isTrue_(re.is_absent) || String(re.computed_status || '').toUpperCase() === 'ABSENT';
+      if (isAbs) {
+        bucket.absent_count += 1;
+      } else {
+        const m = re.marks_obtained;
+        bucket.total_obtained += (m === '' || m === null || m === undefined) ? 0 : Number(m);
+        if (String(re.computed_status || '').toUpperCase() === 'FAIL') {
+          bucket.failed_count += 1;
+        }
+      }
+    });
+
+    const studentMap = {};
+    const examTotals = {};
+
+    Object.keys(aggMap).forEach(function (key) {
+      const r = aggMap[key];
+      const examMeta = examMetaMap[r.exam_id];
+      if (!examMeta) return;
+      const stInfo = studentInfoMap[r.student_id] || {};
+      const rollNo = String(stInfo.roll_no || r.student_id);
+      const studentName = String(stInfo.student_name || r.student_id);
+      const fatherName = String(stInfo.father_name || '');
+      if (
+        searchFilter &&
+        rollNo.toLowerCase().indexOf(searchFilter) === -1 &&
+        studentName.toLowerCase().indexOf(searchFilter) === -1 &&
+        fatherName.toLowerCase().indexOf(searchFilter) === -1
+      ) {
+        return;
+      }
+
+      const pct = r.total_max > 0 ? Number(((r.total_obtained / r.total_max) * 100).toFixed(2)) : 0;
+      const overallStatus =
+        r.absent_count === r.subjects_count ? 'ABSENT' :
+        (r.failed_count > 0 || r.absent_count > 0) ? 'FAIL' : 'PASS';
+
+      if (!studentMap[r.student_id]) {
+        const col = collegeMap[r.college_id] || {};
+        const cls = classMap[r.class_id] || {};
+        studentMap[r.student_id] = {
+          student_id: r.student_id,
+          roll_no: rollNo,
+          student_name: studentName,
+          father_name: fatherName,
+          college_id: r.college_id,
+          college_name: String(col.college_name || r.college_id),
+          class_id: r.class_id,
+          class_name: String(cls.class_name || r.class_id),
+          year_level: Number(cls.year_level) === 2 ? 2 : 1,
+          exams: {}
+        };
+      }
+      studentMap[r.student_id].exams[r.exam_id] = {
+        exam_id: r.exam_id,
+        exam_code: String(examMeta.exam_code || ''),
+        exam_title: String(examMeta.exam_title || ''),
+        subjects_count: r.subjects_count,
+        obtained_marks: r.total_obtained,
+        max_marks: r.total_max,
+        percentage: pct,
+        overall_status: overallStatus
+      };
+
+      if (!examTotals[r.exam_id]) examTotals[r.exam_id] = { sumPct: 0, count: 0 };
+      examTotals[r.exam_id].sumPct += pct;
+      examTotals[r.exam_id].count += 1;
+    });
+
+    const activeExams = exams.filter(function (e) { return Boolean(examTotals[String(e.exam_id)]); });
+    const students = Object.keys(studentMap)
+      .map(function (sid) {
+        const st = studentMap[sid];
+        const orderedScores = [];
+        activeExams.forEach(function (e) {
+          const cell = st.exams[String(e.exam_id)];
+          if (cell && typeof cell.percentage === 'number') {
+            orderedScores.push(cell.percentage);
+          }
+        });
+        const latestPct = orderedScores.length > 0 ? orderedScores[orderedScores.length - 1] : null;
+        const prevPct = orderedScores.length > 1 ? orderedScores[orderedScores.length - 2] : null;
+        const delta = (latestPct !== null && prevPct !== null) ? Number((latestPct - prevPct).toFixed(2)) : null;
+        const trend =
+          delta === null ? 'SINGLE' :
+          delta > 0.25 ? 'UP' :
+          delta < -0.25 ? 'DOWN' : 'FLAT';
+        return Object.assign({}, st, {
+          latest_percentage: latestPct,
+          previous_percentage: prevPct,
+          delta_percentage: delta,
+          trend: trend
+        });
+      })
+      .sort(function (a, b) {
+        if (a.year_level !== b.year_level) return a.year_level - b.year_level;
+        return a.roll_no.localeCompare(b.roll_no, undefined, { numeric: true });
+      });
+
+    return {
+      exams: activeExams.map(function (e) {
+        const eid = String(e.exam_id);
+        const et = examTotals[eid];
+        return {
+          exam_id: eid,
+          exam_code: String(e.exam_code || ''),
+          exam_title: String(e.exam_title || ''),
+          academic_session: String(e.academic_session || ''),
+          created_at: String(e.created_at || ''),
+          average_percentage: et.count > 0 ? Number((et.sumPct / et.count).toFixed(2)) : 0,
+          appeared_students: et.count
+        };
+      }),
+      classes: classesList.map(function (c) {
+        return {
+          class_id: String(c.class_id),
+          class_name: String(c.class_name || ''),
+          year_level: Number(c.year_level) === 2 ? 2 : 1
+        };
+      }),
+      students: students
+    };
   }
 };
