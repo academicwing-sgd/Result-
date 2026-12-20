@@ -182,6 +182,9 @@ function doPost(e) {
       case 'controller.teachers.activity':
         result = ControllerService.getTeacherActivity(token, payload);
         break;
+      case 'controller.teachers.import':
+        result = ControllerService.bulkImportTeachers(token, payload, ipHash);
+        break;
       case 'controller.assignments.list':
         result = ControllerService.listAssignments(token, payload);
         break;
@@ -205,6 +208,9 @@ function doPost(e) {
         break;
       case 'controller.students.import':
         result = ControllerService.importStudents(token, payload, ipHash);
+        break;
+      case 'controller.students.promote':
+        result = ControllerService.promoteStudents(token, payload, ipHash);
         break;
       case 'controller.imports.list':
         result = ControllerService.listImports(token, payload);
@@ -271,6 +277,15 @@ function doPost(e) {
         break;
       case 'reports.logExport':
         result = ReportService.logExport(token, payload, ipHash);
+        break;
+      case 'reports.studentProgress':
+        result = ReportService.getStudentProgress(token, payload);
+        break;
+      case 'public.results.meta':
+        result = ReportService.getPublicResultsMeta();
+        break;
+      case 'public.results.lookup':
+        result = ReportService.lookupPublicResult(payload, ipHash);
         break;
       case 'system.gasStatus': {
         Security.requireSession(token, ['SYSTEM_ADMIN']);

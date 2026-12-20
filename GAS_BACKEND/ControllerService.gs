@@ -1389,5 +1389,291 @@ const ControllerService = {
       ipHash
     );
     return rec;
+  },
+
+  promoteStudents: function (token, payload, ipHash) {
+    const auth = Security.requireSession(token, ['COLLEGE_CONTROLLER', 'SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON']);
+    const p = payload || {};
+    const collegeId = Security.enforceCollegeScope(auth.user, p.college_id);
+    if (!collegeId) throw new Error('VALIDATION: College ID is required.');
+
+    const mode = String(p.mode || 'PROMOTE').toUpperCase() === 'ARCHIVE' ? 'ARCHIVE' : 'PROMOTE';
+    const sourceClassId = String(p.source_class_id || '').trim();
+    const targetClassId = String(p.target_class_id || '').trim();
+    const newAdmissionYear = String(p.admission_year || '').trim();
+    const excludedSet = {};
+    if (Array.isArray(p.excluded_student_ids)) {
+      p.excluded_student_ids.forEach(function (id) { excludedSet[String(id)] = true; });
+    }
+
+    if (!sourceClassId) throw new Error('VALIDATION: Source class is required.');
+    if (mode === 'PROMOTE') {
+      if (!targetClassId) throw new Error('VALIDATION: Target class is required for promotion.');
+      if (sourceClassId === targetClassId) {
+        throw new Error('VALIDATION: Source and target classes must be different.');
+      }
+      const targetExists = SheetRepository.readAll('Classes').find(function (c) {
+        return String(c.class_id) === targetClassId;
+      });
+      if (!targetExists) throw new Error('NOT_FOUND: Target class not found.');
+    }
+
+    const result = SheetRepository.withLock(function () {
+      const allStudents = SheetRepository.readAll('Students');
+      const sourceStudents = allStudents.filter(function (st) {
+        return String(st.college_id) === String(collegeId) &&
+          String(st.class_id) === sourceClassId &&
+          SheetRepository.isTrue(st.is_active);
+      });
+
+      const targetRollNos = {};
+      if (mode === 'PROMOTE') {
+        allStudents.forEach(function (st) {
+          if (
+            String(st.college_id) === String(collegeId) &&
+            String(st.class_id) === targetClassId &&
+            SheetRepository.isTrue(st.is_active)
+          ) {
+            targetRollNos[String(st.roll_no || '').trim().toLowerCase()] = true;
+          }
+        });
+      }
+
+      const now = new Date().toISOString();
+      const updatesByKey = {};
+      let promotedCount = 0;
+      let archivedCount = 0;
+      let excludedCount = 0;
+      const skippedConflicts = [];
+
+      sourceStudents.forEach(function (st) {
+        const sid = String(st.student_id);
+        if (excludedSet[sid]) {
+          excludedCount += 1;
+          return;
+        }
+        if (mode === 'ARCHIVE') {
+          updatesByKey[sid] = { is_active: 'FALSE', updated_at: now };
+          archivedCount += 1;
+        } else {
+          const rnKey = String(st.roll_no || '').trim().toLowerCase();
+          if (targetRollNos[rnKey]) {
+            skippedConflicts.push({
+              roll_no: String(st.roll_no || ''),
+              student_name: String(st.student_name || ''),
+              reason: 'Roll number already exists in target class.'
+            });
+            return;
+          }
+          const patch = { class_id: targetClassId, updated_at: now };
+          if (newAdmissionYear) patch.admission_year = newAdmissionYear;
+          updatesByKey[sid] = patch;
+          targetRollNos[rnKey] = true;
+          promotedCount += 1;
+        }
+      });
+
+      if (Object.keys(updatesByKey).length > 0) {
+        SheetRepository.batchUpsertByKey('Students', 'student_id', updatesByKey, []);
+      }
+
+      return {
+        mode: mode,
+        source_class_id: sourceClassId,
+        target_class_id: mode === 'PROMOTE' ? targetClassId : null,
+        promoted_count: promotedCount,
+        archived_count: archivedCount,
+        excluded_count: excludedCount,
+        skipped_conflicts: skippedConflicts
+      };
+    });
+
+    AuditNotificationService.log(
+      auth.user,
+      mode === 'ARCHIVE' ? 'CLASS_STUDENTS_ARCHIVED' : 'CLASS_STUDENTS_PROMOTED',
+      'Students',
+      sourceClassId,
+      mode === 'ARCHIVE'
+        ? 'Archived ' + result.archived_count + ' graduating student(s) from ' + sourceClassId
+        : 'Promoted ' + result.promoted_count + ' student(s) from ' + sourceClassId + ' to ' + targetClassId,
+      { college_id: String(collegeId) },
+      ipHash
+    );
+    return result;
+  },
+
+  bulkImportTeachers: function (token, payload, ipHash) {
+    const auth = Security.requireSession(token, ['COLLEGE_CONTROLLER', 'SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON']);
+    const p = payload || {};
+    const collegeId = Security.enforceCollegeScope(auth.user, p.college_id);
+    if (!collegeId) throw new Error('VALIDATION: College ID is required.');
+
+    const rows = Array.isArray(p.rows) ? p.rows : [];
+    const defaultPassword = String(p.default_password || 'Sargodha@2026').trim();
+    const academicSession = String(p.academic_session || '2026-2027').trim();
+
+    if (rows.length === 0) throw new Error('VALIDATION: Provide at least one teacher row to import.');
+    if (defaultPassword.length < 8) {
+      throw new Error('VALIDATION: Default temporary password must be at least 8 characters.');
+    }
+
+    const enforceTeacherReset = MasterDataService.getSetting_('enforce_teacher_first_login_reset', 'true') !== 'false';
+    const defaultHash = Security.hashPassword(defaultPassword);
+
+    const summary = SheetRepository.withLock(function () {
+      const existingUsers = {};
+      SheetRepository.readAll('Users').forEach(function (u) {
+        existingUsers[String(u.username || '').trim().toLowerCase()] = true;
+      });
+
+      const classesByKey = {};
+      SheetRepository.readAll('Classes').forEach(function (c) {
+        if (!SheetRepository.isTrue(c.is_active)) return;
+        const cid = String(c.class_id);
+        classesByKey[cid.toLowerCase()] = cid;
+        classesByKey[String(c.class_code || '').toLowerCase()] = cid;
+        classesByKey[String(c.class_name || '').toLowerCase()] = cid;
+      });
+
+      const subjectsByKey = {};
+      SheetRepository.readAll('Subjects').forEach(function (s) {
+        if (!SheetRepository.isTrue(s.is_active)) return;
+        const sid = String(s.subject_id);
+        subjectsByKey[sid.toLowerCase()] = sid;
+        subjectsByKey[String(s.subject_code || '').toLowerCase()] = sid;
+        subjectsByKey[String(s.subject_name || '').toLowerCase()] = sid;
+      });
+
+      const now = new Date().toISOString();
+      const newUsers = [];
+      const newTeachers = [];
+      const newAssignments = [];
+      const errors = [];
+      let skippedCount = 0;
+
+      rows.forEach(function (row, idx) {
+        const username = String((row && row.username) || '').trim().toLowerCase();
+        const fullName = String((row && row.full_name) || '').trim();
+        const rowPassword = String((row && row.password) || '').trim();
+        const email = String((row && row.email) || '').trim();
+        const phone = String((row && row.phone) || '').trim();
+        const employeeCode = String((row && row.employee_code) || '').trim();
+        const designation = String((row && row.designation) || 'Lecturer').trim();
+        const department = String((row && row.department) || '').trim();
+        const qualification = String((row && row.qualification) || '').trim();
+        const classKey = String((row && row.class_name) || '').trim().toLowerCase();
+        const subjectKey = String((row && row.subject_code) || '').trim().toLowerCase();
+        const sectionName = String((row && row.section_name) || '').trim();
+
+        if (!username || username.length < 3 || !fullName) {
+          skippedCount += 1;
+          errors.push({
+            row_index: idx + 1,
+            username: username || '(blank)',
+            reason: 'Username (min 3 chars) and Full Name are required.'
+          });
+          return;
+        }
+        if (existingUsers[username]) {
+          skippedCount += 1;
+          errors.push({
+            row_index: idx + 1,
+            username: username,
+            reason: 'Username already exists.'
+          });
+          return;
+        }
+        if (rowPassword && rowPassword.length < 8) {
+          skippedCount += 1;
+          errors.push({
+            row_index: idx + 1,
+            username: username,
+            reason: 'Password must be at least 8 characters.'
+          });
+          return;
+        }
+
+        const userId = 'USR-' + Utilities.getUuid().slice(0, 12);
+        const teacherId = 'TCH-' + Utilities.getUuid().slice(0, 10);
+
+        newUsers.push({
+          user_id: userId,
+          username: username,
+          password_hash: rowPassword ? Security.hashPassword(rowPassword) : defaultHash,
+          full_name: fullName,
+          email: email,
+          phone: phone,
+          role: 'TEACHER',
+          college_id: String(collegeId),
+          is_active: 'TRUE',
+          must_change_password: enforceTeacherReset ? 'TRUE' : 'FALSE',
+          failed_attempts: 0,
+          locked_until: '',
+          last_login_at: '',
+          created_by: String(auth.user.user_id),
+          created_at: now,
+          updated_at: now
+        });
+
+        newTeachers.push({
+          teacher_id: teacherId,
+          user_id: userId,
+          college_id: String(collegeId),
+          employee_code: employeeCode,
+          cnic_last4: '',
+          designation: designation,
+          department: department,
+          phone: phone,
+          qualification: qualification,
+          is_active: 'TRUE',
+          created_at: now,
+          updated_at: now
+        });
+
+        existingUsers[username] = true;
+
+        if (classKey && subjectKey) {
+          const matchedClassId = classesByKey[classKey];
+          const matchedSubjectId = subjectsByKey[subjectKey];
+          if (matchedClassId && matchedSubjectId) {
+            newAssignments.push({
+              assignment_id: 'ASN-' + Utilities.getUuid().slice(0, 10),
+              college_id: String(collegeId),
+              teacher_id: teacherId,
+              subject_id: matchedSubjectId,
+              class_id: matchedClassId,
+              academic_session: academicSession,
+              section_name: sectionName,
+              assigned_by: String(auth.user.user_id),
+              is_active: 'TRUE',
+              created_at: now
+            });
+          }
+        }
+      });
+
+      if (newUsers.length > 0) SheetRepository.appendRows('Users', newUsers);
+      if (newTeachers.length > 0) SheetRepository.appendRows('Teachers', newTeachers);
+      if (newAssignments.length > 0) SheetRepository.appendRows('Teacher_Assignments', newAssignments);
+
+      return {
+        total_rows: rows.length,
+        created_count: newUsers.length,
+        assigned_count: newAssignments.length,
+        skipped_count: skippedCount,
+        errors: errors
+      };
+    });
+
+    AuditNotificationService.log(
+      auth.user,
+      'TEACHERS_BULK_IMPORTED',
+      'Teachers',
+      String(collegeId),
+      'Bulk imported ' + summary.created_count + ' teacher(s) with ' + summary.assigned_count + ' initial assignment(s)',
+      { college_id: String(collegeId) },
+      ipHash
+    );
+    return summary;
   }
 };

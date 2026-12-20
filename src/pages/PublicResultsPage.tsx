@@ -48,7 +48,13 @@ export function PublicResultsPage({ onBackToLogin }: PublicResultsPageProps) {
         }
       })
       .catch((err) => {
-        if (active) setError(err instanceof Error ? err.message : 'Unable to load published examinations.');
+        if (!active) return;
+        const msg = err instanceof Error ? err.message : 'Unable to load published examinations.';
+        setError(
+          msg.includes('UNKNOWN_ACTION')
+            ? 'Public result lookup requires updating the live Google Apps Script backend (Router.gs, ReportService.gs, and ControllerService.gs) and publishing a new deployment version.'
+            : msg
+        );
       })
       .finally(() => {
         if (active) setLoadingMeta(false);
