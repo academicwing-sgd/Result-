@@ -150,7 +150,7 @@ export async function exportDistrictReportExcel(report: DistrictAnalyticsReport)
     ['Not Yet Submitted', report.summary.not_submitted_colleges],
     ['Overall District Pass %', `${report.summary.district_pass_percentage}%`],
     [],
-    ['Designed by Saif Ullah Khan · HED Academic Wing, District Sargodha.'],
+    ['Developed & Maintained by Focal person District.SGD, Academic Wing HED.'],
   ];
   const wsSummary = XLSX.utils.aoa_to_sheet(summaryRows);
   XLSX.utils.book_append_sheet(wb, wsSummary, 'District_Overview');
@@ -320,7 +320,7 @@ export async function exportDistrictReportPdf(report: DistrictAnalyticsReport): 
     doc.setPage(i);
     doc.setFontSize(8);
     doc.setTextColor(100, 116, 139);
-    doc.text('Designed by Saif Ullah Khan · HED Academic Wing, District Sargodha.', 36, pageHeight - 20);
+    doc.text('Developed & Maintained by Focal person District.SGD, Academic Wing HED.', 36, pageHeight - 20);
     doc.text(`Page ${i} of ${pageCount}`, pageWidth - 90, pageHeight - 20);
   }
 
@@ -398,7 +398,7 @@ export async function exportCollegeStudentsExcel(
     header,
     ...rows,
     [],
-    ['Designed by Saif Ullah Khan · HED Academic Wing, District Sargodha.'],
+    ['Developed & Maintained by Focal person District.SGD, Academic Wing HED.'],
   ]);
   XLSX.utils.book_append_sheet(wb, ws, 'Students_Roster');
   const safeName = collegeName.replace(/[^a-zA-Z0-9_-]+/g, '_');
@@ -460,7 +460,7 @@ export async function exportCollegeConsolidationExcel(
       report.overall.pass_percentage,
     ],
     [],
-    ['Designed by Saif Ullah Khan · HED Academic Wing, District Sargodha.'],
+    ['Developed & Maintained by Focal person District.SGD, Academic Wing HED.'],
   ]);
   XLSX.utils.book_append_sheet(wb, summarySheet, 'College_Summary');
 
@@ -642,7 +642,7 @@ async function buildCollegeConsolidationPdfDoc(
     doc.setPage(i);
     doc.setFontSize(8);
     doc.setTextColor(100, 116, 139);
-    doc.text('Designed by Saif Ullah Khan · HED Academic Wing, District Sargodha.', 36, pageHeight - 20);
+    doc.text('Developed & Maintained by Focal person District.SGD, Academic Wing HED.', 36, pageHeight - 20);
     doc.text(`Page ${i} of ${pageCount}`, pageWidth - 90, pageHeight - 20);
   }
 
@@ -735,7 +735,7 @@ export async function exportFormResponsesExcel(
     ['Total Pending', analytics.total_pending],
     ['Completion Rate %', `${analytics.submission_percentage}%`],
     [],
-    ['Designed by Saif Ullah Khan · HED Academic Wing, District Sargodha.'],
+    ['Developed & Maintained by Focal person District.SGD, Academic Wing HED.'],
   ]);
   XLSX.utils.book_append_sheet(wb, summarySheet, 'Summary');
   XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([header, ...rows]), 'Responses');
@@ -814,7 +814,7 @@ export async function exportFormResponsesPdf(data: FormResponsesListResponse): P
     doc.setPage(i);
     doc.setFontSize(8);
     doc.setTextColor(100, 116, 139);
-    doc.text('Designed by Saif Ullah Khan · HED Academic Wing, District Sargodha.', 36, pageHeight - 20);
+    doc.text('Developed & Maintained by Focal person District.SGD, Academic Wing HED.', 36, pageHeight - 20);
     doc.text(`Page ${i} of ${pageCount}`, pageWidth - 90, pageHeight - 20);
   }
 
@@ -998,7 +998,7 @@ export async function exportComprehensiveReportExcel(
     ['Pending Actions / Forms', report.kpis.pending_count],
     ['Forms Completion Rate', `${report.kpis.forms_completion_percentage}%`],
     [],
-    ['Designed by Saif Ullah Khan · HED Academic Wing, District Sargodha.'],
+    ['Developed & Maintained by Focal person District.SGD, Academic Wing HED.'],
   ];
   XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(summaryRows), 'Summary');
 
@@ -1576,7 +1576,7 @@ export async function exportComprehensiveReportPdf(
     doc.setPage(i);
     doc.setFontSize(8);
     doc.setTextColor(100, 116, 139);
-    doc.text('Designed by Saif Ullah Khan · HED Academic Wing, District Sargodha.', 36, pageHeight - 18);
+    doc.text('Developed & Maintained by Focal person District.SGD, Academic Wing HED.', 36, pageHeight - 18);
     doc.text(`Page ${i} of ${pageCount}`, pageWidth - 92, pageHeight - 18);
   }
 
@@ -1850,7 +1850,7 @@ export async function exportStudentDmcsPdf(
     // Footer inside border
     doc.setFontSize(7.5);
     doc.setTextColor(100, 116, 139);
-    doc.text('Designed by Saif Ullah Khan · HED Academic Wing, District Sargodha.', 38, pageHeight - 38);
+    doc.text('Developed & Maintained by Focal person District.SGD, Academic Wing HED.', 38, pageHeight - 38);
     doc.text(`DMC ${idx + 1} of ${cards.length}`, pageWidth - 38, pageHeight - 38, { align: 'right' });
   });
 
@@ -2074,7 +2074,7 @@ export async function exportSubjectAwardListPdf(
     doc.setPage(i);
     doc.setFontSize(8);
     doc.setTextColor(100, 116, 139);
-    doc.text('Designed by Saif Ullah Khan · HED Academic Wing, District Sargodha.', 36, pageHeight - 18);
+    doc.text('Developed & Maintained by Focal person District.SGD, Academic Wing HED.', 36, pageHeight - 18);
     doc.text(`Page ${i} of ${pageCount}`, pageWidth - 36, pageHeight - 18, { align: 'right' });
   }
 
@@ -2221,7 +2221,7 @@ export async function exportBlankAttendanceSheetPdf(
     doc.setPage(i);
     doc.setFontSize(8);
     doc.setTextColor(100, 116, 139);
-    doc.text('Designed by Saif Ullah Khan · HED Academic Wing, District Sargodha.', 36, pageHeight - 18);
+    doc.text('Developed & Maintained by Focal person District.SGD, Academic Wing HED.', 36, pageHeight - 18);
     doc.text(`Page ${i} of ${pageCount}`, pageWidth - 36, pageHeight - 18, { align: 'right' });
   }
 
@@ -2628,7 +2628,7 @@ export async function exportCollegeGazettePdf(
     doc.setPage(i);
     doc.setFontSize(8);
     doc.setTextColor(100, 116, 139);
-    doc.text('Designed by Saif Ullah Khan · HED Academic Wing, District Sargodha.', 36, pageHeight - 16);
+    doc.text('Developed & Maintained by Focal person District.SGD, Academic Wing HED.', 36, pageHeight - 16);
     doc.text(`Page ${i} of ${pageCount}`, pageWidth - 36, pageHeight - 16, { align: 'right' });
   }
 
