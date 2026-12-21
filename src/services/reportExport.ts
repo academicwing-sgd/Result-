@@ -150,7 +150,7 @@ export async function exportDistrictReportExcel(report: DistrictAnalyticsReport)
     ['Not Yet Submitted', report.summary.not_submitted_colleges],
     ['Overall District Pass %', `${report.summary.district_pass_percentage}%`],
     [],
-    ['Developed & Maintained by Focal person District.SGD, Academic Wing HED.'],
+    ['Developed & Maintained by Focal Person District.SGD, Academic Wing HED.'],
   ];
   const wsSummary = XLSX.utils.aoa_to_sheet(summaryRows);
   XLSX.utils.book_append_sheet(wb, wsSummary, 'District_Overview');
@@ -320,7 +320,7 @@ export async function exportDistrictReportPdf(report: DistrictAnalyticsReport): 
     doc.setPage(i);
     doc.setFontSize(8);
     doc.setTextColor(100, 116, 139);
-    doc.text('Developed & Maintained by Focal person District.SGD, Academic Wing HED.', 36, pageHeight - 20);
+    doc.text('Developed & Maintained by Focal Person District.SGD, Academic Wing HED.', 36, pageHeight - 20);
     doc.text(`Page ${i} of ${pageCount}`, pageWidth - 90, pageHeight - 20);
   }
 
@@ -398,7 +398,7 @@ export async function exportCollegeStudentsExcel(
     header,
     ...rows,
     [],
-    ['Developed & Maintained by Focal person District.SGD, Academic Wing HED.'],
+    ['Developed & Maintained by Focal Person District.SGD, Academic Wing HED.'],
   ]);
   XLSX.utils.book_append_sheet(wb, ws, 'Students_Roster');
   const safeName = collegeName.replace(/[^a-zA-Z0-9_-]+/g, '_');
@@ -460,7 +460,7 @@ export async function exportCollegeConsolidationExcel(
       report.overall.pass_percentage,
     ],
     [],
-    ['Developed & Maintained by Focal person District.SGD, Academic Wing HED.'],
+    ['Developed & Maintained by Focal Person District.SGD, Academic Wing HED.'],
   ]);
   XLSX.utils.book_append_sheet(wb, summarySheet, 'College_Summary');
 
@@ -642,7 +642,7 @@ async function buildCollegeConsolidationPdfDoc(
     doc.setPage(i);
     doc.setFontSize(8);
     doc.setTextColor(100, 116, 139);
-    doc.text('Developed & Maintained by Focal person District.SGD, Academic Wing HED.', 36, pageHeight - 20);
+    doc.text('Developed & Maintained by Focal Person District.SGD, Academic Wing HED.', 36, pageHeight - 20);
     doc.text(`Page ${i} of ${pageCount}`, pageWidth - 90, pageHeight - 20);
   }
 
@@ -735,7 +735,7 @@ export async function exportFormResponsesExcel(
     ['Total Pending', analytics.total_pending],
     ['Completion Rate %', `${analytics.submission_percentage}%`],
     [],
-    ['Developed & Maintained by Focal person District.SGD, Academic Wing HED.'],
+    ['Developed & Maintained by Focal Person District.SGD, Academic Wing HED.'],
   ]);
   XLSX.utils.book_append_sheet(wb, summarySheet, 'Summary');
   XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([header, ...rows]), 'Responses');
@@ -814,7 +814,7 @@ export async function exportFormResponsesPdf(data: FormResponsesListResponse): P
     doc.setPage(i);
     doc.setFontSize(8);
     doc.setTextColor(100, 116, 139);
-    doc.text('Developed & Maintained by Focal person District.SGD, Academic Wing HED.', 36, pageHeight - 20);
+    doc.text('Developed & Maintained by Focal Person District.SGD, Academic Wing HED.', 36, pageHeight - 20);
     doc.text(`Page ${i} of ${pageCount}`, pageWidth - 90, pageHeight - 20);
   }
 
@@ -998,7 +998,7 @@ export async function exportComprehensiveReportExcel(
     ['Pending Actions / Forms', report.kpis.pending_count],
     ['Forms Completion Rate', `${report.kpis.forms_completion_percentage}%`],
     [],
-    ['Developed & Maintained by Focal person District.SGD, Academic Wing HED.'],
+    ['Developed & Maintained by Focal Person District.SGD, Academic Wing HED.'],
   ];
   XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(summaryRows), 'Summary');
 
@@ -1576,7 +1576,7 @@ export async function exportComprehensiveReportPdf(
     doc.setPage(i);
     doc.setFontSize(8);
     doc.setTextColor(100, 116, 139);
-    doc.text('Developed & Maintained by Focal person District.SGD, Academic Wing HED.', 36, pageHeight - 18);
+    doc.text('Developed & Maintained by Focal Person District.SGD, Academic Wing HED.', 36, pageHeight - 18);
     doc.text(`Page ${i} of ${pageCount}`, pageWidth - 92, pageHeight - 18);
   }
 
@@ -2415,14 +2415,10 @@ export async function exportStudentDmcsPdf(
     );
     doc.text(disclaimerLines, infoX + 2, verifyY + 48);
 
-    // 8. Overflow-Safe Signatures Block (centered labels with line wrapping)
+    // 8. Overflow-Safe Two-Column Signatures Block (Controller & Principal only)
     const sigY = pageHeight - 78;
-    const colW = contentW / 3;
+    const colW = contentW / 2;
     const sigs = [
-      {
-        title: 'Prepared By',
-        subtitle: options.preparedBy || 'Examination Clerk / MIS Cell',
-      },
       {
         title: 'Controller of Examinations',
         subtitle: 'College Examination Cell',
@@ -2438,15 +2434,15 @@ export async function exportStudentDmcsPdf(
       const centerX = colLeft + colW / 2;
       doc.setDrawColor(71, 85, 105);
       doc.setLineWidth(0.75);
-      doc.line(colLeft + 14, sigY, colLeft + colW - 14, sigY);
+      doc.line(colLeft + 34, sigY, colLeft + colW - 34, sigY);
       doc.setFont('helvetica', 'bold');
-      doc.setFontSize(7.6);
+      doc.setFontSize(7.8);
       doc.setTextColor(15, 23, 42);
       doc.text(sig.title, centerX, sigY + 11.5, { align: 'center' });
       doc.setFont('helvetica', 'normal');
-      doc.setFontSize(6.4);
+      doc.setFontSize(6.5);
       doc.setTextColor(100, 116, 139);
-      const subLine = doc.splitTextToSize(sig.subtitle, colW - 16)[0] || sig.subtitle;
+      const subLine = doc.splitTextToSize(sig.subtitle, colW - 24)[0] || sig.subtitle;
       doc.text(subLine, centerX, sigY + 20.5, { align: 'center' });
     });
 
@@ -2458,7 +2454,7 @@ export async function exportStudentDmcsPdf(
     doc.setFontSize(6.6);
     doc.setTextColor(100, 116, 139);
     doc.text(
-      'Developed & Maintained by Focal person District.SGD, Academic Wing HED.',
+      'Developed & Maintained by Focal Person District.SGD, Academic Wing HED.',
       marginX + 6,
       pageHeight - 36
     );
@@ -2696,7 +2692,7 @@ export async function exportSubjectAwardListPdf(
     doc.setPage(i);
     doc.setFontSize(8);
     doc.setTextColor(100, 116, 139);
-    doc.text('Developed & Maintained by Focal person District.SGD, Academic Wing HED.', 36, pageHeight - 18);
+    doc.text('Developed & Maintained by Focal Person District.SGD, Academic Wing HED.', 36, pageHeight - 18);
     doc.text(`Page ${i} of ${pageCount}`, pageWidth - 36, pageHeight - 18, { align: 'right' });
   }
 
@@ -2843,7 +2839,7 @@ export async function exportBlankAttendanceSheetPdf(
     doc.setPage(i);
     doc.setFontSize(8);
     doc.setTextColor(100, 116, 139);
-    doc.text('Developed & Maintained by Focal person District.SGD, Academic Wing HED.', 36, pageHeight - 18);
+    doc.text('Developed & Maintained by Focal Person District.SGD, Academic Wing HED.', 36, pageHeight - 18);
     doc.text(`Page ${i} of ${pageCount}`, pageWidth - 36, pageHeight - 18, { align: 'right' });
   }
 
@@ -3250,7 +3246,7 @@ export async function exportCollegeGazettePdf(
     doc.setPage(i);
     doc.setFontSize(8);
     doc.setTextColor(100, 116, 139);
-    doc.text('Developed & Maintained by Focal person District.SGD, Academic Wing HED.', 36, pageHeight - 16);
+    doc.text('Developed & Maintained by Focal Person District.SGD, Academic Wing HED.', 36, pageHeight - 16);
     doc.text(`Page ${i} of ${pageCount}`, pageWidth - 36, pageHeight - 16, { align: 'right' });
   }
 
