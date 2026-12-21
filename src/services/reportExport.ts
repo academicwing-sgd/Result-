@@ -88,7 +88,7 @@ export function loadPdfDeps() {
 }
 
 export function preloadPdfDeps(): Promise<void> {
-  return loadPdfDeps()
+  return Promise.all([loadPdfDeps(), loadQrModule()])
     .then(() => undefined)
     .catch(() => undefined);
 }

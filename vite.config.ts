@@ -51,6 +51,15 @@ export default defineConfig(() => {
         },
         workbox: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          globIgnores: [
+            '**/vendor-pdf-*.js',
+            '**/vendor-xlsx-*.js',
+            '**/vendor-qr-*.js',
+            '**/html2canvas*.js',
+            '**/canvg*.js',
+            '**/dompurify*.js',
+            '**/purify*.js',
+          ],
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           skipWaiting: true,
           clientsClaim: true,
@@ -60,6 +69,20 @@ export default defineConfig(() => {
             {
               urlPattern: /\/api\/.*/i,
               handler: 'NetworkOnly',
+            },
+            {
+              urlPattern: /\/assets\/(vendor-pdf|vendor-xlsx|vendor-qr|html2canvas|canvg|dompurify|purify)-.*\.js$/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'export-chunks-cache',
+                expiration: {
+                  maxEntries: 20,
+                  maxAgeSeconds: 60 * 60 * 24 * 30,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
             },
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
@@ -132,6 +155,15 @@ export default defineConfig(() => {
             }
             if (/\/node_modules\/lucide-react\//.test(normalized)) {
               return 'vendor-icons';
+            }
+            if (/\/node_modules\/(jspdf|jspdf-autotable|fflate|fast-png|iobuffer|pako)\//.test(normalized)) {
+              return 'vendor-pdf';
+            }
+            if (/\/node_modules\/xlsx\//.test(normalized)) {
+              return 'vendor-xlsx';
+            }
+            if (/\/node_modules\/(qrcode|dijkstrajs|encode-utf8)\//.test(normalized)) {
+              return 'vendor-qr';
             }
             return undefined;
           },

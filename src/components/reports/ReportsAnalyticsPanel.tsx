@@ -18,6 +18,7 @@ import {
   exportComprehensiveReportPdf,
   exportStudentDmcsPdf,
   groupStudentDmcCards,
+  preloadPdfDeps,
   type StudentDmcCard,
 } from '../../services/reportExport';
 import {
@@ -132,6 +133,24 @@ export function ReportsAnalyticsPanel({ user }: ReportsAnalyticsPanelProps) {
   }, [report, studentSearch]);
 
   const dmcCards = useMemo(() => groupStudentDmcCards(filteredStudents), [filteredStudents]);
+
+  useEffect(() => {
+    if (studentViewMode !== 'dmc' || dmcCards.length === 0) return;
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof win.requestIdleCallback === 'function') {
+      const id = win.requestIdleCallback(() => preloadPdfDeps(), { timeout: 2000 });
+      return () => {
+        if (typeof win.cancelIdleCallback === 'function') {
+          win.cancelIdleCallback(id);
+        }
+      };
+    }
+    const timer = window.setTimeout(() => preloadPdfDeps(), 1000);
+    return () => window.clearTimeout(timer);
+  }, [studentViewMode, dmcCards.length]);
 
   const handleExportDmcCards = async (cards: StudentDmcCard[]) => {
     if (cards.length === 0 || !report) return;

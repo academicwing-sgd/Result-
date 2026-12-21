@@ -301,13 +301,42 @@ export default {
     const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
     const clientIp = request.headers.get('CF-Connecting-IP') || 'unknown';
     const edgeCache = (caches as unknown as { default?: Cache }).default;
-    const bootstrapCacheKey = new Request(`${url.origin}/__edge-cache/bootstrap-status`, { method: 'GET' });
+    const bypassEdgeCache = url.searchParams.get('fresh') === '1';
 
-    if (action === 'auth.bootstrapStatus' && edgeCache) {
-      const cachedRes = await edgeCache.match(bootstrapCacheKey);
+    let cacheKey: Request | null = null;
+    let cacheTtlSeconds = 0;
+
+    if (edgeCache && !bypassEdgeCache) {
+      if (action === 'auth.bootstrapStatus') {
+        cacheKey = new Request(`${url.origin}/__edge-cache/bootstrap-status`, { method: 'GET' });
+        cacheTtlSeconds = 120;
+      } else if (action === 'public.results.meta') {
+        cacheKey = new Request(`${url.origin}/__edge-cache/public-results-meta`, { method: 'GET' });
+        cacheTtlSeconds = 180;
+      } else if (action === 'public.results.lookup') {
+        const exam = String(bodyPayload.exam_id || '').trim();
+        const college = String(bodyPayload.college_id || '').trim();
+        const roll = String(bodyPayload.roll_no || '').trim().toLowerCase();
+        const reg = String(bodyPayload.registration_no || '').trim().toLowerCase();
+        if (exam && college && (roll || reg)) {
+          const qp = new URLSearchParams({ exam, college, roll, reg });
+          cacheKey = new Request(`${url.origin}/__edge-cache/public-result?${qp.toString()}`, {
+            method: 'GET',
+          });
+          cacheTtlSeconds = 90;
+        }
+      }
+    }
+
+    if (cacheKey && edgeCache) {
+      const cachedRes = await edgeCache.match(cacheKey);
       if (cachedRes) {
         const hitHeaders = new Headers(cachedRes.headers);
         Object.entries(headers).forEach(([k, v]) => hitHeaders.set(k, v));
+        hitHeaders.set('X-Edge-Cache', 'HIT');
+        if (action.startsWith('public.results.')) {
+          hitHeaders.set('Cache-Control', 'no-store');
+        }
         return new Response(cachedRes.body, { status: cachedRes.status, headers: hitHeaders });
       }
     }
@@ -319,25 +348,36 @@ export default {
       mergedHeaders.set('Cache-Control', 'no-store');
     }
 
-    if (action === 'auth.bootstrapStatus' && edgeCache && proxied.ok) {
+    if (cacheKey && edgeCache && cacheTtlSeconds > 0 && proxied.ok) {
       const text = await proxied.text();
       try {
-        const parsed = JSON.parse(text) as { ok?: boolean; data?: { needsAdminSetup?: boolean } };
-        if (parsed.ok && parsed.data && parsed.data.needsAdminSetup === false) {
+        const parsed = JSON.parse(text) as {
+          ok?: boolean;
+          data?: { needsAdminSetup?: boolean };
+        };
+        const canStore =
+          parsed.ok === true &&
+          (action !== 'auth.bootstrapStatus' ||
+            (parsed.data && parsed.data.needsAdminSetup === false));
+        if (canStore) {
           const cacheHeaders = new Headers(mergedHeaders);
-          cacheHeaders.set('Cache-Control', 'public, max-age=120');
+          cacheHeaders.set('Cache-Control', `public, max-age=${cacheTtlSeconds}`);
           await edgeCache.put(
-            bootstrapCacheKey,
+            cacheKey,
             new Response(text, { status: 200, headers: cacheHeaders })
           );
+          mergedHeaders.set('X-Edge-Cache', 'MISS');
         }
       } catch {
-        // Ignore parse error; pass raw text through
+        // Ignore parse error; pass raw text through without caching
       }
       return new Response(text, { status: proxied.status, headers: mergedHeaders });
     }
 
     if (action === 'auth.claimAdmin' && edgeCache && proxied.ok) {
+      const bootstrapCacheKey = new Request(`${url.origin}/__edge-cache/bootstrap-status`, {
+        method: 'GET',
+      });
       await edgeCache.delete(bootstrapCacheKey);
     }
 

@@ -17,6 +17,7 @@ import {
   computeSubjectGrade,
   exportStudentDmcsPdf,
   marksToWords,
+  preloadPdfDeps,
   type StudentDmcCard,
 } from '../services/reportExport';
 import {
@@ -194,6 +195,24 @@ export function PublicResultsPage({ onBackToLogin }: PublicResultsPageProps) {
       active = false;
     };
   }, [runLookup]);
+
+  useEffect(() => {
+    if (!result) return;
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof win.requestIdleCallback === 'function') {
+      const id = win.requestIdleCallback(() => preloadPdfDeps(), { timeout: 2000 });
+      return () => {
+        if (typeof win.cancelIdleCallback === 'function') {
+          win.cancelIdleCallback(id);
+        }
+      };
+    }
+    const timer = window.setTimeout(() => preloadPdfDeps(), 1200);
+    return () => window.clearTimeout(timer);
+  }, [result]);
 
   const handleLookup = async (e: FormEvent) => {
     e.preventDefault();

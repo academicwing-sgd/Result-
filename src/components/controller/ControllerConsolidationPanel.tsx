@@ -25,6 +25,7 @@ import {
   exportCollegeGazettePdf,
   exportStudentDmcsPdf,
   groupStudentDmcCards,
+  preloadPdfDeps,
   type StudentDmcCard,
 } from '../../services/reportExport';
 import {
@@ -194,6 +195,24 @@ export function ControllerConsolidationPanel() {
   useEffect(() => {
     void loadConsolidation();
   }, []);
+
+  useEffect(() => {
+    if (!dmcModalOpen) return;
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof win.requestIdleCallback === 'function') {
+      const id = win.requestIdleCallback(() => preloadPdfDeps(), { timeout: 2000 });
+      return () => {
+        if (typeof win.cancelIdleCallback === 'function') {
+          win.cancelIdleCallback(id);
+        }
+      };
+    }
+    const timer = window.setTimeout(() => preloadPdfDeps(), 800);
+    return () => window.clearTimeout(timer);
+  }, [dmcModalOpen]);
 
   // Build and clean up live PDF blob URL only when wizard is open on Step 2
   useEffect(() => {
