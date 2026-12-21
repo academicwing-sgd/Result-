@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   ArrowRightCircle,
+  Building2,
   CheckCircle2,
   Download,
   Edit3,
@@ -15,6 +16,7 @@ import {
 import { apiClient } from '../../services/apiClient';
 import { VirtualTableBody } from '../common/VirtualTable';
 import { PromoteClassModal } from './PromoteClassModal';
+import { ExamHallKitModal } from './ExamHallKitModal';
 import {
   downloadStudentImportTemplateExcel,
   exportCollegeStudentsExcel,
@@ -90,6 +92,7 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
   const [importing, setImporting] = useState(false);
   const [showImportHistory, setShowImportHistory] = useState(false);
   const [promoteModalOpen, setPromoteModalOpen] = useState(false);
+  const [hallKitOpen, setHallKitOpen] = useState(false);
 
   async function loadAll() {
     setLoading(true);
@@ -142,6 +145,10 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
   }, [students, search, classFilter]);
 
   const classById = useMemo(() => new Map(classes.map((c) => [c.class_id, c])), [classes]);
+  const classNameById = useMemo(
+    () => new Map(classes.map((c) => [c.class_id, c.class_name])),
+    [classes]
+  );
   const subjectById = useMemo(() => new Map(subjects.map((s) => [s.subject_id, s])), [subjects]);
 
   // Pre-import validation computation (validates columns, duplicate roll_no in file, duplicate roll_no in DB)
@@ -492,6 +499,15 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
             >
               <Download className="h-4 w-4" />
               Export Roster
+            </button>
+            <button
+              type="button"
+              onClick={() => setHallKitOpen(true)}
+              disabled={filteredStudents.length === 0}
+              className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#0F294A] bg-white text-xs font-semibold text-[#0F294A] hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
+            >
+              <Building2 className="h-4 w-4" />
+              Exam Hall Kit
             </button>
             <button
               type="button"
@@ -1051,6 +1067,16 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
           setFeedback(summary);
           void loadAll();
         }}
+      />
+
+      <ExamHallKitModal
+        open={hallKitOpen}
+        onClose={() => setHallKitOpen(false)}
+        collegeName={currentUser.college_name || 'College Scope'}
+        students={filteredStudents}
+        examinations={exams}
+        defaultExamId={selectedSlipExamId}
+        classById={classNameById}
       />
     </div>
   );

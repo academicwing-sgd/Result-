@@ -47,7 +47,7 @@ async function importWithChunkRecovery<T>(loader: () => Promise<T>): Promise<T> 
 }
 
 let xlsxPromise: Promise<typeof import('xlsx')> | null = null;
-function loadXlsx(): Promise<typeof import('xlsx')> {
+export function loadXlsx(): Promise<typeof import('xlsx')> {
   if (!xlsxPromise) {
     xlsxPromise = importWithChunkRecovery(() => import('xlsx')).catch((err) => {
       xlsxPromise = null;
@@ -61,7 +61,7 @@ let pdfDepsPromise: Promise<{
   jsPDF: typeof import('jspdf').jsPDF;
   autoTable: typeof import('jspdf-autotable').default;
 }> | null = null;
-function loadPdfDeps() {
+export function loadPdfDeps() {
   if (!pdfDepsPromise) {
     pdfDepsPromise = importWithChunkRecovery(() =>
       Promise.all([import('jspdf'), import('jspdf-autotable')])
@@ -1622,7 +1622,7 @@ function computeDmcGrade(pct: number, overallStatus: StudentDmcCard['overall_sta
   return 'F';
 }
 
-function computeSubjectGrade(pct: number, status: AnalyticsStudentResultRow['computed_status']): string {
+export function computeSubjectGrade(pct: number, status: AnalyticsStudentResultRow['computed_status']): string {
   if (status === 'ABSENT') return 'ABS';
   if (status !== 'PASS') return 'F';
   if (pct >= 80) return 'A+';
@@ -1634,7 +1634,7 @@ function computeSubjectGrade(pct: number, status: AnalyticsStudentResultRow['com
   return 'F';
 }
 
-function computeDivisionLabel(pct: number, overallStatus: StudentDmcCard['overall_status']): string {
+export function computeDivisionLabel(pct: number, overallStatus: StudentDmcCard['overall_status']): string {
   if (overallStatus !== 'PASS') return '—';
   if (pct >= 60) return '1st Div';
   if (pct >= 45) return '2nd Div';
@@ -1692,7 +1692,7 @@ function integerToEnglishWords(n: number): string {
   return String(num);
 }
 
-function marksToWords(value: number): string {
+export function marksToWords(value: number): string {
   if (!Number.isFinite(value) || value < 0) return 'Zero Only';
   const rounded = Number(value.toFixed(2));
   const whole = Math.floor(rounded);
@@ -1708,7 +1708,7 @@ function marksToWords(value: number): string {
   return `${integerToEnglishWords(whole)} Point ${decimalDigits} Only`;
 }
 
-function buildDmcReferenceCode(card: StudentDmcCard): string {
+export function buildDmcReferenceCode(card: StudentDmcCard): string {
   const seed = `${card.exam_id}|${card.college_id}|${card.student_id}|${card.roll_no}|${card.total_obtained_marks}/${card.total_max_marks}`;
   let hash = 2166136261;
   for (let i = 0; i < seed.length; i++) {
@@ -1720,7 +1720,7 @@ function buildDmcReferenceCode(card: StudentDmcCard): string {
   return `SGD-${card.year_level === 2 ? 'II' : 'I'}-${rollClean}-${code}`;
 }
 
-function drawInstitutionalCrest(doc: JsPdfType, cx: number, cy: number, radius: number): void {
+export function drawInstitutionalCrest(doc: JsPdfType, cx: number, cy: number, radius: number): void {
   // Subtle outer gold starburst ticks
   doc.setDrawColor(212, 175, 55);
   doc.setLineWidth(0.7);
@@ -1776,7 +1776,7 @@ function drawInstitutionalCrest(doc: JsPdfType, cx: number, cy: number, radius: 
   doc.circle(cx, cy + radius - 5.3, 1.1, 'F');
 }
 
-function drawCornerBrackets(
+export function drawCornerBrackets(
   doc: JsPdfType,
   x: number,
   y: number,
@@ -1801,7 +1801,7 @@ function drawCornerBrackets(
 }
 
 let qrModulePromise: Promise<typeof import('qrcode') | null> | null = null;
-function loadQrModule(): Promise<typeof import('qrcode') | null> {
+export function loadQrModule(): Promise<typeof import('qrcode') | null> {
   if (!qrModulePromise) {
     qrModulePromise = importWithChunkRecovery(() => import('qrcode')).catch(() => {
       qrModulePromise = null;
@@ -2346,8 +2346,13 @@ export async function exportStudentDmcsPdf(
     doc.setLineWidth(0.6);
     doc.roundedRect(marginX, verifyY, qrBoxSize + 8, qrBoxSize + 14, 3, 3, 'FD');
 
+    const verifyParams = new URLSearchParams({
+      exam: card.exam_id,
+      college: card.college_id,
+      roll: card.roll_no,
+    });
     const verifyUrl = originUrl
-      ? `${originUrl.replace(/\/+$/, '')}/#/results-lookup`
+      ? `${originUrl.replace(/\/+$/, '')}/#/results-lookup?${verifyParams.toString()}`
       : `HED-SGD|${certRef}|${card.roll_no}|${card.total_obtained_marks}/${card.total_max_marks}|${card.overall_status}`;
 
     let qrRendered = false;

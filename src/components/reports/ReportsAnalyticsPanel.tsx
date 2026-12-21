@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  Award,
   Download,
   FileSpreadsheet,
   FileText,
@@ -19,6 +20,11 @@ import {
   groupStudentDmcCards,
   type StudentDmcCard,
 } from '../../services/reportExport';
+import {
+  buildMeritRankings,
+  exportMeritListExcel,
+  exportPositionCertificatesPdf,
+} from '../../services/certificateHallExport';
 import type {
   AnalyticsReportFilterInput,
   AnalyticsSubjectPerformanceRow,
@@ -173,6 +179,52 @@ export function ReportsAnalyticsPanel({ user }: ReportsAnalyticsPanelProps) {
         .catch(() => {});
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to generate Result Gazette PDF.');
+    } finally {
+      setDmcExporting(false);
+    }
+  };
+
+  const handleExportMeritExcel = async () => {
+    if (dmcCards.length === 0 || !report) return;
+    setDmcExporting(true);
+    try {
+      await exportMeritListExcel(dmcCards, {
+        title: `${report.scope} MERIT LIST & POSITION HOLDERS`,
+        examTitle: report.selected_exam?.exam_title,
+        scopeName: user.college_name || report.viewer.college_name || 'District_Sargodha',
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to export Merit List Excel.');
+    } finally {
+      setDmcExporting(false);
+    }
+  };
+
+  const handleExportTopCertificates = async () => {
+    if (dmcCards.length === 0 || !report) return;
+    const ranked = buildMeritRankings(dmcCards, { passedOnly: true });
+    const top = ranked.filter((e) => e.rank <= 3);
+    if (top.length === 0) {
+      setError('No passed students match the current filter for Position Holder Certificates.');
+      return;
+    }
+    setDmcExporting(true);
+    try {
+      const rankMap = new Map<string, { rank: number; scopeLabel: string }>();
+      const scopeLabel = user.college_name || report.viewer.college_name || 'District Sargodha';
+      top.forEach((e) => {
+        rankMap.set(e.card.key, { rank: e.rank, scopeLabel });
+      });
+      await exportPositionCertificatesPdf(
+        top.map((e) => e.card),
+        {
+          certificateKind: 'MERIT',
+          batchLabel: report.selected_exam?.exam_code || 'Top_Positions',
+          rankMap,
+        }
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to generate Position Certificates PDF.');
     } finally {
       setDmcExporting(false);
     }
@@ -897,15 +949,35 @@ export function ReportsAnalyticsPanel({ user }: ReportsAnalyticsPanelProps) {
                       </div>
 
                       {user.role !== 'TEACHER' ? (
-                        <button
-                          type="button"
-                          disabled={dmcCards.length === 0 || dmcExporting}
-                          onClick={() => void handleExportGazetteCards()}
-                          className="min-h-[44px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#0F294A] bg-white text-xs font-semibold text-[#0F294A] hover:bg-slate-50 disabled:opacity-50"
-                        >
-                          <Trophy className="h-3.5 w-3.5" />
-                          Gazette &amp; Merit PDF
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            disabled={dmcCards.length === 0 || dmcExporting}
+                            onClick={() => void handleExportMeritExcel()}
+                            className="min-h-[44px] inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#15803D] bg-emerald-50 text-xs font-semibold text-[#15803D] hover:bg-emerald-100 disabled:opacity-50"
+                          >
+                            <FileSpreadsheet className="h-3.5 w-3.5" />
+                            Merit Excel
+                          </button>
+                          <button
+                            type="button"
+                            disabled={dmcCards.length === 0 || dmcExporting}
+                            onClick={() => void handleExportTopCertificates()}
+                            className="min-h-[44px] inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-amber-600 bg-amber-50 text-xs font-semibold text-amber-800 hover:bg-amber-100 disabled:opacity-50"
+                          >
+                            <Award className="h-3.5 w-3.5" />
+                            Top 3 Certificates
+                          </button>
+                          <button
+                            type="button"
+                            disabled={dmcCards.length === 0 || dmcExporting}
+                            onClick={() => void handleExportGazetteCards()}
+                            className="min-h-[44px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#0F294A] bg-white text-xs font-semibold text-[#0F294A] hover:bg-slate-50 disabled:opacity-50"
+                          >
+                            <Trophy className="h-3.5 w-3.5" />
+                            Gazette &amp; Merit PDF
+                          </button>
+                        </>
                       ) : null}
 
                       <button

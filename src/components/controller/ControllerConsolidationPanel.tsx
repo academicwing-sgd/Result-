@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Award,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Download,
   Eye,
+  FileSpreadsheet,
   FileText,
   History,
   Printer,
@@ -25,6 +27,11 @@ import {
   groupStudentDmcCards,
   type StudentDmcCard,
 } from '../../services/reportExport';
+import {
+  buildMeritRankings,
+  exportMeritListExcel,
+  exportPositionCertificatesPdf,
+} from '../../services/certificateHallExport';
 import type {
   CollegeConsolidationReport,
   CollegeSubmissionRecord,
@@ -353,6 +360,57 @@ export function ControllerConsolidationPanel() {
         .catch(() => {});
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to export College Result Gazette PDF.');
+    } finally {
+      setDmcExporting(false);
+    }
+  }
+
+  async function handleExportMeritExcel(cards: StudentDmcCard[]) {
+    if (!report?.exam || cards.length === 0) return;
+    setDmcExporting(true);
+    setError(null);
+    try {
+      await exportMeritListExcel(cards, {
+        title: `MERIT LIST — ${report.college.college_name.toUpperCase()}`,
+        examTitle: report.exam.exam_title,
+        scopeName: dmcClassFilter || report.college.college_name,
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to export Merit List Excel.');
+    } finally {
+      setDmcExporting(false);
+    }
+  }
+
+  async function handleExportTopCertificates(cards: StudentDmcCard[]) {
+    if (!report?.exam || cards.length === 0) return;
+    const ranked = buildMeritRankings(cards, { passedOnly: true });
+    const top = ranked.filter((e) => e.rank <= 3);
+    if (top.length === 0) {
+      setError('No passed students available to generate Position Holder Certificates.');
+      return;
+    }
+    setDmcExporting(true);
+    setError(null);
+    try {
+      const rankMap = new Map<string, { rank: number; scopeLabel: string }>();
+      top.forEach((e) => {
+        rankMap.set(e.card.key, {
+          rank: e.rank,
+          scopeLabel: dmcClassFilter ? `${dmcClassFilter}` : report.college.college_name,
+        });
+      });
+      await exportPositionCertificatesPdf(
+        top.map((e) => e.card),
+        {
+          issuedDate: reportDate,
+          certificateKind: 'MERIT',
+          batchLabel: dmcClassFilter || `${report.college.college_code}_Top_Positions`,
+          rankMap,
+        }
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to generate Position Certificates PDF.');
     } finally {
       setDmcExporting(false);
     }
@@ -1193,6 +1251,24 @@ export function ControllerConsolidationPanel() {
               </div>
 
               <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={dmcLoading || filteredDmcCards.length === 0 || dmcExporting}
+                  onClick={() => void handleExportMeritExcel(filteredDmcCards)}
+                  className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#15803D] bg-emerald-50 text-xs font-semibold text-[#15803D] hover:bg-emerald-100 disabled:opacity-50"
+                >
+                  <FileSpreadsheet className="h-4 w-4" />
+                  Merit Excel
+                </button>
+                <button
+                  type="button"
+                  disabled={dmcLoading || filteredDmcCards.length === 0 || dmcExporting}
+                  onClick={() => void handleExportTopCertificates(filteredDmcCards)}
+                  className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-amber-600 bg-amber-50 text-xs font-semibold text-amber-800 hover:bg-amber-100 disabled:opacity-50"
+                >
+                  <Award className="h-4 w-4" />
+                  Top 3 Certificates
+                </button>
                 <button
                   type="button"
                   disabled={dmcLoading || filteredDmcCards.length === 0 || dmcExporting}
