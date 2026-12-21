@@ -1595,6 +1595,9 @@ export interface StudentDmcCard {
   year_level: 1 | 2;
   student_id: string;
   roll_no: string;
+  registration_no?: string;
+  academic_session?: string;
+  verified_label?: string;
   student_name: string;
   father_name: string;
   subjects: AnalyticsStudentResultRow[];
@@ -1617,6 +1620,195 @@ function computeDmcGrade(pct: number, overallStatus: StudentDmcCard['overall_sta
   if (pct >= 40) return 'D';
   if (pct >= 33) return 'E';
   return 'F';
+}
+
+function computeSubjectGrade(pct: number, status: AnalyticsStudentResultRow['computed_status']): string {
+  if (status === 'ABSENT') return 'ABS';
+  if (status !== 'PASS') return 'F';
+  if (pct >= 80) return 'A+';
+  if (pct >= 70) return 'A';
+  if (pct >= 60) return 'B';
+  if (pct >= 50) return 'C';
+  if (pct >= 40) return 'D';
+  if (pct >= 33) return 'E';
+  return 'F';
+}
+
+function computeDivisionLabel(pct: number, overallStatus: StudentDmcCard['overall_status']): string {
+  if (overallStatus !== 'PASS') return '—';
+  if (pct >= 60) return '1st Div';
+  if (pct >= 45) return '2nd Div';
+  if (pct >= 33) return '3rd Div';
+  return '—';
+}
+
+function integerToEnglishWords(n: number): string {
+  const num = Math.floor(Math.abs(n));
+  if (!Number.isFinite(num) || num === 0) return 'Zero';
+  const ones = [
+    '',
+    'One',
+    'Two',
+    'Three',
+    'Four',
+    'Five',
+    'Six',
+    'Seven',
+    'Eight',
+    'Nine',
+    'Ten',
+    'Eleven',
+    'Twelve',
+    'Thirteen',
+    'Fourteen',
+    'Fifteen',
+    'Sixteen',
+    'Seventeen',
+    'Eighteen',
+    'Nineteen',
+  ];
+  const tens = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
+
+  const belowHundred = (v: number): string => {
+    if (v < 20) return ones[v];
+    const t = Math.floor(v / 10);
+    const o = v % 10;
+    return o ? `${tens[t]}-${ones[o]}` : tens[t];
+  };
+
+  const belowThousand = (v: number): string => {
+    if (v < 100) return belowHundred(v);
+    const h = Math.floor(v / 100);
+    const r = v % 100;
+    return r ? `${ones[h]} Hundred ${belowHundred(r)}` : `${ones[h]} Hundred`;
+  };
+
+  if (num < 1000) return belowThousand(num);
+  if (num < 1_000_000) {
+    const th = Math.floor(num / 1000);
+    const r = num % 1000;
+    return r ? `${belowThousand(th)} Thousand ${belowThousand(r)}` : `${belowThousand(th)} Thousand`;
+  }
+  return String(num);
+}
+
+function marksToWords(value: number): string {
+  if (!Number.isFinite(value) || value < 0) return 'Zero Only';
+  const rounded = Number(value.toFixed(2));
+  const whole = Math.floor(rounded);
+  const decimalPart = Math.round((rounded - whole) * 100);
+  if (decimalPart === 0) {
+    return `${integerToEnglishWords(whole)} Only`;
+  }
+  const decimalDigits = String(decimalPart)
+    .replace(/0+$/, '')
+    .split('')
+    .map((d) => integerToEnglishWords(Number(d)))
+    .join(' ');
+  return `${integerToEnglishWords(whole)} Point ${decimalDigits} Only`;
+}
+
+function buildDmcReferenceCode(card: StudentDmcCard): string {
+  const seed = `${card.exam_id}|${card.college_id}|${card.student_id}|${card.roll_no}|${card.total_obtained_marks}/${card.total_max_marks}`;
+  let hash = 2166136261;
+  for (let i = 0; i < seed.length; i++) {
+    hash ^= seed.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  const code = (hash >>> 0).toString(36).toUpperCase().padStart(6, '0').slice(-6);
+  const rollClean = card.roll_no.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 8) || 'STD';
+  return `SGD-${card.year_level === 2 ? 'II' : 'I'}-${rollClean}-${code}`;
+}
+
+function drawInstitutionalCrest(doc: JsPdfType, cx: number, cy: number, radius: number): void {
+  // Subtle outer gold starburst ticks
+  doc.setDrawColor(212, 175, 55);
+  doc.setLineWidth(0.7);
+  for (let i = 0; i < 24; i++) {
+    const angle = (i * Math.PI) / 12;
+    const r1 = radius + 0.5;
+    const r2 = i % 2 === 0 ? radius + 3.2 : radius + 1.9;
+    doc.line(
+      cx + Math.cos(angle) * r1,
+      cy + Math.sin(angle) * r1,
+      cx + Math.cos(angle) * r2,
+      cy + Math.sin(angle) * r2
+    );
+  }
+
+  // Outer white halo
+  doc.setFillColor(255, 255, 255);
+  doc.circle(cx, cy, radius, 'F');
+
+  // Gold bezel ring
+  doc.setDrawColor(197, 155, 39);
+  doc.setLineWidth(1.8);
+  doc.circle(cx, cy, radius - 1.2, 'S');
+
+  // Emerald inner ring fill
+  doc.setFillColor(21, 128, 61);
+  doc.circle(cx, cy, radius - 3.6, 'F');
+
+  // Deep navy inner medallion
+  doc.setFillColor(15, 41, 74);
+  doc.setDrawColor(255, 255, 255);
+  doc.setLineWidth(0.7);
+  doc.circle(cx, cy, radius - 7.2, 'FD');
+
+  // Inner monogram
+  doc.setFont('helvetica', 'bold');
+  doc.setTextColor(255, 255, 255);
+  doc.setFontSize(9.5);
+  doc.text('HED', cx, cy - 0.5, { align: 'center' });
+
+  // Gold accent bar inside medallion
+  doc.setDrawColor(212, 175, 55);
+  doc.setLineWidth(0.8);
+  doc.line(cx - 8, cy + 2.3, cx + 8, cy + 2.3);
+
+  doc.setFontSize(5.8);
+  doc.setTextColor(253, 230, 138);
+  doc.text('SARGODHA', cx, cy + 7.8, { align: 'center' });
+
+  // Top & bottom tiny gold dots in emerald ring
+  doc.setFillColor(253, 224, 71);
+  doc.circle(cx, cy - radius + 5.3, 1.1, 'F');
+  doc.circle(cx, cy + radius - 5.3, 1.1, 'F');
+}
+
+function drawCornerBrackets(
+  doc: JsPdfType,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  size: number
+): void {
+  doc.setDrawColor(180, 138, 44);
+  doc.setLineWidth(1.1);
+  // Top-left
+  doc.line(x, y + size, x, y);
+  doc.line(x, y, x + size, y);
+  // Top-right
+  doc.line(x + w - size, y, x + w, y);
+  doc.line(x + w, y, x + w, y + size);
+  // Bottom-left
+  doc.line(x, y + h - size, x, y + h);
+  doc.line(x, y + h, x + size, y + h);
+  // Bottom-right
+  doc.line(x + w - size, y + h, x + w, y + h);
+  doc.line(x + w, y + h, x + w, y + h - size);
+}
+
+let qrModulePromise: Promise<typeof import('qrcode') | null> | null = null;
+function loadQrModule(): Promise<typeof import('qrcode') | null> {
+  if (!qrModulePromise) {
+    qrModulePromise = importWithChunkRecovery(() => import('qrcode')).catch(() => {
+      qrModulePromise = null;
+      return null;
+    });
+  }
+  return qrModulePromise;
 }
 
 export function groupStudentDmcCards(rows: AnalyticsStudentResultRow[]): StudentDmcCard[] {
@@ -1699,166 +1891,596 @@ export function groupStudentDmcCards(rows: AnalyticsStudentResultRow[]): Student
 
 export async function exportStudentDmcsPdf(
   cards: StudentDmcCard[],
-  options: { issuedDate?: string; preparedBy?: string; batchLabel?: string } = {}
+  options: { issuedDate?: string; preparedBy?: string; batchLabel?: string; originUrl?: string } = {}
 ): Promise<void> {
   if (cards.length === 0) return;
-  const { jsPDF, autoTable } = await loadPdfDeps();
+  const [{ jsPDF, autoTable }, qrMod] = await Promise.all([loadPdfDeps(), loadQrModule()]);
   const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'a4' });
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
+  const marginX = 36;
+  const contentW = pageWidth - marginX * 2;
   const issuedDate = options.issuedDate || new Date().toLocaleDateString('en-PK');
+  const originUrl =
+    options.originUrl || (typeof window !== 'undefined' ? window.location.origin : '');
 
-  cards.forEach((card, idx) => {
+  for (let idx = 0; idx < cards.length; idx++) {
+    const card = cards[idx];
     if (idx > 0) {
       doc.addPage();
     }
 
-    // Outer official institutional border
+    const certRef = buildDmcReferenceCode(card);
+    const totalPassMarks = card.subjects.reduce((acc, s) => acc + Number(s.pass_marks || 0), 0);
+    const statusColors: { rgb: [number, number, number]; tint: [number, number, number] } =
+      card.overall_status === 'PASS'
+        ? { rgb: [21, 128, 61], tint: [240, 253, 244] }
+        : card.overall_status === 'ABSENT'
+          ? { rgb: [180, 83, 9], tint: [255, 251, 235] }
+          : { rgb: [185, 28, 28], tint: [254, 242, 242] };
+
+    // 1. Engraved Triple-Rule Institutional Border + Corner Brackets
     doc.setDrawColor(15, 41, 74);
-    doc.setLineWidth(1.5);
-    doc.rect(22, 22, pageWidth - 44, pageHeight - 44);
+    doc.setLineWidth(1.6);
+    doc.rect(18, 18, pageWidth - 36, pageHeight - 36);
+    doc.setDrawColor(180, 138, 44);
+    doc.setLineWidth(0.9);
+    doc.rect(22.5, 22.5, pageWidth - 45, pageHeight - 45);
     doc.setDrawColor(21, 128, 61);
-    doc.setLineWidth(0.75);
-    doc.rect(26, 26, pageWidth - 52, pageHeight - 52);
+    doc.setLineWidth(0.45);
+    doc.rect(25.5, 25.5, pageWidth - 51, pageHeight - 51);
+    drawCornerBrackets(doc, 30, 118, pageWidth - 60, pageHeight - 148, 12);
 
-    // Header Banner
+    // 2. Subtle Diagonal Security Watermark
+    try {
+      const GStateCtor = (doc as unknown as { GState?: new (opts: { opacity: number }) => unknown })
+        .GState;
+      const setGState = (doc as unknown as { setGState?: (s: unknown) => void }).setGState;
+      if (GStateCtor && setGState) {
+        doc.saveGraphicsState();
+        setGState.call(doc, new GStateCtor({ opacity: 0.055 }));
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(42);
+        doc.setTextColor(15, 41, 74);
+        doc.text('HED SARGODHA', pageWidth / 2 + 24, pageHeight / 2 + 52, {
+          align: 'center',
+          angle: 35,
+        });
+        doc.setFontSize(18);
+        doc.text('OFFICIAL PROVISIONAL DMC', pageWidth / 2 + 38, pageHeight / 2 + 86, {
+          align: 'center',
+          angle: 35,
+        });
+        doc.restoreGraphicsState();
+      } else {
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(40);
+        doc.setTextColor(238, 242, 246);
+        doc.text('HED SARGODHA', pageWidth / 2 + 24, pageHeight / 2 + 52, {
+          align: 'center',
+          angle: 35,
+        });
+      }
+    } catch {
+      // Watermark is decorative; safely skip if unsupported
+    }
+
+    // 3. Formal Header Banner with Vector Seal & Reference Stamp
+    const headerTop = 25.5;
+    const headerH = 82;
     doc.setFillColor(15, 41, 74);
-    doc.rect(26, 26, pageWidth - 52, 68, 'F');
+    doc.rect(25.5, headerTop, pageWidth - 51, headerH, 'F');
+    // Antique gold divider + emerald base stripe
+    doc.setFillColor(197, 155, 39);
+    doc.rect(25.5, headerTop + headerH, pageWidth - 51, 2.2, 'F');
     doc.setFillColor(21, 128, 61);
-    doc.rect(26, 94, pageWidth - 52, 4, 'F');
+    doc.rect(25.5, headerTop + headerH + 2.2, pageWidth - 51, 3.2, 'F');
 
+    drawInstitutionalCrest(doc, 65, headerTop + headerH / 2 + 1, 24);
+
+    // Reference Stamp Box (right side of header)
+    const refBoxW = 92;
+    const refBoxX = pageWidth - 34 - refBoxW;
+    doc.setDrawColor(212, 175, 55);
+    doc.setLineWidth(0.65);
+    doc.roundedRect(refBoxX, headerTop + 17, refBoxW, 48, 3, 3, 'S');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(6);
+    doc.setTextColor(253, 224, 71);
+    doc.text('CERTIFICATE REF.', refBoxX + refBoxW / 2, headerTop + 28, { align: 'center' });
+    doc.setFont('courier', 'bold');
+    doc.setFontSize(6.8);
     doc.setTextColor(255, 255, 255);
-    doc.setFontSize(12);
-    doc.text('HIGHER EDUCATION DEPARTMENT PUNJAB · DISTRICT SARGODHA', pageWidth / 2, 48, {
-      align: 'center',
-    });
-    doc.setFontSize(13.5);
-    doc.text('PROVISIONAL DETAILED MARKS CERTIFICATE (DMC)', pageWidth / 2, 67, {
-      align: 'center',
-    });
-    doc.setFontSize(9);
+    doc.text(certRef, refBoxX + refBoxW / 2, headerTop + 40, { align: 'center' });
+    doc.setDrawColor(148, 163, 184);
+    doc.setLineWidth(0.4);
+    doc.line(refBoxX + 8, headerTop + 45.5, refBoxX + refBoxW - 8, headerTop + 45.5);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(6.2);
     doc.setTextColor(226, 232, 240);
-    doc.text(`${card.exam_title} · Issued: ${issuedDate}`, pageWidth / 2, 83, {
+    doc.text(`Issued: ${issuedDate}`, refBoxX + refBoxW / 2, headerTop + 56, { align: 'center' });
+
+    // Center Header Typography (carefully balanced between left crest and right stamp)
+    const headerCenterX = (94 + refBoxX - 6) / 2;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.2);
+    doc.setTextColor(253, 224, 71);
+    doc.text('GOVERNMENT OF THE PUNJAB', headerCenterX, headerTop + 20, { align: 'center' });
+
+    doc.setFontSize(10.2);
+    doc.setTextColor(255, 255, 255);
+    doc.text('HIGHER EDUCATION DEPARTMENT', headerCenterX, headerTop + 34, { align: 'center' });
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.6);
+    doc.setTextColor(203, 213, 225);
+    doc.text('ACADEMIC WING · DISTRICT SARGODHA', headerCenterX, headerTop + 46, {
       align: 'center',
     });
 
-    // Student & College Particulars Grid
+    // Subtle divider + DMC Title
+    doc.setDrawColor(197, 155, 39);
+    doc.setLineWidth(0.6);
+    doc.line(headerCenterX - 96, headerTop + 53, headerCenterX + 96, headerTop + 53);
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(11.6);
+    doc.setTextColor(255, 255, 255);
+    doc.text('DETAILED MARKS CERTIFICATE', headerCenterX, headerTop + 68, { align: 'center' });
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(6.6);
+    doc.setTextColor(187, 247, 208);
+    doc.text(
+      `PROVISIONAL STATEMENT OF MARKS · ${card.exam_title.toUpperCase()}`.slice(0, 66),
+      headerCenterX,
+      headerTop + 77,
+      { align: 'center' }
+    );
+
+    // 4. Section 1: Candidate & Examination Particulars
+    let cursorY = 128;
+    doc.setFillColor(180, 138, 44);
+    doc.rect(marginX, cursorY, 3, 10, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.8);
+    doc.setTextColor(15, 41, 74);
+    doc.text('CANDIDATE & EXAMINATION PARTICULARS', marginX + 8, cursorY + 8);
+    if (card.verified_label) {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(6.8);
+      doc.setTextColor(21, 128, 61);
+      doc.text(card.verified_label.toUpperCase(), pageWidth - marginX, cursorY + 8, {
+        align: 'right',
+      });
+    }
+
+    const sessionOrDate = card.academic_session || issuedDate;
     autoTable(doc, {
-      startY: 112,
+      startY: cursorY + 14,
       body: [
         [
           'Roll Number',
           card.roll_no,
-          'Class / Year',
+          'Class / Level',
           `${card.class_name} (${card.year_level === 2 ? 'HSSC-II' : 'HSSC-I'})`,
         ],
-        ['Student Name', card.student_name, 'Father Name', card.father_name || '—'],
-        ['College', card.college_name || card.college_id, 'Examination', card.exam_title],
+        [
+          'Student Name',
+          card.student_name.toUpperCase(),
+          "Father's Name",
+          (card.father_name || '—').toUpperCase(),
+        ],
+        [
+          'Institution',
+          card.college_name || card.college_id,
+          'Examination',
+          card.exam_title,
+        ],
+        [
+          card.registration_no ? 'Registration No.' : 'Certificate Ref.',
+          card.registration_no || certRef,
+          card.academic_session ? 'Academic Session' : 'Issue Date',
+          sessionOrDate,
+        ],
       ],
-      styles: { fontSize: 9, cellPadding: 5.5, textColor: [15, 23, 42] },
+      styles: {
+        font: 'helvetica',
+        fontSize: 8.2,
+        cellPadding: { top: 4.8, right: 6.5, bottom: 4.8, left: 6.5 },
+        textColor: [15, 23, 42],
+        lineColor: [203, 213, 225],
+        lineWidth: 0.5,
+        valign: 'middle',
+      },
       columnStyles: {
-        0: { fontStyle: 'bold', fillColor: [241, 245, 249], cellWidth: 85 },
-        1: { fontStyle: 'bold', cellWidth: 165 },
-        2: { fontStyle: 'bold', fillColor: [241, 245, 249], cellWidth: 85 },
-        3: { cellWidth: pageWidth - 76 - 85 - 165 - 85 },
+        0: { fontStyle: 'bold', fillColor: [241, 245, 249], textColor: [51, 65, 85], cellWidth: 84 },
+        1: { fontStyle: 'bold', cellWidth: 176 },
+        2: { fontStyle: 'bold', fillColor: [241, 245, 249], textColor: [51, 65, 85], cellWidth: 86 },
+        3: { cellWidth: contentW - 84 - 176 - 86 },
+      },
+      didParseCell: (hookData) => {
+        if (hookData.row.index === 0 && hookData.column.index === 1) {
+          hookData.cell.styles.fontSize = 9.5;
+          hookData.cell.styles.textColor = [15, 41, 74];
+          hookData.cell.styles.font = 'courier';
+        }
       },
       theme: 'grid',
-      margin: { left: 38, right: 38 },
+      margin: { left: marginX, right: marginX },
     });
 
-    const afterInfoY =
-      ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY || 180) + 14;
+    cursorY =
+      ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY || 226) + 14;
 
-    // Subject Marks Breakdown
+    // 5. Section 2: Statement of Subject-Wise Marks (9 clean columns + Grand Total footer)
+    doc.setFillColor(21, 128, 61);
+    doc.rect(marginX, cursorY, 3, 10, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.8);
+    doc.setTextColor(15, 41, 74);
+    doc.text('STATEMENT OF SUBJECT-WISE MARKS', marginX + 8, cursorY + 8);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7);
+    doc.setTextColor(100, 116, 139);
+    doc.text(`Total Subjects: ${card.subjects.length}`, pageWidth - marginX, cursorY + 8, {
+      align: 'right',
+    });
+
+    const subjectRemarks = card.subjects
+      .filter((s) => s.teacher_remark && s.teacher_remark.trim() && s.teacher_remark.trim() !== '—')
+      .map((s) => `${s.subject_code || s.subject_name}: ${s.teacher_remark.trim()}`);
+
     autoTable(doc, {
-      startY: afterInfoY,
-      head: [['Sr.', 'Code', 'Subject Name', 'Max Marks', 'Pass Marks', 'Obtained', 'Status', 'Remarks']],
-      body: card.subjects.map((sub, sIdx) => [
-        String(sIdx + 1),
-        sub.subject_code || '—',
-        sub.subject_name,
-        String(sub.max_marks),
-        String(sub.pass_marks),
-        sub.is_absent ? 'ABSENT' : String(sub.marks_obtained ?? '—'),
-        sub.computed_status,
-        sub.teacher_remark || '—',
-      ]),
-      styles: { fontSize: 8.5, cellPadding: 5, textColor: [15, 23, 42] },
-      headStyles: { fillColor: [15, 41, 74], textColor: 255, fontStyle: 'bold' },
+      startY: cursorY + 14,
+      head: [['Sr.', 'Code', 'Subject Name', 'Max', 'Pass', 'Obtained', '%', 'Grade', 'Status']],
+      body: card.subjects.map((sub, sIdx) => {
+        const subMax = Number(sub.max_marks || 0);
+        const subObt = sub.is_absent ? null : Number(sub.marks_obtained ?? 0);
+        const subPct = !sub.is_absent && subMax > 0 && subObt !== null ? (subObt / subMax) * 100 : 0;
+        return [
+          String(sIdx + 1),
+          sub.subject_code || '—',
+          sub.subject_name,
+          String(sub.max_marks),
+          String(sub.pass_marks),
+          sub.is_absent ? 'ABS' : String(sub.marks_obtained ?? '—'),
+          sub.is_absent || subMax <= 0 ? '—' : `${subPct.toFixed(1)}%`,
+          computeSubjectGrade(subPct, sub.computed_status),
+          sub.computed_status,
+        ];
+      }),
+      foot: [
+        [
+          '',
+          '',
+          'GRAND TOTAL / AGGREGATE',
+          String(card.total_max_marks),
+          String(totalPassMarks),
+          String(card.total_obtained_marks),
+          `${card.percentage.toFixed(2)}%`,
+          card.grade,
+          card.overall_status,
+        ],
+      ],
+      showFoot: 'lastPage',
+      styles: {
+        font: 'helvetica',
+        fontSize: 8.2,
+        cellPadding: { top: 4.8, right: 5.5, bottom: 4.8, left: 5.5 },
+        textColor: [15, 23, 42],
+        lineColor: [203, 213, 225],
+        lineWidth: 0.45,
+        valign: 'middle',
+      },
+      headStyles: {
+        fillColor: [15, 41, 74],
+        textColor: [255, 255, 255],
+        fontStyle: 'bold',
+        fontSize: 7.8,
+        halign: 'center',
+      },
+      footStyles: {
+        fillColor: [238, 242, 246],
+        textColor: [15, 41, 74],
+        fontStyle: 'bold',
+        fontSize: 8.4,
+        lineColor: [15, 41, 74],
+        lineWidth: 0.75,
+      },
       alternateRowStyles: { fillColor: [248, 250, 252] },
       columnStyles: {
-        0: { halign: 'center', cellWidth: 26 },
-        1: { cellWidth: 56 },
-        3: { halign: 'right', cellWidth: 54 },
-        4: { halign: 'right', cellWidth: 56 },
-        5: { halign: 'right', fontStyle: 'bold', cellWidth: 56 },
-        6: { halign: 'center', fontStyle: 'bold', cellWidth: 56 },
+        0: { halign: 'center', cellWidth: 24 },
+        1: { font: 'courier', fontSize: 7.6, halign: 'left', cellWidth: 50 },
+        2: { halign: 'left', fontStyle: 'bold' },
+        3: { halign: 'right', cellWidth: 40 },
+        4: { halign: 'right', cellWidth: 40 },
+        5: { halign: 'right', fontStyle: 'bold', cellWidth: 50 },
+        6: { halign: 'right', cellWidth: 44 },
+        7: { halign: 'center', fontStyle: 'bold', cellWidth: 38 },
+        8: { halign: 'center', fontStyle: 'bold', cellWidth: 64 },
+      },
+      didParseCell: (hookData) => {
+        if (hookData.section === 'head' && hookData.column.index === 2) {
+          hookData.cell.styles.halign = 'left';
+        }
+        if (hookData.section === 'body' && hookData.column.index === 8) {
+          const val = String(hookData.cell.raw || '').toUpperCase();
+          if (val === 'PASS') {
+            hookData.cell.styles.textColor = [21, 128, 61];
+            hookData.cell.styles.fillColor = [240, 253, 244];
+          } else if (val === 'ABSENT') {
+            hookData.cell.styles.textColor = [180, 83, 9];
+            hookData.cell.styles.fillColor = [255, 251, 235];
+          } else {
+            hookData.cell.styles.textColor = [185, 28, 28];
+            hookData.cell.styles.fillColor = [254, 242, 242];
+          }
+        }
+        if (hookData.section === 'foot') {
+          if (hookData.column.index === 2) hookData.cell.styles.halign = 'left';
+          if ([3, 4, 5, 6].includes(hookData.column.index)) hookData.cell.styles.halign = 'right';
+          if ([7, 8].includes(hookData.column.index)) hookData.cell.styles.halign = 'center';
+          if (hookData.column.index === 8) {
+            hookData.cell.styles.textColor = statusColors.rgb;
+            hookData.cell.styles.fillColor = statusColors.tint;
+          }
+        }
       },
       theme: 'grid',
-      margin: { left: 38, right: 38, bottom: 140 },
+      margin: { left: marginX, right: marginX, bottom: 210 },
     });
 
-    const afterTableY =
-      ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY || 360) + 16;
+    cursorY =
+      ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY || 440) + 14;
 
-    // Aggregate Result Summary Box
-    const summaryY = Math.min(afterTableY, pageHeight - 170);
+    // Optional compact Subject Remarks note (only when actual remarks exist)
+    if (subjectRemarks.length > 0 && cursorY < pageHeight - 285) {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7);
+      doc.setTextColor(71, 85, 105);
+      const remarksText = `Remarks: ${subjectRemarks.join('  |  ')}`;
+      const remarkLines = doc.splitTextToSize(remarksText, contentW - 16).slice(0, 2);
+      const rBoxH = 12 + remarkLines.length * 9;
+      doc.setFillColor(248, 250, 252);
+      doc.setDrawColor(226, 232, 240);
+      doc.setLineWidth(0.5);
+      doc.roundedRect(marginX, cursorY, contentW, rBoxH, 2.5, 2.5, 'FD');
+      doc.setFont('helvetica', 'normal');
+      doc.text(remarkLines, marginX + 8, cursorY + 11.5);
+      cursorY += rBoxH + 12;
+    }
+
+    // 6. Aggregate Result Summary Card Strip (5 clean tiles + Marks in Words)
+    const maxSummaryY = pageHeight - 270;
+    const summaryY = Math.min(cursorY, maxSummaryY);
+    const summaryH = 60;
+    const tiles: Array<{ label: string; value: string; color: [number, number, number] }> = [
+      {
+        label: 'TOTAL MARKS',
+        value: `${card.total_obtained_marks} / ${card.total_max_marks}`,
+        color: [15, 41, 74],
+      },
+      {
+        label: 'PERCENTAGE',
+        value: `${card.percentage.toFixed(2)}%`,
+        color: [15, 41, 74],
+      },
+      {
+        label: 'GRADE',
+        value: card.grade,
+        color: [15, 41, 74],
+      },
+      {
+        label: 'DIVISION',
+        value: computeDivisionLabel(card.percentage, card.overall_status),
+        color: [15, 41, 74],
+      },
+      {
+        label: 'OVERALL RESULT',
+        value: card.overall_status,
+        color: statusColors.rgb,
+      },
+    ];
+
     doc.setFillColor(248, 250, 252);
     doc.setDrawColor(203, 213, 225);
-    doc.roundedRect(38, summaryY, pageWidth - 76, 56, 4, 4, 'FD');
+    doc.setLineWidth(0.7);
+    doc.roundedRect(marginX, summaryY, contentW, summaryH, 4, 4, 'FD');
 
-    doc.setFontSize(8.5);
-    doc.setTextColor(71, 85, 105);
-    doc.text('TOTAL MARKS', 52, summaryY + 19);
-    doc.text('PERCENTAGE', 200, summaryY + 19);
-    doc.text('GRADE', 320, summaryY + 19);
-    doc.text('OVERALL RESULT', 415, summaryY + 19);
+    // Status accent stripe across top edge of summary strip
+    doc.setFillColor(...statusColors.rgb);
+    doc.rect(marginX + 1, summaryY + 0.5, contentW - 2, 3, 'F');
 
-    doc.setFontSize(12);
-    doc.setTextColor(15, 41, 74);
-    doc.text(`${card.total_obtained_marks} / ${card.total_max_marks}`, 52, summaryY + 39);
-    doc.text(`${card.percentage.toFixed(2)}%`, 200, summaryY + 39);
-    doc.text(card.grade, 320, summaryY + 39);
-
-    if (card.overall_status === 'PASS') {
-      doc.setTextColor(21, 128, 61);
-    } else if (card.overall_status === 'ABSENT') {
-      doc.setTextColor(180, 83, 9);
-    } else {
-      doc.setTextColor(185, 28, 28);
-    }
-    doc.text(card.overall_status, 415, summaryY + 39);
-
-    // Verification Signatures Block near bottom
-    const sigY = pageHeight - 102;
-    const colW = (pageWidth - 96) / 3;
-    const labels = [
-      options.preparedBy ? `Prepared By: ${options.preparedBy}` : 'Prepared By (Exam Clerk)',
-      'College Controller of Examinations',
-      'Principal Signature & Official Stamp',
-    ];
-    labels.forEach((lbl, sIdx) => {
-      const x = 48 + sIdx * colW;
-      doc.setDrawColor(100, 116, 139);
-      doc.setLineWidth(0.7);
-      doc.line(x, sigY, x + colW - 22, sigY);
-      doc.setFontSize(8);
-      doc.setTextColor(51, 65, 85);
-      doc.text(lbl, x, sigY + 14);
+    const tileW = contentW / tiles.length;
+    tiles.forEach((tile, tIdx) => {
+      const tx = marginX + tIdx * tileW;
+      if (tIdx > 0) {
+        doc.setDrawColor(226, 232, 240);
+        doc.setLineWidth(0.6);
+        doc.line(tx, summaryY + 11, tx, summaryY + summaryH - 10);
+      }
+      if (tIdx === tiles.length - 1) {
+        doc.setFillColor(...statusColors.tint);
+        doc.rect(tx + 0.5, summaryY + 3.5, tileW - 1.5, summaryH - 4.5, 'F');
+      }
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(6.8);
+      doc.setTextColor(100, 116, 139);
+      doc.text(tile.label, tx + tileW / 2, summaryY + 21, { align: 'center' });
+      doc.setFontSize(tile.value.length > 10 ? 9.5 : 12);
+      doc.setTextColor(...tile.color);
+      doc.text(tile.value, tx + tileW / 2, summaryY + 41, { align: 'center' });
     });
 
-    // Footer inside border
-    doc.setFontSize(7.5);
+    // Marks in Words & Subject Counts Bar
+    const wordsY = summaryY + summaryH + 10;
+    doc.setFillColor(241, 245, 249);
+    doc.setDrawColor(203, 213, 225);
+    doc.setLineWidth(0.5);
+    doc.roundedRect(marginX, wordsY, contentW, 24, 2.5, 2.5, 'FD');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.2);
+    doc.setTextColor(15, 41, 74);
+    doc.text('MARKS IN WORDS:', marginX + 9, wordsY + 15);
+    doc.setFont('helvetica', 'italic');
+    doc.setFontSize(7.8);
+    doc.setTextColor(30, 41, 59);
+    const wordsStr = `${marksToWords(card.total_obtained_marks)}  (Out of ${card.total_max_marks})`;
+    doc.text(doc.splitTextToSize(wordsStr, contentW - 225)[0] || wordsStr, marginX + 86, wordsY + 15);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7);
+    doc.setTextColor(71, 85, 105);
+    doc.text(
+      `Passed: ${card.passed_count}  ·  Failed: ${card.failed_count}  ·  Absent: ${card.absent_count}`,
+      pageWidth - marginX - 9,
+      wordsY + 15,
+      { align: 'right' }
+    );
+
+    // 7. Verification QR Code + Grading Scale + Official Notice Block
+    const verifyY = pageHeight - 172;
+    const qrBoxSize = 62;
+    doc.setFillColor(255, 255, 255);
+    doc.setDrawColor(203, 213, 225);
+    doc.setLineWidth(0.6);
+    doc.roundedRect(marginX, verifyY, qrBoxSize + 8, qrBoxSize + 14, 3, 3, 'FD');
+
+    const verifyUrl = originUrl
+      ? `${originUrl.replace(/\/+$/, '')}/#/results-lookup`
+      : `HED-SGD|${certRef}|${card.roll_no}|${card.total_obtained_marks}/${card.total_max_marks}|${card.overall_status}`;
+
+    let qrRendered = false;
+    if (qrMod && typeof qrMod.toDataURL === 'function') {
+      try {
+        const qrDataUrl = await qrMod.toDataURL(verifyUrl, {
+          width: 180,
+          margin: 1,
+          errorCorrectionLevel: 'M',
+          color: { dark: '#0F294A', light: '#FFFFFF' },
+        });
+        doc.addImage(qrDataUrl, 'PNG', marginX + 4, verifyY + 3, qrBoxSize, qrBoxSize);
+        qrRendered = true;
+      } catch {
+        qrRendered = false;
+      }
+    }
+    if (!qrRendered) {
+      doc.setFont('courier', 'bold');
+      doc.setFontSize(6);
+      doc.setTextColor(100, 116, 139);
+      doc.text('VERIFY\nONLINE', marginX + (qrBoxSize + 8) / 2, verifyY + 30, {
+        align: 'center',
+      });
+    }
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(5.7);
+    doc.setTextColor(15, 41, 74);
+    doc.text('SCAN TO VERIFY', marginX + (qrBoxSize + 8) / 2, verifyY + qrBoxSize + 10.5, {
+      align: 'center',
+    });
+
+    const infoX = marginX + qrBoxSize + 20;
+    const infoW = contentW - (qrBoxSize + 20);
+
+    // Grading scale pill box
+    doc.setFillColor(248, 250, 252);
+    doc.setDrawColor(226, 232, 240);
+    doc.setLineWidth(0.5);
+    doc.roundedRect(infoX, verifyY, infoW, 25, 2.5, 2.5, 'FD');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(6.6);
+    doc.setTextColor(15, 41, 74);
+    doc.text('GRADING SCALE:', infoX + 8, verifyY + 10.5);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(6.4);
+    doc.setTextColor(51, 65, 85);
+    doc.text(
+      'A+ (80%+)   ·   A (70–79%)   ·   B (60–69%)   ·   C (50–59%)   ·   D (40–49%)   ·   E (33–39%)   ·   F (<33%)',
+      infoX + 8,
+      verifyY + 19.5
+    );
+
+    // Official Disclaimer & Authenticity Notice
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(6.6);
+    doc.setTextColor(71, 85, 105);
+    doc.text('OFFICIAL NOTE & AUTHENTICITY', infoX + 2, verifyY + 38);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(6.4);
     doc.setTextColor(100, 116, 139);
-    doc.text('Developed & Maintained by Focal person District.SGD, Academic Wing HED.', 38, pageHeight - 38);
-    doc.text(`DMC ${idx + 1} of ${cards.length}`, pageWidth - 38, pageHeight - 38, { align: 'right' });
-  });
+    const disclaimerLines = doc.splitTextToSize(
+      'This provisional Detailed Marks Certificate is computer-generated by the Examination & Result Management System, Academic Wing, Higher Education Department, District Sargodha. Errors and omissions are excepted (E&OE). In case of any discrepancy, the official record verified by the College Controller of Examinations shall prevail. Verify online using the Reference Code or QR code.',
+      infoW - 4
+    );
+    doc.text(disclaimerLines, infoX + 2, verifyY + 48);
+
+    // 8. Overflow-Safe Signatures Block (centered labels with line wrapping)
+    const sigY = pageHeight - 78;
+    const colW = contentW / 3;
+    const sigs = [
+      {
+        title: 'Prepared By',
+        subtitle: options.preparedBy || 'Examination Clerk / MIS Cell',
+      },
+      {
+        title: 'Controller of Examinations',
+        subtitle: 'College Examination Cell',
+      },
+      {
+        title: 'Principal Signature & Stamp',
+        subtitle: 'Official Seal Required',
+      },
+    ];
+
+    sigs.forEach((sig, sIdx) => {
+      const colLeft = marginX + sIdx * colW;
+      const centerX = colLeft + colW / 2;
+      doc.setDrawColor(71, 85, 105);
+      doc.setLineWidth(0.75);
+      doc.line(colLeft + 14, sigY, colLeft + colW - 14, sigY);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.6);
+      doc.setTextColor(15, 23, 42);
+      doc.text(sig.title, centerX, sigY + 11.5, { align: 'center' });
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(6.4);
+      doc.setTextColor(100, 116, 139);
+      const subLine = doc.splitTextToSize(sig.subtitle, colW - 16)[0] || sig.subtitle;
+      doc.text(subLine, centerX, sigY + 20.5, { align: 'center' });
+    });
+
+    // 9. Official Bottom Footer Strip (inside triple border)
+    doc.setDrawColor(226, 232, 240);
+    doc.setLineWidth(0.5);
+    doc.line(marginX, pageHeight - 48, pageWidth - marginX, pageHeight - 48);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(6.6);
+    doc.setTextColor(100, 116, 139);
+    doc.text(
+      'Developed & Maintained by Focal person District.SGD, Academic Wing HED.',
+      marginX + 6,
+      pageHeight - 36
+    );
+    doc.setFont('courier', 'normal');
+    doc.setFontSize(6.2);
+    doc.text(`Ref: ${certRef}`, pageWidth - marginX - 78, pageHeight - 36, { align: 'right' });
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(6.6);
+    doc.setTextColor(15, 41, 74);
+    doc.text(`DMC ${idx + 1} of ${cards.length}`, pageWidth - marginX - 6, pageHeight - 36, {
+      align: 'right',
+    });
+  }
 
   if (cards.length === 1) {
     const safeRoll = cards[0].roll_no.replace(/[^a-zA-Z0-9_-]+/g, '_');
     doc.save(`HED_Sargodha_DMC_${safeRoll}.pdf`);
   } else {
-    const safeBatch = (options.batchLabel || cards[0].class_name || 'Batch').replace(/[^a-zA-Z0-9_-]+/g, '_');
+    const safeBatch = (options.batchLabel || cards[0].class_name || 'Batch').replace(
+      /[^a-zA-Z0-9_-]+/g,
+      '_'
+    );
     doc.save(`HED_Sargodha_Student_DMCs_${safeBatch}.pdf`);
   }
 }

@@ -99,6 +99,9 @@ export function PublicResultsPage({ onBackToLogin }: PublicResultsPageProps) {
         year_level: result.student.year_level,
         student_id: result.student.student_id,
         roll_no: result.student.roll_no,
+        registration_no: result.student.registration_no || undefined,
+        academic_session: result.exam.academic_session || undefined,
+        verified_label: result.verification.verified_label || undefined,
         student_name: result.student.student_name,
         father_name: result.student.father_name,
         subjects: result.subjects.map((s) => ({
