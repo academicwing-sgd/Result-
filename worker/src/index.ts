@@ -99,22 +99,38 @@ function corsHeaders(
   return baseHeaders;
 }
 
+interface WorkerExecutionContext {
+  waitUntil?: (promise: Promise<unknown>) => void;
+}
+
 export default {
-  async fetch(request: Request, env: WorkerEnv): Promise<Response> {
+  async fetch(
+    request: Request,
+    env: WorkerEnv,
+    ctx?: WorkerExecutionContext
+  ): Promise<Response> {
     const url = new URL(request.url);
     if (!url.pathname.startsWith('/api/') && env.ASSETS) {
       const assetResponse = await env.ASSETS.fetch(request);
-      if (
-        url.pathname.startsWith('/assets/') &&
-        assetResponse.headers.get('content-type')?.includes('text/html')
-      ) {
-        return new Response('Asset version no longer exists. Please refresh the page.', {
-          status: 404,
-          headers: {
-            'Content-Type': 'text/plain; charset=utf-8',
-            'Cache-Control': 'no-store',
-          },
-        });
+      if (url.pathname.startsWith('/assets/')) {
+        const contentType = assetResponse.headers.get('content-type') || '';
+        if (contentType.includes('text/html')) {
+          return new Response('Asset version no longer exists. Please refresh the page.', {
+            status: 404,
+            headers: {
+              'Content-Type': 'text/plain; charset=utf-8',
+              'Cache-Control': 'no-store',
+            },
+          });
+        }
+        if (assetResponse.ok) {
+          const immutableHeaders = new Headers(assetResponse.headers);
+          immutableHeaders.set('Cache-Control', 'public, max-age=31536000, immutable');
+          return new Response(assetResponse.body, {
+            status: assetResponse.status,
+            headers: immutableHeaders,
+          });
+        }
       }
       return assetResponse;
     }
@@ -305,14 +321,17 @@ export default {
 
     let cacheKey: Request | null = null;
     let cacheTtlSeconds = 0;
+    let cacheSwrSeconds = 0;
 
     if (edgeCache && !bypassEdgeCache) {
       if (action === 'auth.bootstrapStatus') {
         cacheKey = new Request(`${url.origin}/__edge-cache/bootstrap-status`, { method: 'GET' });
         cacheTtlSeconds = 120;
+        cacheSwrSeconds = 600;
       } else if (action === 'public.results.meta') {
         cacheKey = new Request(`${url.origin}/__edge-cache/public-results-meta`, { method: 'GET' });
         cacheTtlSeconds = 180;
+        cacheSwrSeconds = 600;
       } else if (action === 'public.results.lookup') {
         const exam = String(bodyPayload.exam_id || '').trim();
         const college = String(bodyPayload.college_id || '').trim();
@@ -324,16 +343,68 @@ export default {
             method: 'GET',
           });
           cacheTtlSeconds = 90;
+          cacheSwrSeconds = 300;
         }
       }
     }
 
+    const storeIfCacheable = async (
+      resToCheck: Response,
+      targetKey: Request,
+      freshSec: number,
+      swrSec: number
+    ): Promise<{ text: string; stored: boolean }> => {
+      const text = await resToCheck.text();
+      let stored = false;
+      try {
+        const parsed = JSON.parse(text) as {
+          ok?: boolean;
+          data?: { needsAdminSetup?: boolean };
+        };
+        const canStore =
+          resToCheck.ok &&
+          parsed.ok === true &&
+          (action !== 'auth.bootstrapStatus' ||
+            (parsed.data && parsed.data.needsAdminSetup === false));
+        if (canStore) {
+          const cacheHeaders = new Headers(resToCheck.headers);
+          Object.entries(headers).forEach(([k, v]) => cacheHeaders.set(k, v));
+          cacheHeaders.set('Cache-Control', `public, max-age=${freshSec + swrSec}`);
+          cacheHeaders.set('X-Edge-Cached-At', String(Date.now()));
+          await edgeCache!.put(
+            targetKey,
+            new Response(text, { status: 200, headers: cacheHeaders })
+          );
+          stored = true;
+        }
+      } catch {
+        // Ignore parse error; pass raw text through without caching
+      }
+      return { text, stored };
+    };
+
     if (cacheKey && edgeCache) {
       const cachedRes = await edgeCache.match(cacheKey);
       if (cachedRes) {
+        const cachedAt = Number(cachedRes.headers.get('X-Edge-Cached-At') || '0');
+        const ageSec = cachedAt > 0 ? (Date.now() - cachedAt) / 1000 : 0;
+        const isStale = ageSec > cacheTtlSeconds;
+
+        if (isStale && ctx && typeof ctx.waitUntil === 'function') {
+          const keyForBg = cacheKey;
+          ctx.waitUntil(
+            forwardToGas(env, action, bodyPayload, token, clientIp)
+              .then((bgRes) => storeIfCacheable(bgRes, keyForBg, cacheTtlSeconds, cacheSwrSeconds))
+              .catch(() => {
+                // Keep serving existing cached response if background refresh fails
+              })
+          );
+        }
+
         const hitHeaders = new Headers(cachedRes.headers);
         Object.entries(headers).forEach(([k, v]) => hitHeaders.set(k, v));
-        hitHeaders.set('X-Edge-Cache', 'HIT');
+        hitHeaders.delete('X-Edge-Cached-At');
+        hitHeaders.set('X-Edge-Cache', isStale ? 'STALE' : 'HIT');
         if (action.startsWith('public.results.')) {
           hitHeaders.set('Cache-Control', 'no-store');
         }
@@ -349,27 +420,14 @@ export default {
     }
 
     if (cacheKey && edgeCache && cacheTtlSeconds > 0 && proxied.ok) {
-      const text = await proxied.text();
-      try {
-        const parsed = JSON.parse(text) as {
-          ok?: boolean;
-          data?: { needsAdminSetup?: boolean };
-        };
-        const canStore =
-          parsed.ok === true &&
-          (action !== 'auth.bootstrapStatus' ||
-            (parsed.data && parsed.data.needsAdminSetup === false));
-        if (canStore) {
-          const cacheHeaders = new Headers(mergedHeaders);
-          cacheHeaders.set('Cache-Control', `public, max-age=${cacheTtlSeconds}`);
-          await edgeCache.put(
-            cacheKey,
-            new Response(text, { status: 200, headers: cacheHeaders })
-          );
-          mergedHeaders.set('X-Edge-Cache', 'MISS');
-        }
-      } catch {
-        // Ignore parse error; pass raw text through without caching
+      const { text, stored } = await storeIfCacheable(
+        proxied,
+        cacheKey,
+        cacheTtlSeconds,
+        cacheSwrSeconds
+      );
+      if (stored) {
+        mergedHeaders.set('X-Edge-Cache', 'MISS');
       }
       return new Response(text, { status: proxied.status, headers: mergedHeaders });
     }

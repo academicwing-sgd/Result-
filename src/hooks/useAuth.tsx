@@ -79,21 +79,32 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     let active = true;
     const init = async () => {
       const storedToken = getAuthToken();
+      const onPublicResults =
+        typeof window !== 'undefined' && window.location.hash.startsWith('#/results-lookup');
+      const hasReadyHint = hasBootstrapReadyHint();
+
       if (storedToken) {
-        await Promise.allSettled([
-          refreshBootstrap(),
-          apiClient
-            .me()
-            .then((res) => {
-              if (active) setUser(res.user);
-            })
-            .catch(() => {
-              if (active) {
-                setAuthToken(null);
-                setUser(null);
-              }
-            }),
-        ]);
+        const meTask = apiClient
+          .me()
+          .then((res) => {
+            if (active) setUser(res.user);
+          })
+          .catch(() => {
+            if (active) {
+              setAuthToken(null);
+              setUser(null);
+            }
+          });
+        if (hasReadyHint) {
+          // Verify bootstrap silently in the background so returning users render immediately after auth.me().
+          void refreshBootstrap();
+          await meTask;
+        } else {
+          await Promise.allSettled([refreshBootstrap(), meTask]);
+        }
+      } else if (onPublicResults || hasReadyHint) {
+        // Do not block the login screen or public results lookup waiting on bootstrap status.
+        void refreshBootstrap();
       } else {
         await refreshBootstrap();
       }

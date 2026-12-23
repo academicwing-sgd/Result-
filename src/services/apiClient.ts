@@ -71,15 +71,101 @@ let memoryToken: string | null = readStoredSessionToken();
 
 interface CachedGetEntry {
   expiresAt: number;
+  staleUntil: number;
   data: unknown;
   etag?: string;
 }
 
 const MAX_CACHE_ENTRIES = 120;
+const SWR_STORAGE_PREFIX = 'hed_api_swr_v1::';
+const MAX_PERSISTED_ITEM_CHARS = 120_000;
 const getResponseCache = new Map<string, CachedGetEntry>();
 const inFlightGetRequests = new Map<string, Promise<unknown>>();
 
-function setCacheEntry(key: string, entry: CachedGetEntry): void {
+function tokenScopeTag(token: string | null): string {
+  if (!token) return 'anon';
+  // Lightweight non-reversible fingerprint so the raw bearer token is never used as a storage key
+  let h = 2166136261;
+  for (let i = 0; i < token.length; i++) {
+    h ^= token.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return `t${(h >>> 0).toString(36)}_${token.length}`;
+}
+
+function isPersistableUrl(url: string): boolean {
+  return (
+    url.startsWith('/api/colleges') ||
+    url.startsWith('/api/classes') ||
+    url.startsWith('/api/subjects') ||
+    url.startsWith('/api/settings') ||
+    url.startsWith('/api/forms/catalogs') ||
+    url.startsWith('/api/examinations') ||
+    url.startsWith('/api/controller/profile') ||
+    url.startsWith('/api/dashboard/summary')
+  );
+}
+
+function getSwrGraceMs(url: string): number {
+  if (
+    url.startsWith('/api/colleges') ||
+    url.startsWith('/api/classes') ||
+    url.startsWith('/api/subjects') ||
+    url.startsWith('/api/settings') ||
+    url.startsWith('/api/forms/catalogs') ||
+    url.startsWith('/api/examinations')
+  ) {
+    return 5 * 60_000;
+  }
+  return 90_000;
+}
+
+function readPersistedCache(url: string): CachedGetEntry | undefined {
+  if (!isPersistableUrl(url)) return undefined;
+  try {
+    const raw = window.sessionStorage.getItem(`${SWR_STORAGE_PREFIX}${tokenScopeTag(memoryToken)}::${url}`);
+    if (!raw) return undefined;
+    const parsed = JSON.parse(raw) as CachedGetEntry;
+    if (!parsed || typeof parsed.staleUntil !== 'number' || parsed.staleUntil <= Date.now()) {
+      window.sessionStorage.removeItem(`${SWR_STORAGE_PREFIX}${tokenScopeTag(memoryToken)}::${url}`);
+      return undefined;
+    }
+    return parsed;
+  } catch {
+    return undefined;
+  }
+}
+
+function writePersistedCache(url: string, entry: CachedGetEntry): void {
+  if (!isPersistableUrl(url)) return;
+  try {
+    const serialized = JSON.stringify(entry);
+    if (serialized.length <= MAX_PERSISTED_ITEM_CHARS) {
+      window.sessionStorage.setItem(
+        `${SWR_STORAGE_PREFIX}${tokenScopeTag(memoryToken)}::${url}`,
+        serialized
+      );
+    }
+  } catch {
+    // Ignore sessionStorage quota or availability errors
+  }
+}
+
+function removePersistedCacheByPrefix(prefix?: string): void {
+  try {
+    for (let i = window.sessionStorage.length - 1; i >= 0; i--) {
+      const k = window.sessionStorage.key(i);
+      if (!k || !k.startsWith(SWR_STORAGE_PREFIX)) continue;
+      if (!prefix || k.includes(prefix)) {
+        window.sessionStorage.removeItem(k);
+      }
+    }
+  } catch {
+    // Ignore storage unavailability
+  }
+}
+
+function setCacheEntry(key: string, url: string, entry: CachedGetEntry): void {
   if (getResponseCache.has(key)) {
     getResponseCache.delete(key);
   } else if (getResponseCache.size >= MAX_CACHE_ENTRIES) {
@@ -89,11 +175,13 @@ function setCacheEntry(key: string, entry: CachedGetEntry): void {
     }
   }
   getResponseCache.set(key, entry);
+  writePersistedCache(url, entry);
 }
 
 export function invalidateApiCache(prefix?: string): void {
   if (!prefix) {
     getResponseCache.clear();
+    removePersistedCacheByPrefix();
     return;
   }
   for (const key of Array.from(getResponseCache.keys())) {
@@ -101,6 +189,7 @@ export function invalidateApiCache(prefix?: string): void {
       getResponseCache.delete(key);
     }
   }
+  removePersistedCacheByPrefix(prefix);
 }
 
 const MUTATION_INVALIDATION_RULES: Array<{ match: string; invalidate: string[] }> = [
@@ -319,25 +408,38 @@ async function requestJson<T>(url: string, options: RequestInit = {}, retries = 
   const cacheKey = `${memoryToken || 'anon'}::${url}`;
 
   let staleCachedEntry: CachedGetEntry | undefined;
+  let shouldServeStaleAndRevalidate = false;
 
   if (isGet) {
     const ttl = getCacheTtlMs(url);
     if (ttl > 0) {
-      const cached = getResponseCache.get(cacheKey);
-      if (cached && cached.expiresAt > Date.now()) {
-        // Refresh LRU position.
+      let cached = getResponseCache.get(cacheKey);
+      if (!cached) {
+        cached = readPersistedCache(url);
+        if (cached) {
+          getResponseCache.set(cacheKey, cached);
+        }
+      }
+      const now = Date.now();
+      if (cached && cached.expiresAt > now) {
+        // Refresh LRU position and return immediately.
         getResponseCache.delete(cacheKey);
         getResponseCache.set(cacheKey, cached);
         return cached.data as T;
       }
       if (cached) {
         staleCachedEntry = cached;
+        if (cached.staleUntil > now) {
+          shouldServeStaleAndRevalidate = true;
+        }
       }
     }
 
-    const existingPromise = inFlightGetRequests.get(cacheKey);
-    if (existingPromise) {
-      return existingPromise as Promise<T>;
+    if (!shouldServeStaleAndRevalidate) {
+      const existingPromise = inFlightGetRequests.get(cacheKey);
+      if (existingPromise) {
+        return existingPromise as Promise<T>;
+      }
     }
   }
 
@@ -369,9 +471,11 @@ async function requestJson<T>(url: string, options: RequestInit = {}, retries = 
     if (isGet && res.status === 304 && staleCachedEntry) {
       const ttl = getCacheTtlMs(url);
       if (ttl > 0) {
-        setCacheEntry(cacheKey, {
+        const now = Date.now();
+        setCacheEntry(cacheKey, url, {
           ...staleCachedEntry,
-          expiresAt: Date.now() + ttl,
+          expiresAt: now + ttl,
+          staleUntil: now + ttl + getSwrGraceMs(url),
         });
       }
       return staleCachedEntry.data as T;
@@ -427,8 +531,10 @@ async function requestJson<T>(url: string, options: RequestInit = {}, retries = 
       const ttl = getCacheTtlMs(url);
       if (ttl > 0) {
         const etag = res.headers.get('ETag') || res.headers.get('etag') || undefined;
-        setCacheEntry(cacheKey, {
-          expiresAt: Date.now() + ttl,
+        const now = Date.now();
+        setCacheEntry(cacheKey, url, {
+          expiresAt: now + ttl,
+          staleUntil: now + ttl + getSwrGraceMs(url),
           data: body.data,
           etag,
         });
@@ -441,6 +547,19 @@ async function requestJson<T>(url: string, options: RequestInit = {}, retries = 
   };
 
   if (isGet) {
+    if (shouldServeStaleAndRevalidate && staleCachedEntry) {
+      if (!inFlightGetRequests.has(cacheKey)) {
+        const bgRefresh = execute(0)
+          .catch(() => {
+            // Keep serving cached copy on transient background refresh failure
+          })
+          .finally(() => {
+            inFlightGetRequests.delete(cacheKey);
+          });
+        inFlightGetRequests.set(cacheKey, bgRefresh);
+      }
+      return staleCachedEntry.data as T;
+    }
     const pending = execute(retries).finally(() => {
       inFlightGetRequests.delete(cacheKey);
     });

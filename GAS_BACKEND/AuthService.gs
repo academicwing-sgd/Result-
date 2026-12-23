@@ -4,14 +4,16 @@
  */
 const AuthService = {
   getBootstrapStatus: function () {
-    const users = SheetRepository.readAll('Users');
-    const hasAdmin = users.some(function (u) {
-      return String(u.role) === 'SYSTEM_ADMIN' && SheetRepository.isTrue(u.is_active);
+    return SheetRepository.cachedPayload('AUTH_BOOT', ['v1'], ['Users'], 120, function () {
+      const users = SheetRepository.readAll('Users');
+      const hasAdmin = users.some(function (u) {
+        return String(u.role) === 'SYSTEM_ADMIN' && SheetRepository.isTrue(u.is_active);
+      });
+      return {
+        needsAdminSetup: !hasAdmin,
+        worksheetCount: Object.keys(SHEET_SCHEMAS).length
+      };
     });
-    return {
-      needsAdminSetup: !hasAdmin,
-      worksheetCount: Object.keys(SHEET_SCHEMAS).length
-    };
   },
 
   claimSystemAdmin: function (payload, ipHash) {
@@ -151,54 +153,68 @@ const AuthService = {
   getDashboardSummary: function (token) {
     const auth = Security.requireSession(token);
     const user = auth.user;
-    const settings = SheetRepository.readAll('Settings');
-    const sessionSetting = settings.find(function (s) { return String(s.setting_key) === 'active_academic_session'; });
+    const depSheets = [
+      'Settings', 'Colleges', 'Teachers', 'Students', 'Examinations',
+      'Teacher_Submissions', 'College_Submissions', 'Form_Templates',
+      'Teacher_Assignments', 'Notifications', 'Audit_Logs'
+    ];
+    return SheetRepository.cachedPayload(
+      'DASH_SUM',
+      [String(user.user_id), String(user.role), String(user.college_id || '')],
+      depSheets,
+      45,
+      function () {
+        SheetRepository.prefetch(depSheets);
+        const settings = SheetRepository.readAll('Settings');
+        const sessionSetting = settings.find(function (s) { return String(s.setting_key) === 'active_academic_session'; });
 
-    const colleges = SheetRepository.readAll('Colleges');
-    const teachers = SheetRepository.readAll('Teachers');
-    const students = SheetRepository.readAll('Students');
-    const exams = SheetRepository.readAll('Examinations');
-    const teacherSubs = SheetRepository.readAll('Teacher_Submissions');
-    const collegeSubs = SheetRepository.readAll('College_Submissions');
-    const forms = SheetRepository.readAll('Form_Templates');
-    const assignments = SheetRepository.readAll('Teacher_Assignments');
+        const colleges = SheetRepository.readAll('Colleges');
+        const teachers = SheetRepository.readAll('Teachers');
+        const students = SheetRepository.readAll('Students');
+        const exams = SheetRepository.readAll('Examinations');
+        const teacherSubs = SheetRepository.readAll('Teacher_Submissions');
+        const collegeSubs = SheetRepository.readAll('College_Submissions');
+        const forms = SheetRepository.readAll('Form_Templates');
+        const assignments = SheetRepository.readAll('Teacher_Assignments');
 
-    const collegeId = user.college_id ? String(user.college_id) : null;
-    const isDistrictScope = user.role === 'SYSTEM_ADMIN' || user.role === 'DISTRICT_FOCAL_PERSON';
-    const notifications = AuditNotificationService.getNotificationsForUser(user);
-    const teacherId = AuthService.resolveTeacherId_(user.user_id);
+        const collegeId = user.college_id ? String(user.college_id) : null;
+        const isDistrictScope = user.role === 'SYSTEM_ADMIN' || user.role === 'DISTRICT_FOCAL_PERSON';
+        const notifications = AuditNotificationService.getNotificationsForUser(user);
+        const teacherId = AuthService.resolveTeacherId_(user.user_id);
 
-    return {
-      role: user.role,
-      backendMode: 'GAS_GOOGLE_SHEETS',
-      activeAcademicSession: sessionSetting ? String(sessionSetting.setting_value) : '2026-2027',
-      metrics: {
-        collegesCount: isDistrictScope ? colleges.length : 1,
-        activeTeachersCount: teachers.filter(function (t) {
-          return SheetRepository.isTrue(t.is_active) && (isDistrictScope || String(t.college_id) === collegeId);
-        }).length,
-        studentsCount: students.filter(function (s) {
-          return SheetRepository.isTrue(s.is_active) && (isDistrictScope || String(s.college_id) === collegeId);
-        }).length,
-        activeExamsCount: exams.filter(function (e) { return String(e.status) === 'ACTIVE'; }).length,
-        pendingTeacherSubmissions: teacherSubs.filter(function (ts) {
-          return String(ts.status) === 'SUBMITTED' && (isDistrictScope || String(ts.college_id) === collegeId);
-        }).length,
-        pendingCollegeSubmissions: isDistrictScope
-          ? collegeSubs.filter(function (cs) { return String(cs.status) === 'SUBMITTED'; }).length
-          : collegeSubs.filter(function (cs) { return String(cs.college_id) === collegeId && String(cs.status) === 'RETURNED'; }).length,
-        publishedFormsCount: forms.filter(function (f) { return String(f.status) === 'PUBLISHED'; }).length,
-        unreadNotificationsCount: notifications.filter(function (n) { return !n.is_read; }).length,
-        assignedSubjectsCount: user.role === 'TEACHER' && teacherId
-          ? assignments.filter(function (a) { return SheetRepository.isTrue(a.is_active) && String(a.teacher_id) === teacherId; }).length
-          : 0,
-        draftResultsCount: user.role === 'TEACHER' && teacherId
-          ? teacherSubs.filter(function (ts) { return String(ts.status) === 'DRAFT' && String(ts.teacher_id) === teacherId; }).length
-          : 0
-      },
-      recentAuditLogs: AuditNotificationService.getRecentAuditLogs(user, 10),
-      notifications: notifications.slice(0, 10)
-    };
+        return {
+          role: user.role,
+          backendMode: 'GAS_GOOGLE_SHEETS',
+          activeAcademicSession: sessionSetting ? String(sessionSetting.setting_value) : '2026-2027',
+          metrics: {
+            collegesCount: isDistrictScope ? colleges.length : 1,
+            activeTeachersCount: teachers.filter(function (t) {
+              return SheetRepository.isTrue(t.is_active) && (isDistrictScope || String(t.college_id) === collegeId);
+            }).length,
+            studentsCount: students.filter(function (s) {
+              return SheetRepository.isTrue(s.is_active) && (isDistrictScope || String(s.college_id) === collegeId);
+            }).length,
+            activeExamsCount: exams.filter(function (e) { return String(e.status) === 'ACTIVE'; }).length,
+            pendingTeacherSubmissions: teacherSubs.filter(function (ts) {
+              return String(ts.status) === 'SUBMITTED' && (isDistrictScope || String(ts.college_id) === collegeId);
+            }).length,
+            pendingCollegeSubmissions: isDistrictScope
+              ? collegeSubs.filter(function (cs) { return String(cs.status) === 'SUBMITTED'; }).length
+              : collegeSubs.filter(function (cs) { return String(cs.college_id) === collegeId && String(cs.status) === 'RETURNED'; }).length,
+            publishedFormsCount: forms.filter(function (f) { return String(f.status) === 'PUBLISHED'; }).length,
+            unreadNotificationsCount: notifications.filter(function (n) { return !n.is_read; }).length,
+            assignedSubjectsCount: user.role === 'TEACHER' && teacherId
+              ? assignments.filter(function (a) { return SheetRepository.isTrue(a.is_active) && String(a.teacher_id) === teacherId; }).length
+              : 0,
+            draftResultsCount: user.role === 'TEACHER' && teacherId
+              ? teacherSubs.filter(function (ts) { return String(ts.status) === 'DRAFT' && String(ts.teacher_id) === teacherId; }).length
+              : 0
+          },
+          recentAuditLogs: AuditNotificationService.getRecentAuditLogs(user, 10),
+          notifications: notifications.slice(0, 10)
+        };
+      }
+    );
   },
 
   issueSession_: function (user, ipHash, userAgent) {

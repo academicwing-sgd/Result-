@@ -81,6 +81,10 @@ const TeacherService = {
     const teacher = this.resolveTeacherProfile_(auth.user.user_id);
     const teacherId = String(teacher.teacher_id);
     const collegeId = String(teacher.college_id);
+    SheetRepository.prefetch([
+      'Colleges', 'Teacher_Assignments', 'Classes', 'Subjects', 'Examinations',
+      'Exam_Classes', 'Exam_Subjects', 'Students', 'Teacher_Submissions', 'Result_Entries'
+    ]);
 
     const college = SheetRepository.readAll('Colleges').find(function (c) {
       return String(c.college_id) === collegeId;
@@ -315,6 +319,10 @@ const TeacherService = {
     let classId = String(p.class_id || '').trim();
     let subjectId = String(p.subject_id || '').trim();
     let assignmentId = assignmentIdParam;
+    SheetRepository.prefetch([
+      'Teacher_Submissions', 'Teacher_Assignments', 'Examinations', 'Exam_Classes',
+      'Exam_Subjects', 'Classes', 'Subjects', 'Students', 'Result_Entries', 'College_Submissions'
+    ]);
 
     const allSubs = SheetRepository.readAll('Teacher_Submissions');
     const allAssignments = SheetRepository.readAll('Teacher_Assignments');

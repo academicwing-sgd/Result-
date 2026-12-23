@@ -71,10 +71,21 @@ const ExamAdminService = {
   listExaminations: function (token) {
     const auth = Security.requireSession(token);
     const isDistrict = auth.user.role === 'SYSTEM_ADMIN' || auth.user.role === 'DISTRICT_FOCAL_PERSON';
-    const rows = SheetRepository.readAll('Examinations')
-      .filter(function (e) { return isDistrict || String(e.status) !== 'DRAFT'; })
-      .reverse();
-    return this.hydrateExams_(rows);
+    const depSheets = ['Examinations', 'Exam_Classes', 'Exam_Subjects', 'Classes', 'Subjects', 'College_Submissions'];
+    const self = this;
+    return SheetRepository.cachedPayload(
+      'EXAM_LIST',
+      [isDistrict ? 'DIST' : 'SCOPED'],
+      depSheets,
+      60,
+      function () {
+        SheetRepository.prefetch(depSheets);
+        const rows = SheetRepository.readAll('Examinations')
+          .filter(function (e) { return isDistrict || String(e.status) !== 'DRAFT'; })
+          .reverse();
+        return self.hydrateExams_(rows);
+      }
+    );
   },
 
   createExamination: function (token, payload, ipHash) {
@@ -296,21 +307,29 @@ const ExamAdminService = {
 
   getDistrictAnalytics: function (token, payload) {
     const auth = Security.requireSession(token, ['SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON']);
-    const exams = SheetRepository.readAll('Examinations');
     const reqExamId = payload && payload.exam_id ? String(payload.exam_id) : '';
-    const selectedExam = reqExamId
-      ? exams.find(function (e) { return String(e.exam_id) === reqExamId; })
-      : exams.slice().reverse().find(function (e) { return String(e.status) === 'ACTIVE'; }) || exams[exams.length - 1];
-    const selectedExamId = selectedExam ? String(selectedExam.exam_id) : null;
+    const depSheets = [
+      'Examinations', 'Colleges', 'Teachers', 'Students', 'College_Submissions',
+      'College_Summary', 'Subject_Summary', 'Subjects', 'Classes',
+      'Teacher_Assignments', 'Teacher_Submissions', 'Exam_Classes', 'Exam_Subjects',
+      'Settings', 'Notifications'
+    ];
+    return SheetRepository.cachedPayload('DIST_ANLYT', [reqExamId || 'AUTO', String(auth.user.user_id)], depSheets, 45, function () {
+      SheetRepository.prefetch(depSheets);
+      const exams = SheetRepository.readAll('Examinations');
+      const selectedExam = reqExamId
+        ? exams.find(function (e) { return String(e.exam_id) === reqExamId; })
+        : exams.slice().reverse().find(function (e) { return String(e.status) === 'ACTIVE'; }) || exams[exams.length - 1];
+      const selectedExamId = selectedExam ? String(selectedExam.exam_id) : null;
 
-    const colleges = SheetRepository.readAll('Colleges');
-    const teachers = SheetRepository.readAll('Teachers').filter(function (t) { return SheetRepository.isTrue(t.is_active); });
-    const students = SheetRepository.readAll('Students').filter(function (s) { return SheetRepository.isTrue(s.is_active); });
-    const submissions = selectedExamId ? SheetRepository.readAll('College_Submissions').filter(function (s) { return String(s.exam_id) === selectedExamId; }) : [];
-    const summaries = selectedExamId ? SheetRepository.readAll('College_Summary').filter(function (s) { return String(s.exam_id) === selectedExamId; }) : [];
-    const subjectSummaries = selectedExamId ? SheetRepository.readAll('Subject_Summary').filter(function (s) { return String(s.exam_id) === selectedExamId && String(s.approval_status) === 'APPROVED'; }) : [];
-    const subjects = SheetRepository.readAll('Subjects');
-    const classes = SheetRepository.readAll('Classes');
+      const colleges = SheetRepository.readAll('Colleges');
+      const teachers = SheetRepository.readAll('Teachers').filter(function (t) { return SheetRepository.isTrue(t.is_active); });
+      const students = SheetRepository.readAll('Students').filter(function (s) { return SheetRepository.isTrue(s.is_active); });
+      const submissions = selectedExamId ? SheetRepository.readAll('College_Submissions').filter(function (s) { return String(s.exam_id) === selectedExamId; }) : [];
+      const summaries = selectedExamId ? SheetRepository.readAll('College_Summary').filter(function (s) { return String(s.exam_id) === selectedExamId; }) : [];
+      const subjectSummaries = selectedExamId ? SheetRepository.readAll('Subject_Summary').filter(function (s) { return String(s.exam_id) === selectedExamId && String(s.approval_status) === 'APPROVED'; }) : [];
+      const subjects = SheetRepository.readAll('Subjects');
+      const classes = SheetRepository.readAll('Classes');
 
     let totalDistrictAppeared = 0;
     let totalDistrictPassed = 0;
@@ -501,7 +520,8 @@ const ExamAdminService = {
       year_comparison: yearComparison,
       submission_history: submissionHistory,
       notifications: AuditNotificationService.getNotificationsForUser(auth.user).slice(0, 15)
-    };
+      };
+    });
   },
 
   getSubmissionDetail: function (token, payload) {

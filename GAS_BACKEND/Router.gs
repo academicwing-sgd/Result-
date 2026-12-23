@@ -6,7 +6,7 @@ function doGet() {
   return jsonResponse_({
     ok: true,
     service: 'HED Sargodha Examination & Result Management GAS Backend',
-    version: '2026-12-20-public-results',
+    version: '2026-12-21-batch-cache',
     worksheetsConfigured: Object.keys(SHEET_SCHEMAS).length,
     timestamp: new Date().toISOString()
   });

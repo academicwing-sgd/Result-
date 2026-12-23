@@ -84,9 +84,40 @@ const ReportService = {
     const effectiveCollegeId = isDistrict ? reqCollegeId : (ownCollegeId || '');
     const effectiveTeacherId = isTeacher ? (ownTeacherId || '') : reqTeacherId;
 
-    const allExams = SheetRepository.readAll('Examinations').slice().sort(function (a, b) {
-      return String(b.created_at || '').localeCompare(String(a.created_at || ''));
-    });
+    const depSheets = isTeacher
+      ? [
+          'Examinations', 'Colleges', 'Classes', 'Subjects', 'Users', 'Teachers',
+          'Teacher_Assignments', 'Teacher_Submissions', 'Result_Entries',
+          'College_Submissions', 'Students'
+        ]
+      : [
+          'Examinations', 'Colleges', 'Classes', 'Subjects', 'Users', 'Teachers',
+          'Teacher_Assignments', 'Teacher_Submissions', 'Result_Entries',
+          'College_Submissions', 'Students', 'Form_Templates',
+          'Form_Assignments', 'Form_Submissions'
+        ];
+    const cacheKeyParts = [
+      scope,
+      String(user.user_id),
+      ownCollegeId || '',
+      ownTeacherId || '',
+      reqExamId,
+      effectiveCollegeId,
+      reqTehsil.toLowerCase(),
+      reqClassId,
+      reqSubjectId,
+      effectiveTeacherId,
+      reqStatus,
+      reqDateFrom,
+      reqDateTo
+    ];
+
+    return SheetRepository.cachedPayload('RPT_GEN', cacheKeyParts, depSheets, 60, function () {
+      SheetRepository.prefetch(depSheets);
+
+      const allExams = SheetRepository.readAll('Examinations').slice().sort(function (a, b) {
+        return String(b.created_at || '').localeCompare(String(a.created_at || ''));
+      });
     const examMap = {};
     allExams.forEach(function (e) { examMap[String(e.exam_id)] = e; });
 
@@ -869,7 +900,8 @@ const ReportService = {
       exam_history: examHistory,
       form_reports: formReports,
       pending_items: pendingItems
-    };
+      };
+    });
   },
 
   logExport: function (token, payload, ipHash) {
@@ -888,54 +920,58 @@ const ReportService = {
   },
 
   getPublicResultsMeta: function () {
-    const allExams = SheetRepository.readAll('Examinations').filter(function (e) {
-      return String(e.status || '').toUpperCase() !== 'DRAFT';
-    });
-    const allSubmissions = SheetRepository.readAll('Teacher_Submissions');
-    const publishedCollegesByExam = {};
-    allSubmissions.forEach(function (ts) {
-      const st = String(ts.status || '').toUpperCase();
-      const wf = String(ts.workflow_status || '').toUpperCase();
-      if (st === 'APPROVED' || wf === 'CONTROLLER_APPROVED') {
-        const eid = String(ts.exam_id);
-        if (!publishedCollegesByExam[eid]) publishedCollegesByExam[eid] = {};
-        publishedCollegesByExam[eid][String(ts.college_id)] = true;
-      }
-    });
-
-    allExams.sort(function (a, b) {
-      return String(b.created_at || '').localeCompare(String(a.created_at || ''));
-    });
-
-    const colleges = SheetRepository.readAll('Colleges')
-      .filter(function (c) { return SheetRepository.isTrue(c.is_active); })
-      .sort(function (a, b) {
-        return String(a.college_name || '').localeCompare(String(b.college_name || ''));
+    const depSheets = ['Examinations', 'Teacher_Submissions', 'Colleges'];
+    return SheetRepository.cachedPayload('PUB_META', ['v1'], depSheets, 120, function () {
+      SheetRepository.prefetch(depSheets);
+      const allExams = SheetRepository.readAll('Examinations').filter(function (e) {
+        return String(e.status || '').toUpperCase() !== 'DRAFT';
+      });
+      const allSubmissions = SheetRepository.readAll('Teacher_Submissions');
+      const publishedCollegesByExam = {};
+      allSubmissions.forEach(function (ts) {
+        const st = String(ts.status || '').toUpperCase();
+        const wf = String(ts.workflow_status || '').toUpperCase();
+        if (st === 'APPROVED' || wf === 'CONTROLLER_APPROVED') {
+          const eid = String(ts.exam_id);
+          if (!publishedCollegesByExam[eid]) publishedCollegesByExam[eid] = {};
+          publishedCollegesByExam[eid][String(ts.college_id)] = true;
+        }
       });
 
-    return {
-      exams: allExams.map(function (e) {
-        const eid = String(e.exam_id);
-        const pubMap = publishedCollegesByExam[eid] || {};
-        return {
-          exam_id: eid,
-          exam_code: String(e.exam_code || ''),
-          exam_title: String(e.exam_title || ''),
-          exam_type: String(e.exam_type || ''),
-          academic_session: String(e.academic_session || ''),
-          status: String(e.status || 'ACTIVE'),
-          published_colleges_count: Object.keys(pubMap).length
-        };
-      }),
-      colleges: colleges.map(function (c) {
-        return {
-          college_id: String(c.college_id),
-          college_code: String(c.college_code || ''),
-          college_name: String(c.college_name || ''),
-          tehsil: String(c.tehsil || 'Sargodha')
-        };
-      })
-    };
+      allExams.sort(function (a, b) {
+        return String(b.created_at || '').localeCompare(String(a.created_at || ''));
+      });
+
+      const colleges = SheetRepository.readAll('Colleges')
+        .filter(function (c) { return SheetRepository.isTrue(c.is_active); })
+        .sort(function (a, b) {
+          return String(a.college_name || '').localeCompare(String(b.college_name || ''));
+        });
+
+      return {
+        exams: allExams.map(function (e) {
+          const eid = String(e.exam_id);
+          const pubMap = publishedCollegesByExam[eid] || {};
+          return {
+            exam_id: eid,
+            exam_code: String(e.exam_code || ''),
+            exam_title: String(e.exam_title || ''),
+            exam_type: String(e.exam_type || ''),
+            academic_session: String(e.academic_session || ''),
+            status: String(e.status || 'ACTIVE'),
+            published_colleges_count: Object.keys(pubMap).length
+          };
+        }),
+        colleges: colleges.map(function (c) {
+          return {
+            college_id: String(c.college_id),
+            college_code: String(c.college_code || ''),
+            college_name: String(c.college_name || ''),
+            tehsil: String(c.tehsil || 'Sargodha')
+          };
+        })
+      };
+    });
   },
 
   lookupPublicResult: function (payload, ipHash) {
@@ -966,9 +1002,24 @@ const ReportService = {
       throw new Error('VALIDATION: Examination, College, and Roll Number (or Registration Number) are required.');
     }
 
-    const exam = SheetRepository.readAll('Examinations').find(function (e) {
-      return String(e.exam_id) === examId && String(e.status || '').toUpperCase() !== 'DRAFT';
-    });
+    const depSheets = [
+      'Examinations', 'Colleges', 'Students', 'Classes',
+      'College_Submissions', 'Teacher_Submissions', 'Subjects', 'Result_Entries'
+    ];
+    const rollLower = rollNo.toLowerCase();
+    const regLower = registrationNo.toLowerCase();
+
+    return SheetRepository.cachedPayload(
+      'PUB_LOOKUP',
+      [examId, collegeId, rollLower, regLower],
+      depSheets,
+      90,
+      function () {
+        SheetRepository.prefetch(depSheets);
+
+        const exam = SheetRepository.readAll('Examinations').find(function (e) {
+          return String(e.exam_id) === examId && String(e.status || '').toUpperCase() !== 'DRAFT';
+        });
     if (!exam) throw new Error('NOT_FOUND: Selected examination is not published or does not exist.');
 
     const college = SheetRepository.readAll('Colleges').find(function (c) {
@@ -976,8 +1027,6 @@ const ReportService = {
     });
     if (!college) throw new Error('NOT_FOUND: Selected college was not found.');
 
-    const rollLower = rollNo.toLowerCase();
-    const regLower = registrationNo.toLowerCase();
     const matchedStudents = SheetRepository.readAll('Students').filter(function (st) {
       if (String(st.college_id) !== collegeId) return false;
       if (rollNo && String(st.roll_no || '').trim().toLowerCase() !== rollLower) return false;
@@ -1162,7 +1211,8 @@ const ReportService = {
         overall_status: overallStatus
       },
       subjects: approvedEntries
-    };
+      };
+    });
   },
 
   getStudentProgress: function (token, payload) {
@@ -1191,8 +1241,17 @@ const ReportService = {
       scopedTeacherId = String(tRow.teacher_id);
     }
 
-    const exams = SheetRepository.readAll('Examinations')
-      .filter(function (e) { return String(e.status || '').toUpperCase() !== 'DRAFT'; })
+    const depSheets = ['Examinations', 'Classes', 'Colleges', 'Students', 'Result_Entries'];
+    return SheetRepository.cachedPayload(
+      'RPT_PROG',
+      [String(auth.user.role), scopedCollegeId || '', scopedTeacherId || '', classIdFilter, searchFilter],
+      depSheets,
+      60,
+      function () {
+        SheetRepository.prefetch(depSheets);
+
+        const exams = SheetRepository.readAll('Examinations')
+          .filter(function (e) { return String(e.status || '').toUpperCase() !== 'DRAFT'; })
       .sort(function (a, b) {
         return String(a.created_at || '').localeCompare(String(b.created_at || ''));
       });
@@ -1361,6 +1420,7 @@ const ReportService = {
         };
       }),
       students: students
-    };
+      };
+    });
   }
 };

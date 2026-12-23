@@ -113,6 +113,11 @@ export function RoleDashboard({ user, activeNav, onSelectNav }: RoleDashboardPro
         if (active) {
           setSummary(data);
           setError(null);
+          window.dispatchEvent(
+            new CustomEvent('hed-notifications-updated', {
+              detail: { unreadCount: data.metrics.unreadNotificationsCount },
+            })
+          );
         }
       })
       .catch((err) => {

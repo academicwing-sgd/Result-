@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { apiClient } from '../../services/apiClient';
 import { ROLE_LABELS, type AuthUser, type UserRole } from '../../types/domain';
+import { prefetchNavChunk } from '../../utils/navPrefetch';
 import { GovtFooter } from './GovtFooter';
 import { PWAInstallButton } from './PWAInstallButton';
 
@@ -206,6 +207,7 @@ export function AppShell({
 
   useEffect(() => {
     let active = true;
+    let receivedSummaryCount = false;
     const fetchUnread = () => {
       apiClient
         .listNotifications({ limit: 5 })
@@ -216,20 +218,35 @@ export function AppShell({
           // ignore transient poll errors
         });
     };
-    fetchUnread();
+    const isAdminOverview = user.role === 'SYSTEM_ADMIN' && activeNav === 'overview';
+    const initialTimer = window.setTimeout(
+      () => {
+        if (!receivedSummaryCount) fetchUnread();
+      },
+      isAdminOverview ? 800 : 100
+    );
     const intervalId = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
         fetchUnread();
       }
     }, 90_000);
-    const handler = () => fetchUnread();
+    const handler = (event: Event) => {
+      const detail = (event as CustomEvent<{ unreadCount?: number }>).detail;
+      if (typeof detail?.unreadCount === 'number') {
+        receivedSummaryCount = true;
+        if (active) setUnreadCount(detail.unreadCount);
+        return;
+      }
+      fetchUnread();
+    };
     window.addEventListener('hed-notifications-updated', handler);
     return () => {
       active = false;
+      window.clearTimeout(initialTimer);
       window.clearInterval(intervalId);
       window.removeEventListener('hed-notifications-updated', handler);
     };
-  }, [user.user_id]);
+  }, [user.user_id, user.role]);
 
   const visibleItems = ROLE_NAV_ITEMS.filter((item) => item.roles.includes(user.role));
   const currentTitle = visibleItems.find((i) => i.id === activeNav)?.label || 'Dashboard';
@@ -255,6 +272,8 @@ export function AppShell({
                   key={item.id}
                   type="button"
                   onClick={() => onSelectNav(item.id)}
+                  onMouseEnter={() => prefetchNavChunk(item.id)}
+                  onFocus={() => prefetchNavChunk(item.id)}
                   className={`w-full min-h-[44px] flex items-center justify-between px-3 py-2.5 text-sm font-medium rounded-lg transition-colors text-left ${
                     isActive
                       ? 'bg-[#15803D] text-white'
@@ -342,6 +361,8 @@ export function AppShell({
                         onSelectNav(item.id);
                         setMobileMenuOpen(false);
                       }}
+                      onMouseEnter={() => prefetchNavChunk(item.id)}
+                      onFocus={() => prefetchNavChunk(item.id)}
                       className={`w-full min-h-[44px] flex items-center justify-between px-3 py-2.5 text-sm font-medium rounded-lg text-left ${
                         isActive ? 'bg-[#15803D] text-white' : 'text-slate-200 hover:bg-white/10'
                       }`}
@@ -481,6 +502,8 @@ export function AppShell({
                     key={tab.id}
                     type="button"
                     onClick={() => onSelectNav(tab.id)}
+                    onMouseEnter={() => prefetchNavChunk(tab.id)}
+                    onFocus={() => prefetchNavChunk(tab.id)}
                     className={`h-full min-h-[44px] flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium ${
                       active ? 'text-[#15803D] font-semibold' : 'text-slate-600'
                     }`}

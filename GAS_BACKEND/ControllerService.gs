@@ -7,6 +7,7 @@ const ControllerService = {
     const auth = Security.requireSession(token, ['COLLEGE_CONTROLLER', 'SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON']);
     const collegeId = Security.enforceCollegeScope(auth.user, payload && payload.college_id);
     if (!collegeId) throw new Error('VALIDATION: College ID is required.');
+    SheetRepository.prefetch(['Colleges', 'Teachers', 'Teacher_Assignments', 'Students', 'Examinations', 'Teacher_Submissions', 'Settings']);
 
     const college = SheetRepository.readAll('Colleges').find(function (c) {
       return String(c.college_id) === String(collegeId);
@@ -58,6 +59,7 @@ const ControllerService = {
     const auth = Security.requireSession(token, ['COLLEGE_CONTROLLER', 'SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON']);
     const collegeId = Security.enforceCollegeScope(auth.user, payload && payload.college_id);
     if (!collegeId) throw new Error('VALIDATION: College ID is required.');
+    SheetRepository.prefetch(['Teachers', 'Users', 'Teacher_Assignments', 'Subjects', 'Classes', 'Teacher_Submissions']);
 
     const teachers = SheetRepository.readAll('Teachers').filter(function (t) {
       return String(t.college_id) === String(collegeId);
@@ -585,6 +587,7 @@ const ControllerService = {
     const auth = Security.requireSession(token, ['COLLEGE_CONTROLLER', 'SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON']);
     const collegeId = Security.enforceCollegeScope(auth.user, payload && payload.college_id);
     if (!collegeId) throw new Error('VALIDATION: College ID is required.');
+    SheetRepository.prefetch(['Examinations', 'Teacher_Assignments', 'Teachers', 'Users', 'Subjects', 'Classes', 'Teacher_Submissions']);
 
     const exams = SheetRepository.readAll('Examinations');
     const reqExamId = payload && payload.exam_id ? String(payload.exam_id) : '';
@@ -1246,6 +1249,11 @@ const ControllerService = {
     const auth = Security.requireSession(token, ['COLLEGE_CONTROLLER', 'SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON']);
     const collegeId = Security.enforceCollegeScope(auth.user, payload && payload.college_id);
     if (!collegeId) throw new Error('VALIDATION: College ID is required.');
+    SheetRepository.prefetch([
+      'Colleges', 'Examinations', 'Classes', 'Subjects', 'Teachers', 'Users',
+      'Teacher_Assignments', 'Teacher_Submissions', 'Exam_Classes',
+      'Exam_Subjects', 'Students', 'College_Submissions', 'District_Reviews', 'Audit_Logs'
+    ]);
 
     const college = SheetRepository.readAll('Colleges').find(function (c) { return String(c.college_id) === String(collegeId); });
     if (!college) throw new Error('NOT_FOUND: College not found.');

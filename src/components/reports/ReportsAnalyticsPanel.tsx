@@ -60,6 +60,8 @@ export function ReportsAnalyticsPanel({ user }: ReportsAnalyticsPanelProps) {
   const [studentSearch, setStudentSearch] = useState('');
   const [studentViewMode, setStudentViewMode] = useState<'dmc' | 'rows'>('dmc');
   const [dmcExporting, setDmcExporting] = useState(false);
+  const [dmcPage, setDmcPage] = useState(1);
+  const DMC_PAGE_SIZE = 24;
 
   const defaultTab: ReportTabId =
     user.role === 'TEACHER'
@@ -120,7 +122,7 @@ export function ReportsAnalyticsPanel({ user }: ReportsAnalyticsPanelProps) {
   }, [user.role]);
 
   const filteredStudents = useMemo(() => {
-    if (!report) return [];
+    if (!report || activeTab !== 'students') return [];
     const q = studentSearch.trim().toLowerCase();
     if (!q) return report.student_results;
     return report.student_results.filter(
@@ -130,9 +132,23 @@ export function ReportsAnalyticsPanel({ user }: ReportsAnalyticsPanelProps) {
         s.subject_name.toLowerCase().includes(q) ||
         s.class_name.toLowerCase().includes(q)
     );
-  }, [report, studentSearch]);
+  }, [report, studentSearch, activeTab]);
 
-  const dmcCards = useMemo(() => groupStudentDmcCards(filteredStudents), [filteredStudents]);
+  const dmcCards = useMemo(
+    () => (activeTab === 'students' ? groupStudentDmcCards(filteredStudents) : []),
+    [filteredStudents, activeTab]
+  );
+
+  const totalDmcPages = Math.max(1, Math.ceil(dmcCards.length / DMC_PAGE_SIZE));
+  const safeDmcPage = Math.min(dmcPage, totalDmcPages);
+  const pagedDmcCards = useMemo(() => {
+    const start = (safeDmcPage - 1) * DMC_PAGE_SIZE;
+    return dmcCards.slice(start, start + DMC_PAGE_SIZE);
+  }, [dmcCards, safeDmcPage]);
+
+  useEffect(() => {
+    setDmcPage(1);
+  }, [studentSearch, report, studentViewMode]);
 
   useEffect(() => {
     if (studentViewMode !== 'dmc' || dmcCards.length === 0) return;
@@ -1036,7 +1052,7 @@ export function ReportsAnalyticsPanel({ user }: ReportsAnalyticsPanelProps) {
                               </td>
                             </tr>
                           ) : (
-                            dmcCards.slice(0, 250).map((card) => (
+                            pagedDmcCards.map((card) => (
                               <tr key={card.key} className="hover:bg-slate-50">
                                 <td className="py-2.5 px-3 font-mono font-semibold text-slate-900">
                                   {card.roll_no}
@@ -1091,6 +1107,36 @@ export function ReportsAnalyticsPanel({ user }: ReportsAnalyticsPanelProps) {
                           )}
                         </tbody>
                       </table>
+                      {totalDmcPages > 1 ? (
+                        <div className="flex flex-wrap items-center justify-between gap-3 px-3 py-3 border-t border-slate-200 bg-slate-50 text-xs text-slate-600">
+                          <span>
+                            Showing {(safeDmcPage - 1) * DMC_PAGE_SIZE + 1}–
+                            {Math.min(safeDmcPage * DMC_PAGE_SIZE, dmcCards.length)} of{' '}
+                            {dmcCards.length} students
+                          </span>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={safeDmcPage <= 1}
+                              onClick={() => setDmcPage((p) => Math.max(1, p - 1))}
+                              className="min-h-[34px] px-3 rounded-md border border-slate-300 bg-white font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+                            >
+                              Previous
+                            </button>
+                            <span className="font-mono tabular-nums text-slate-700">
+                              {safeDmcPage} / {totalDmcPages}
+                            </span>
+                            <button
+                              type="button"
+                              disabled={safeDmcPage >= totalDmcPages}
+                              onClick={() => setDmcPage((p) => Math.min(totalDmcPages, p + 1))}
+                              className="min-h-[34px] px-3 rounded-md border border-slate-300 bg-white font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+                            >
+                              Next
+                            </button>
+                          </div>
+                        </div>
+                      ) : null}
                     </div>
                   ) : (
                     <div className="overflow-x-auto">

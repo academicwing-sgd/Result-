@@ -39,7 +39,7 @@ function PortalRouter() {
   const [bannerMessage, setBannerMessage] = useState<string | null>(null);
   const [routeWarning, setRouteWarning] = useState<string | null>(null);
   const [publicResultsOpen, setPublicResultsOpen] = useState(
-    () => window.location.hash === '#/results-lookup'
+    () => window.location.hash.startsWith('#/results-lookup')
   );
 
   const openPublicResults = useCallback(() => {
@@ -74,7 +74,7 @@ function PortalRouter() {
   useEffect(() => {
     const onHashChange = () => {
       if (!user) {
-        setPublicResultsOpen(window.location.hash === '#/results-lookup');
+        setPublicResultsOpen(window.location.hash.startsWith('#/results-lookup'));
       }
     };
     window.addEventListener('hashchange', onHashChange);
@@ -85,7 +85,7 @@ function PortalRouter() {
   useEffect(() => {
     if (loading) return;
     if (!user) {
-      if (window.location.hash === '#/results-lookup') {
+      if (window.location.hash.startsWith('#/results-lookup')) {
         setPublicResultsOpen(true);
         return;
       }
