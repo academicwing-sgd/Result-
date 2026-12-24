@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { apiClient } from '../../services/apiClient';
 import type { CollegeProfileResponse } from '../../types/domain';
+import { CollegeBrandingCard } from './CollegeBrandingCard';
 
 interface ControllerProfilePanelProps {
   onNavigate: (navId: string) => void;
@@ -277,6 +278,9 @@ export function ControllerProfilePanel({ onNavigate }: ControllerProfilePanelPro
           </div>
         </div>
       </section>
+
+      {/* DMC Official Logo & Electronic Signatures */}
+      <CollegeBrandingCard collegeId={college.college_id} collegeName={college.college_name} />
     </div>
   );
 }

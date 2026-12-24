@@ -607,6 +607,58 @@ function getSettingValue(db: DatabaseSync, key: string, fallback: string): strin
   return row ? String(row.setting_value) : fallback;
 }
 
+function upsertSettingValue(
+  db: DatabaseSync,
+  key: string,
+  value: string,
+  description: string,
+  updatedBy: string,
+  now: string
+): void {
+  db.prepare(`
+    INSERT INTO Settings (setting_key, setting_value, value_type, description, updated_by, updated_at)
+    VALUES (?, ?, 'STRING', ?, ?, ?)
+    ON CONFLICT(setting_key) DO UPDATE SET
+      setting_value = excluded.setting_value,
+      updated_by = excluded.updated_by,
+      updated_at = excluded.updated_at
+  `).run(key, value, description, updatedBy, now);
+}
+
+function validateBrandingDataUrl(val: unknown, label: string): string {
+  if (val === null || val === undefined || val === '') return '';
+  const str = String(val).trim();
+  if (!str) return '';
+  if (str.length > 48000) {
+    throw new Error(`VALIDATION: ${label} image exceeds maximum allowed size.`);
+  }
+  if (!/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(str)) {
+    throw new Error(`VALIDATION: ${label} must be a valid PNG, JPEG, or WebP data URL.`);
+  }
+  return str;
+}
+
+function readCollegeBranding(db: DatabaseSync, collegeId: string) {
+  const logoKey = `college_branding_logo_${collegeId}`;
+  const ctrlKey = `college_branding_ctrl_sig_${collegeId}`;
+  const prinKey = `college_branding_prin_sig_${collegeId}`;
+  const rows = db
+    .prepare('SELECT setting_key, setting_value, updated_at FROM Settings WHERE setting_key IN (?, ?, ?)')
+    .all(logoKey, ctrlKey, prinKey) as Array<{ setting_key: string; setting_value: string; updated_at: string }>;
+  const map = new Map(rows.map((r) => [r.setting_key, r]));
+  let updatedAt: string | null = null;
+  for (const r of rows) {
+    if (r.updated_at && (!updatedAt || r.updated_at > updatedAt)) updatedAt = r.updated_at;
+  }
+  return {
+    college_id: collegeId,
+    logo_data_url: map.get(logoKey)?.setting_value || null,
+    controller_signature_data_url: map.get(ctrlKey)?.setting_value || null,
+    principal_signature_data_url: map.get(prinKey)?.setting_value || null,
+    updated_at: updatedAt,
+  };
+}
+
 function writeNotification(
   db: DatabaseSync,
   params: {
@@ -3866,6 +3918,80 @@ export function handleLocalSqliteAction(
     }
 
     // ==================== STAGE 4: COLLEGE CONTROLLER ====================
+    case 'controller.branding.get': {
+      const auth = requireSession(db, token, ['COLLEGE_CONTROLLER', 'SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON']);
+      const collegeId = enforceCollegeScope(
+        auth.sanitized,
+        payload.college_id ? String(payload.college_id) : null
+      );
+      if (!collegeId) {
+        throw new Error('VALIDATION: College ID is required.');
+      }
+      return readCollegeBranding(db, collegeId);
+    }
+
+    case 'controller.branding.save': {
+      const auth = requireSession(db, token, ['COLLEGE_CONTROLLER', 'SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON']);
+      const collegeId = enforceCollegeScope(
+        auth.sanitized,
+        payload.college_id ? String(payload.college_id) : null
+      );
+      if (!collegeId) {
+        throw new Error('VALIDATION: College ID is required.');
+      }
+      const now = new Date().toISOString();
+      if (payload.logo_data_url !== undefined) {
+        const cleanLogo = validateBrandingDataUrl(payload.logo_data_url, 'College logo');
+        upsertSettingValue(
+          db,
+          `college_branding_logo_${collegeId}`,
+          cleanLogo,
+          `Official college logo for DMC header (${collegeId})`,
+          String(auth.sanitized.user_id),
+          now
+        );
+      }
+      if (payload.controller_signature_data_url !== undefined) {
+        const cleanCtrl = validateBrandingDataUrl(
+          payload.controller_signature_data_url,
+          'Controller signature'
+        );
+        upsertSettingValue(
+          db,
+          `college_branding_ctrl_sig_${collegeId}`,
+          cleanCtrl,
+          `Electronic Controller of Examinations signature (${collegeId})`,
+          String(auth.sanitized.user_id),
+          now
+        );
+      }
+      if (payload.principal_signature_data_url !== undefined) {
+        const cleanPrin = validateBrandingDataUrl(
+          payload.principal_signature_data_url,
+          'Principal signature'
+        );
+        upsertSettingValue(
+          db,
+          `college_branding_prin_sig_${collegeId}`,
+          cleanPrin,
+          `Electronic Principal signature (${collegeId})`,
+          String(auth.sanitized.user_id),
+          now
+        );
+      }
+      writeAudit(
+        db,
+        auth.sanitized,
+        'COLLEGE_BRANDING_UPDATED',
+        'Colleges',
+        collegeId,
+        'Updated official college DMC logo and/or electronic signatures',
+        ipHash,
+        { college_id: collegeId }
+      );
+      return readCollegeBranding(db, collegeId);
+    }
+
     case 'controller.profile': {
       const auth = requireSession(db, token, ['COLLEGE_CONTROLLER', 'SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON']);
       const collegeId = enforceCollegeScope(
@@ -6431,6 +6557,14 @@ export function handleLocalSqliteAction(
           tehsil: String(c.tehsil || 'Sargodha'),
         })),
       };
+    }
+
+    case 'public.results.branding': {
+      const collegeId = String(payload.college_id || '').trim();
+      if (!collegeId) {
+        throw new Error('VALIDATION: College ID is required.');
+      }
+      return readCollegeBranding(db, collegeId);
     }
 
     case 'public.results.lookup': {

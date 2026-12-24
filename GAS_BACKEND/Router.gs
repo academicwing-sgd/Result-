@@ -6,7 +6,7 @@ function doGet() {
   return jsonResponse_({
     ok: true,
     service: 'HED Sargodha Examination & Result Management GAS Backend',
-    version: '2026-12-21-batch-cache',
+    version: '2026-12-24-college-branding',
     worksheetsConfigured: Object.keys(SHEET_SCHEMAS).length,
     timestamp: new Date().toISOString()
   });
@@ -287,6 +287,15 @@ function doPost(e) {
         break;
       case 'public.results.lookup':
         result = ReportService.lookupPublicResult(payload, ipHash);
+        break;
+      case 'public.results.branding':
+        result = ControllerService.getPublicBranding(payload);
+        break;
+      case 'controller.branding.get':
+        result = ControllerService.getBranding(token, payload);
+        break;
+      case 'controller.branding.save':
+        result = ControllerService.saveBranding(token, payload, ipHash);
         break;
       case 'system.gasStatus': {
         Security.requireSession(token, ['SYSTEM_ADMIN']);

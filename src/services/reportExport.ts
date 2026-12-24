@@ -1,6 +1,7 @@
 import type { jsPDF as JsPdfType } from 'jspdf';
 import type {
   AnalyticsStudentResultRow,
+  CollegeBrandingAssets,
   CollegeConsolidationReport,
   ComprehensiveAnalyticsReport,
   DistrictAnalyticsReport,
@@ -1889,12 +1890,101 @@ export function groupStudentDmcCards(rows: AnalyticsStudentResultRow[]): Student
   });
 }
 
+interface PreparedPdfImage {
+  dataUrl: string;
+  format: 'PNG' | 'JPEG';
+  width: number;
+  height: number;
+}
+
+async function preparePdfImage(dataUrl: string | null | undefined): Promise<PreparedPdfImage | null> {
+  if (!dataUrl || typeof dataUrl !== 'string') return null;
+  const trimmed = dataUrl.trim();
+  if (!trimmed.startsWith('data:image/')) return null;
+
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      const w = img.naturalWidth || img.width || 1;
+      const h = img.naturalHeight || img.height || 1;
+      const isJpeg = trimmed.startsWith('data:image/jpeg') || trimmed.startsWith('data:image/jpg');
+      const isPng = trimmed.startsWith('data:image/png');
+      if (isPng || isJpeg) {
+        resolve({ dataUrl: trimmed, format: isJpeg ? 'JPEG' : 'PNG', width: w, height: h });
+        return;
+      }
+      // Convert WebP or other raster formats to PNG so jsPDF always renders reliably
+      try {
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(null);
+          return;
+        }
+        ctx.clearRect(0, 0, w, h);
+        ctx.drawImage(img, 0, 0, w, h);
+        resolve({ dataUrl: canvas.toDataURL('image/png'), format: 'PNG', width: w, height: h });
+      } catch {
+        resolve(null);
+      }
+    };
+    img.onerror = () => resolve(null);
+    img.src = trimmed;
+  });
+}
+
+function fitImageDimensions(
+  img: PreparedPdfImage,
+  maxW: number,
+  maxH: number
+): { w: number; h: number } {
+  const scale = Math.min(maxW / Math.max(1, img.width), maxH / Math.max(1, img.height));
+  return {
+    w: Math.max(1, img.width * scale),
+    h: Math.max(1, img.height * scale),
+  };
+}
+
 export async function exportStudentDmcsPdf(
   cards: StudentDmcCard[],
-  options: { issuedDate?: string; preparedBy?: string; batchLabel?: string; originUrl?: string } = {}
+  options: {
+    issuedDate?: string;
+    preparedBy?: string;
+    batchLabel?: string;
+    originUrl?: string;
+    brandingByCollege?: Record<string, CollegeBrandingAssets>;
+  } = {}
 ): Promise<void> {
   if (cards.length === 0) return;
   const [{ jsPDF, autoTable }, qrMod] = await Promise.all([loadPdfDeps(), loadQrModule()]);
+
+  // Pre-decode unique college branding assets once per batch export
+  const preparedBrandingMap = new Map<
+    string,
+    {
+      logo: PreparedPdfImage | null;
+      ctrlSig: PreparedPdfImage | null;
+      prinSig: PreparedPdfImage | null;
+    }
+  >();
+  if (options.brandingByCollege) {
+    const uniqueCollegeIds = Array.from(new Set(cards.map((c) => c.college_id).filter(Boolean)));
+    await Promise.all(
+      uniqueCollegeIds.map(async (cid) => {
+        const assets = options.brandingByCollege?.[cid];
+        if (!assets) return;
+        const [logo, ctrlSig, prinSig] = await Promise.all([
+          preparePdfImage(assets.logo_data_url),
+          preparePdfImage(assets.controller_signature_data_url),
+          preparePdfImage(assets.principal_signature_data_url),
+        ]);
+        preparedBrandingMap.set(cid, { logo, ctrlSig, prinSig });
+      })
+    );
+  }
+
   const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'a4' });
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
@@ -1906,6 +1996,7 @@ export async function exportStudentDmcsPdf(
 
   for (let idx = 0; idx < cards.length; idx++) {
     const card = cards[idx];
+    const collegeBranding = preparedBrandingMap.get(card.college_id);
     if (idx > 0) {
       doc.addPage();
     }
@@ -1976,7 +2067,38 @@ export async function exportStudentDmcsPdf(
     doc.setFillColor(21, 128, 61);
     doc.rect(25.5, headerTop + headerH + 2.2, pageWidth - 51, 3.2, 'F');
 
-    drawInstitutionalCrest(doc, 65, headerTop + headerH / 2 + 1, 24);
+    const crestCx = 65;
+    const crestCy = headerTop + headerH / 2 + 1;
+    let customLogoDrawn = false;
+    if (collegeBranding?.logo) {
+      try {
+        // White circular medallion with gold & emerald institutional rings
+        doc.setFillColor(255, 255, 255);
+        doc.setDrawColor(197, 155, 39);
+        doc.setLineWidth(1.6);
+        doc.circle(crestCx, crestCy, 23.5, 'FD');
+        doc.setDrawColor(21, 128, 61);
+        doc.setLineWidth(0.6);
+        doc.circle(crestCx, crestCy, 20.8, 'S');
+        const fit = fitImageDimensions(collegeBranding.logo, 34, 34);
+        doc.addImage(
+          collegeBranding.logo.dataUrl,
+          collegeBranding.logo.format,
+          crestCx - fit.w / 2,
+          crestCy - fit.h / 2,
+          fit.w,
+          fit.h,
+          undefined,
+          'FAST'
+        );
+        customLogoDrawn = true;
+      } catch {
+        customLogoDrawn = false;
+      }
+    }
+    if (!customLogoDrawn) {
+      drawInstitutionalCrest(doc, crestCx, crestCy, 24);
+    }
 
     // Reference Stamp Box (right side of header)
     const refBoxW = 92;
@@ -2427,16 +2549,35 @@ export async function exportStudentDmcsPdf(
       {
         title: 'Controller of Examinations',
         subtitle: 'College Examination Cell',
+        image: collegeBranding?.ctrlSig || null,
       },
       {
         title: 'Principal Signature & Stamp',
         subtitle: 'Official Seal Required',
+        image: collegeBranding?.prinSig || null,
       },
     ];
 
     sigs.forEach((sig, sIdx) => {
       const colLeft = marginX + sIdx * colW;
       const centerX = colLeft + colW / 2;
+      if (sig.image) {
+        try {
+          const fit = fitImageDimensions(sig.image, 124, 34);
+          doc.addImage(
+            sig.image.dataUrl,
+            sig.image.format,
+            centerX - fit.w / 2,
+            sigY - 2.5 - fit.h,
+            fit.w,
+            fit.h,
+            undefined,
+            'FAST'
+          );
+        } catch {
+          // Leave signature line blank if image fails to render
+        }
+      }
       doc.setDrawColor(71, 85, 105);
       doc.setLineWidth(0.75);
       doc.line(colLeft + 34, sigY, colLeft + colW - 34, sigY);

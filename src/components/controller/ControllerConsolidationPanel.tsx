@@ -17,6 +17,8 @@ import {
   X,
 } from 'lucide-react';
 import { apiClient } from '../../services/apiClient';
+import type { CollegeBrandingAssets } from '../../types/domain';
+import { readCachedCollegeBranding } from '../../utils/brandingImages';
 import { VirtualTableBody } from '../common/VirtualTable';
 import {
   buildCollegeConsolidationPdfBlobUrl,
@@ -327,9 +329,20 @@ export function ControllerConsolidationPanel() {
     if (cards.length === 0 || !report?.exam) return;
     setDmcExporting(true);
     try {
+      const brandingByCollege: Record<string, CollegeBrandingAssets> = {};
+      const collegeId = cards[0].college_id;
+      if (collegeId) {
+        try {
+          brandingByCollege[collegeId] = await apiClient.getControllerBranding(collegeId);
+        } catch {
+          const cached = readCachedCollegeBranding(collegeId);
+          if (cached) brandingByCollege[collegeId] = cached;
+        }
+      }
       await exportStudentDmcsPdf(cards, {
         issuedDate: reportDate,
         batchLabel: dmcClassFilter || report.exam.exam_code || 'College',
+        brandingByCollege,
       });
       apiClient
         .logReportExport({

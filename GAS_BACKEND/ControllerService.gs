@@ -1683,5 +1683,144 @@ const ControllerService = {
       ipHash
     );
     return summary;
+  },
+
+  validateBrandingDataUrl_: function (val, label) {
+    if (val === null || val === undefined || val === '') return '';
+    const str = String(val).trim();
+    if (!str) return '';
+    if (str.length > 48000) {
+      throw new Error('VALIDATION: ' + label + ' image exceeds maximum allowed size.');
+    }
+    if (!/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+\/=]+$/.test(str)) {
+      throw new Error('VALIDATION: ' + label + ' must be a valid PNG, JPEG, or WebP data URL.');
+    }
+    return str;
+  },
+
+  upsertSetting_: function (key, value, description, userId, now) {
+    const existing = SheetRepository.readAll('Settings').find(function (s) {
+      return String(s.setting_key) === key;
+    });
+    if (existing) {
+      SheetRepository.updateRowByKey('Settings', 'setting_key', key, {
+        setting_value: value,
+        updated_by: userId,
+        updated_at: now
+      });
+    } else {
+      SheetRepository.appendRow('Settings', {
+        setting_key: key,
+        setting_value: value,
+        value_type: 'STRING',
+        description: description,
+        updated_by: userId,
+        updated_at: now
+      });
+    }
+  },
+
+  readBrandingForCollege_: function (collegeId) {
+    const cid = String(collegeId || '').trim();
+    if (!cid) {
+      return {
+        college_id: '',
+        logo_data_url: null,
+        controller_signature_data_url: null,
+        principal_signature_data_url: null,
+        updated_at: null
+      };
+    }
+    const logoKey = 'college_branding_logo_' + cid;
+    const ctrlKey = 'college_branding_ctrl_sig_' + cid;
+    const prinKey = 'college_branding_prin_sig_' + cid;
+    const rows = SheetRepository.readAll('Settings');
+    const map = {};
+    let updatedAt = null;
+    rows.forEach(function (r) {
+      const k = String(r.setting_key || '');
+      if (k === logoKey || k === ctrlKey || k === prinKey) {
+        map[k] = String(r.setting_value || '');
+        if (r.updated_at && (!updatedAt || String(r.updated_at) > updatedAt)) {
+          updatedAt = String(r.updated_at);
+        }
+      }
+    });
+    return {
+      college_id: cid,
+      logo_data_url: map[logoKey] || null,
+      controller_signature_data_url: map[ctrlKey] || null,
+      principal_signature_data_url: map[prinKey] || null,
+      updated_at: updatedAt
+    };
+  },
+
+  getBranding: function (token, payload) {
+    const auth = Security.requireSession(token, ['COLLEGE_CONTROLLER', 'SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON']);
+    const collegeId = Security.enforceCollegeScope(auth.user, payload && payload.college_id);
+    if (!collegeId) throw new Error('VALIDATION: College ID is required.');
+    return this.readBrandingForCollege_(collegeId);
+  },
+
+  getPublicBranding: function (payload) {
+    const collegeId = String((payload && payload.college_id) || '').trim();
+    if (!collegeId) throw new Error('VALIDATION: College ID is required.');
+    const self = this;
+    return SheetRepository.cachedPayload('PUB_BRAND', [collegeId], ['Settings'], 120, function () {
+      return self.readBrandingForCollege_(collegeId);
+    });
+  },
+
+  saveBranding: function (token, payload, ipHash) {
+    const auth = Security.requireSession(token, ['COLLEGE_CONTROLLER', 'SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON']);
+    const p = payload || {};
+    const collegeId = Security.enforceCollegeScope(auth.user, p.college_id);
+    if (!collegeId) throw new Error('VALIDATION: College ID is required.');
+
+    const now = new Date().toISOString();
+    const self = this;
+    SheetRepository.withLock(function () {
+      if (p.logo_data_url !== undefined) {
+        const cleanLogo = self.validateBrandingDataUrl_(p.logo_data_url, 'College logo');
+        self.upsertSetting_(
+          'college_branding_logo_' + collegeId,
+          cleanLogo,
+          'Official college logo for DMC header (' + collegeId + ')',
+          String(auth.user.user_id),
+          now
+        );
+      }
+      if (p.controller_signature_data_url !== undefined) {
+        const cleanCtrl = self.validateBrandingDataUrl_(p.controller_signature_data_url, 'Controller signature');
+        self.upsertSetting_(
+          'college_branding_ctrl_sig_' + collegeId,
+          cleanCtrl,
+          'Electronic Controller of Examinations signature (' + collegeId + ')',
+          String(auth.user.user_id),
+          now
+        );
+      }
+      if (p.principal_signature_data_url !== undefined) {
+        const cleanPrin = self.validateBrandingDataUrl_(p.principal_signature_data_url, 'Principal signature');
+        self.upsertSetting_(
+          'college_branding_prin_sig_' + collegeId,
+          cleanPrin,
+          'Electronic Principal signature (' + collegeId + ')',
+          String(auth.user.user_id),
+          now
+        );
+      }
+    });
+
+    AuditNotificationService.log(
+      auth.user,
+      'COLLEGE_BRANDING_UPDATED',
+      'Colleges',
+      String(collegeId),
+      'Updated official college DMC logo and/or electronic signatures',
+      { college_id: String(collegeId) },
+      ipHash
+    );
+    return this.readBrandingForCollege_(collegeId);
   }
 };

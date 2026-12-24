@@ -6,6 +6,7 @@ import type {
   BackupRestoreResult,
   BootstrapStatus,
   ClassRecord,
+  CollegeBrandingAssets,
   CollegeConsolidationReport,
   CollegeProfileResponse,
   CollegeRecord,
@@ -242,6 +243,10 @@ const MUTATION_INVALIDATION_RULES: Array<{ match: string; invalidate: string[] }
     ],
   },
   {
+    match: '/api/controller/branding',
+    invalidate: ['/api/controller/branding', '/api/public/results/branding'],
+  },
+  {
     match: '/api/controller/teachers',
     invalidate: ['/api/controller/teachers', '/api/dashboard/summary', '/api/audit-logs'],
   },
@@ -348,6 +353,7 @@ function getCacheTtlMs(url: string): number {
   if (url.startsWith('/api/sessions/')) return 0;
   if (url.startsWith('/api/system/gas-status')) return 0;
   if (url.startsWith('/api/public/results/')) return 0;
+  if (url.startsWith('/api/controller/branding')) return 120_000;
   if (
     url.startsWith('/api/colleges') ||
     url.startsWith('/api/classes') ||
@@ -1010,6 +1016,23 @@ export const apiClient = {
     return requestJson<CollegeProfileResponse>(`/api/controller/profile${q}`);
   },
 
+  getControllerBranding(collegeId?: string): Promise<CollegeBrandingAssets> {
+    const q = collegeId ? `?college_id=${encodeURIComponent(collegeId)}` : '';
+    return requestJson<CollegeBrandingAssets>(`/api/controller/branding${q}`);
+  },
+
+  saveControllerBranding(payload: {
+    college_id?: string;
+    logo_data_url?: string | null;
+    controller_signature_data_url?: string | null;
+    principal_signature_data_url?: string | null;
+  }): Promise<CollegeBrandingAssets> {
+    return requestJson<CollegeBrandingAssets>('/api/controller/branding', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
   listCollegeTeachers(collegeId?: string): Promise<ControllerTeacherRecord[]> {
     const q = collegeId ? `?college_id=${encodeURIComponent(collegeId)}` : '';
     return requestJson<ControllerTeacherRecord[]>(`/api/controller/teachers${q}`);
@@ -1451,6 +1474,12 @@ export const apiClient = {
 
   getPublicResultsMeta(): Promise<PublicResultMetaResponse> {
     return requestJson<PublicResultMetaResponse>('/api/public/results/meta');
+  },
+
+  getPublicCollegeBranding(collegeId: string): Promise<CollegeBrandingAssets> {
+    return requestJson<CollegeBrandingAssets>(
+      `/api/public/results/branding?college_id=${encodeURIComponent(collegeId)}`
+    );
   },
 
   lookupPublicStudentResult(params: {

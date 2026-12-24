@@ -472,6 +472,14 @@ export interface CollegeProfileResponse {
   active_academic_session: string;
 }
 
+export interface CollegeBrandingAssets {
+  college_id: string;
+  logo_data_url: string | null;
+  controller_signature_data_url: string | null;
+  principal_signature_data_url: string | null;
+  updated_at: string | null;
+}
+
 export interface ControllerTeacherAssignmentSummary {
   assignment_id: string;
   subject_id: string;

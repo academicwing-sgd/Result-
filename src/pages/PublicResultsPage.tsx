@@ -27,9 +27,11 @@ import {
   exportStudentMarksheetExcel,
 } from '../services/certificateHallExport';
 import type {
+  CollegeBrandingAssets,
   PublicResultMetaResponse,
   PublicStudentResultLookupResponse,
 } from '../types/domain';
+import { readCachedCollegeBranding } from '../utils/brandingImages';
 import { GovtFooter } from '../components/layout/GovtFooter';
 
 interface PublicResultsPageProps {
@@ -230,8 +232,20 @@ export function PublicResultsPage({ onBackToLogin }: PublicResultsPageProps) {
     if (!resultCard) return;
     setDownloadingPdf(true);
     try {
+      const brandingByCollege: Record<string, CollegeBrandingAssets> = {};
+      if (resultCard.college_id) {
+        try {
+          brandingByCollege[resultCard.college_id] = await apiClient.getPublicCollegeBranding(
+            resultCard.college_id
+          );
+        } catch {
+          const cached = readCachedCollegeBranding(resultCard.college_id);
+          if (cached) brandingByCollege[resultCard.college_id] = cached;
+        }
+      }
       await exportStudentDmcsPdf([resultCard], {
         batchLabel: `Roll-${resultCard.roll_no}`,
+        brandingByCollege,
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to download DMC PDF.');

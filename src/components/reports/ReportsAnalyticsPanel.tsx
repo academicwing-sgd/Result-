@@ -30,8 +30,10 @@ import type {
   AnalyticsReportFilterInput,
   AnalyticsSubjectPerformanceRow,
   AuthUser,
+  CollegeBrandingAssets,
   ComprehensiveAnalyticsReport,
 } from '../../types/domain';
+import { readCachedCollegeBranding } from '../../utils/brandingImages';
 import { DonutPieChart, HorizontalBarChart, YearComparisonChart } from './ReportCharts';
 import { StudentProgressPanel } from './StudentProgressPanel';
 
@@ -172,9 +174,28 @@ export function ReportsAnalyticsPanel({ user }: ReportsAnalyticsPanelProps) {
     if (cards.length === 0 || !report) return;
     setDmcExporting(true);
     try {
+      const brandingByCollege: Record<string, CollegeBrandingAssets> = {};
+      const uniqueCollegeIds = Array.from(new Set(cards.map((c) => c.college_id).filter(Boolean)));
+      const canUseControllerBranding =
+        user.role === 'COLLEGE_CONTROLLER' ||
+        user.role === 'SYSTEM_ADMIN' ||
+        user.role === 'DISTRICT_FOCAL_PERSON';
+      await Promise.allSettled(
+        uniqueCollegeIds.map(async (cid) => {
+          try {
+            brandingByCollege[cid] = canUseControllerBranding
+              ? await apiClient.getControllerBranding(cid)
+              : await apiClient.getPublicCollegeBranding(cid);
+          } catch {
+            const cached = readCachedCollegeBranding(cid);
+            if (cached) brandingByCollege[cid] = cached;
+          }
+        })
+      );
       await exportStudentDmcsPdf(cards, {
         preparedBy: user.full_name,
         batchLabel: report.selected_exam?.exam_code || 'Filtered',
+        brandingByCollege,
       });
       apiClient
         .logReportExport({

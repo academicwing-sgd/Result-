@@ -35,6 +35,9 @@ const STATIC_ROUTE_ACTION_MAP: Record<string, string> = {
   'GET /api/system/gas-status': 'system.gasStatus',
   'POST /api/system/bootstrap-sheets': 'system.bootstrapSheets',
   'GET /api/controller/profile': 'controller.profile',
+  'GET /api/controller/branding': 'controller.branding.get',
+  'PUT /api/controller/branding': 'controller.branding.save',
+  'GET /api/public/results/branding': 'public.results.branding',
   'GET /api/controller/teachers': 'controller.teachers.list',
   'GET /api/controller/assignments': 'controller.assignments.list',
   'POST /api/controller/assignments': 'controller.assignments.create',
@@ -345,6 +348,16 @@ export default {
           cacheTtlSeconds = 90;
           cacheSwrSeconds = 300;
         }
+      } else if (action === 'public.results.branding') {
+        const college = String(bodyPayload.college_id || '').trim();
+        if (college) {
+          const qp = new URLSearchParams({ college });
+          cacheKey = new Request(`${url.origin}/__edge-cache/public-branding?${qp.toString()}`, {
+            method: 'GET',
+          });
+          cacheTtlSeconds = 120;
+          cacheSwrSeconds = 600;
+        }
       }
     }
 
@@ -437,6 +450,18 @@ export default {
         method: 'GET',
       });
       await edgeCache.delete(bootstrapCacheKey);
+    }
+
+    if (action === 'controller.branding.save' && edgeCache && proxied.ok) {
+      const college = String(bodyPayload.college_id || '').trim();
+      if (college) {
+        const qp = new URLSearchParams({ college });
+        await edgeCache.delete(
+          new Request(`${url.origin}/__edge-cache/public-branding?${qp.toString()}`, {
+            method: 'GET',
+          })
+        );
+      }
     }
 
     if (action === 'forms.getFile' && proxied.ok) {

@@ -238,6 +238,26 @@ export async function createApp(options: { attachFrontend?: boolean } = {}) {
     }
   });
 
+  app.get('/api/public/results/branding', async (req: Request, res: Response) => {
+    const ipHash = hashIpAddress(req);
+    if (!checkRateLimit(`public-branding:${ipHash}`, 90, 5 * 60 * 1000)) {
+      res.status(429).json({ ok: false, error: 'Too many requests. Please wait a moment.' });
+      return;
+    }
+    try {
+      const data = await dispatchAction(
+        'public.results.branding',
+        { college_id: req.query.college_id ? String(req.query.college_id) : '' },
+        null,
+        ipHash
+      );
+      res.json({ ok: true, data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to load college branding';
+      res.status(mapErrorStatus(msg)).json({ ok: false, error: msg });
+    }
+  });
+
   app.get('/api/auth/bootstrap-status', async (req: Request, res: Response) => {
     try {
       if (bootstrapStatusCache && bootstrapStatusCache.expiresAt > Date.now()) {
@@ -1158,6 +1178,36 @@ export async function createApp(options: { attachFrontend?: boolean } = {}) {
       res.json({ ok: true, data });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to load college profile';
+      res.status(mapErrorStatus(msg)).json({ ok: false, error: msg });
+    }
+  });
+
+  app.get('/api/controller/branding', authenticateRequest(), controllerRoles, controllerCollegeGuard, async (req: AuthedRequest, res: Response) => {
+    try {
+      const data = await dispatchAction(
+        'controller.branding.get',
+        { college_id: req.query.college_id ? String(req.query.college_id) : '' },
+        extractBearerToken(req),
+        hashIpAddress(req)
+      );
+      res.json({ ok: true, data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to load college branding';
+      res.status(mapErrorStatus(msg)).json({ ok: false, error: msg });
+    }
+  });
+
+  app.put('/api/controller/branding', authenticateRequest(), controllerRoles, controllerCollegeGuard, async (req: AuthedRequest, res: Response) => {
+    try {
+      const data = await dispatchAction(
+        'controller.branding.save',
+        req.body || {},
+        extractBearerToken(req),
+        hashIpAddress(req)
+      );
+      res.json({ ok: true, data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to save college branding';
       res.status(mapErrorStatus(msg)).json({ ok: false, error: msg });
     }
   });
