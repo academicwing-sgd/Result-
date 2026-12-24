@@ -325,20 +325,25 @@ export function ControllerConsolidationPanel() {
     });
   }, [dmcCards, dmcClassFilter, dmcSearch]);
 
+  async function loadCollegeBrandingMap(cards: StudentDmcCard[]) {
+    const brandingByCollege: Record<string, CollegeBrandingAssets> = {};
+    const collegeId = cards[0]?.college_id;
+    if (collegeId) {
+      try {
+        brandingByCollege[collegeId] = await apiClient.getControllerBranding(collegeId);
+      } catch {
+        const cached = readCachedCollegeBranding(collegeId);
+        if (cached) brandingByCollege[collegeId] = cached;
+      }
+    }
+    return brandingByCollege;
+  }
+
   async function handlePrintDmcs(cards: StudentDmcCard[]) {
     if (cards.length === 0 || !report?.exam) return;
     setDmcExporting(true);
     try {
-      const brandingByCollege: Record<string, CollegeBrandingAssets> = {};
-      const collegeId = cards[0].college_id;
-      if (collegeId) {
-        try {
-          brandingByCollege[collegeId] = await apiClient.getControllerBranding(collegeId);
-        } catch {
-          const cached = readCachedCollegeBranding(collegeId);
-          if (cached) brandingByCollege[collegeId] = cached;
-        }
-      }
+      const brandingByCollege = await loadCollegeBrandingMap(cards);
       await exportStudentDmcsPdf(cards, {
         issuedDate: reportDate,
         batchLabel: dmcClassFilter || report.exam.exam_code || 'College',
@@ -375,6 +380,7 @@ export function ControllerConsolidationPanel() {
         setError('No compiled student marks found yet to generate the Result Gazette.');
         return;
       }
+      const brandingByCollege = await loadCollegeBrandingMap(cards);
       await exportCollegeGazettePdf(cards, {
         collegeName: report.college.college_name,
         examTitle: report.exam.exam_title,
@@ -382,6 +388,7 @@ export function ControllerConsolidationPanel() {
         academicSession: report.exam.academic_session,
         issuedDate: reportDate,
         batchLabel: dmcClassFilter || `${report.college.college_code}_${report.exam.exam_code}`,
+        brandingByCollege,
       });
       apiClient
         .logReportExport({
@@ -432,15 +439,15 @@ export function ControllerConsolidationPanel() {
           scopeLabel: dmcClassFilter ? `${dmcClassFilter}` : report.college.college_name,
         });
       });
-      await exportPositionCertificatesPdf(
-        top.map((e) => e.card),
-        {
-          issuedDate: reportDate,
-          certificateKind: 'MERIT',
-          batchLabel: dmcClassFilter || `${report.college.college_code}_Top_Positions`,
-          rankMap,
-        }
-      );
+      const topCards = top.map((e) => e.card);
+      const brandingByCollege = await loadCollegeBrandingMap(topCards);
+      await exportPositionCertificatesPdf(topCards, {
+        issuedDate: reportDate,
+        certificateKind: 'MERIT',
+        batchLabel: dmcClassFilter || `${report.college.college_code}_Top_Positions`,
+        rankMap,
+        brandingByCollege,
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to generate Position Certificates PDF.');
     } finally {

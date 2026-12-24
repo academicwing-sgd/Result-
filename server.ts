@@ -66,8 +66,25 @@ async function callGasAction(
   try {
     parsed = JSON.parse(rawText) as { ok: boolean; data?: unknown; error?: string };
   } catch {
+    const lower = rawText.toLowerCase();
+    let detail = 'Verify Web App access is set to "Anyone" and no syntax or duplicate-name errors exist in Apps Script.';
+    if (lower.includes('accounts.google.com') || lower.includes('service login') || lower.includes('sign in')) {
+      detail = 'Google returned a Sign-In page. In Apps Script Deploy → Manage deployments, set "Who has access" to "Anyone" and deploy a New version.';
+    } else if (
+      lower.includes('syntaxerror') ||
+      lower.includes('referenceerror') ||
+      lower.includes('already been declared') ||
+      lower.includes('typeerror')
+    ) {
+      const m = rawText.match(/(SyntaxError|ReferenceError|TypeError)[^<\n]{0,140}/i);
+      detail = m
+        ? `Apps Script load error: ${m[0].trim()}`
+        : 'Apps Script has a syntax or duplicate-declaration error in one of the .gs files.';
+    } else if (lower.includes('exceeded maximum execution time') || lower.includes('too many times')) {
+      detail = 'Google Apps Script hit a temporary quota or timeout limit. Please retry in a moment.';
+    }
     throw new Error(
-      `GAS_GATEWAY_ERROR: Google Apps Script returned HTTP ${response.status} non-JSON response. Verify Web App deployment permissions.`
+      `GAS_GATEWAY_ERROR: Google Apps Script returned HTTP ${response.status} non-JSON response. ${detail}`
     );
   }
 

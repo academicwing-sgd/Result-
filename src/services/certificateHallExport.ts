@@ -1,14 +1,17 @@
-import type { StudentRecord } from '../types/domain';
+import type { CollegeBrandingAssets, StudentRecord } from '../types/domain';
 import {
   buildDmcReferenceCode,
   computeDivisionLabel,
   computeSubjectGrade,
+  drawCollegeLogoMedallion,
   drawCornerBrackets,
   drawInstitutionalCrest,
+  fitImageDimensions,
   loadPdfDeps,
   loadQrModule,
   loadXlsx,
   marksToWords,
+  prepareBrandingMap,
   type StudentDmcCard,
 } from './reportExport';
 
@@ -187,11 +190,12 @@ export interface CertificatePdfOptions {
   batchLabel?: string;
   certificateKind?: 'MERIT' | 'ACHIEVEMENT';
   rankMap?: Map<string, { rank: number; scopeLabel: string }>;
+  brandingByCollege?: Record<string, CollegeBrandingAssets>;
 }
 
 /**
  * Generates formal landscape A4 Certificates of Merit / Distinction / Achievement
- * with triple engraved border, vector crest, QR deep-link verification, and
+ * with triple engraved border, college logo or vector crest, QR deep-link verification, and
  * strictly two signature lines: Controller of Examinations & Principal.
  */
 export async function exportPositionCertificatesPdf(
@@ -200,6 +204,7 @@ export async function exportPositionCertificatesPdf(
 ): Promise<void> {
   if (cards.length === 0) return;
   const [{ jsPDF }, qrMod] = await Promise.all([loadPdfDeps(), loadQrModule()]);
+  const preparedBrandingMap = await prepareBrandingMap(cards, options.brandingByCollege);
   const doc = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'a4' });
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
@@ -208,6 +213,7 @@ export async function exportPositionCertificatesPdf(
 
   for (let idx = 0; idx < cards.length; idx++) {
     const card = cards[idx];
+    const collegeBranding = preparedBrandingMap.get(card.college_id);
     if (idx > 0) doc.addPage();
 
     const certRef = buildDmcReferenceCode(card);
@@ -264,7 +270,12 @@ export async function exportPositionCertificatesPdf(
     }
 
     // Top crest & department headings
-    drawInstitutionalCrest(doc, pageWidth / 2, 86, 27);
+    const certLogoDrawn = collegeBranding?.logo
+      ? drawCollegeLogoMedallion(doc, pageWidth / 2, 86, 27, collegeBranding.logo)
+      : false;
+    if (!certLogoDrawn) {
+      drawInstitutionalCrest(doc, pageWidth / 2, 86, 27);
+    }
 
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8.5);
@@ -408,9 +419,36 @@ export async function exportPositionCertificatesPdf(
     const leftSigCenter = pageWidth * 0.36;
     const rightSigCenter = pageWidth * 0.72;
     [
-      { cx: leftSigCenter, title: 'Controller of Examinations', sub: 'College Examination Cell' },
-      { cx: rightSigCenter, title: 'Principal Signature & Stamp', sub: 'Official Seal Required' },
+      {
+        cx: leftSigCenter,
+        title: 'Controller of Examinations',
+        sub: 'College Examination Cell',
+        image: collegeBranding?.ctrlSig || null,
+      },
+      {
+        cx: rightSigCenter,
+        title: 'Principal Signature & Stamp',
+        sub: 'Official Seal Required',
+        image: collegeBranding?.prinSig || null,
+      },
     ].forEach((sig) => {
+      if (sig.image) {
+        try {
+          const fit = fitImageDimensions(sig.image, 136, 38);
+          doc.addImage(
+            sig.image.dataUrl,
+            sig.image.format,
+            sig.cx - fit.w / 2,
+            sigY - 3 - fit.h,
+            fit.w,
+            fit.h,
+            undefined,
+            'FAST'
+          );
+        } catch {
+          // Leave blank signature line if rendering fails
+        }
+      }
       doc.setDrawColor(71, 85, 105);
       doc.setLineWidth(0.8);
       doc.line(sig.cx - 88, sigY, sig.cx + 88, sigY);

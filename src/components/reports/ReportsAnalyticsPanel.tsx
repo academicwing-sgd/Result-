@@ -170,28 +170,33 @@ export function ReportsAnalyticsPanel({ user }: ReportsAnalyticsPanelProps) {
     return () => window.clearTimeout(timer);
   }, [studentViewMode, dmcCards.length]);
 
+  const loadCollegeBrandingMap = async (cards: StudentDmcCard[]) => {
+    const brandingByCollege: Record<string, CollegeBrandingAssets> = {};
+    const uniqueCollegeIds = Array.from(new Set(cards.map((c) => c.college_id).filter(Boolean)));
+    const canUseControllerBranding =
+      user.role === 'COLLEGE_CONTROLLER' ||
+      user.role === 'SYSTEM_ADMIN' ||
+      user.role === 'DISTRICT_FOCAL_PERSON';
+    await Promise.allSettled(
+      uniqueCollegeIds.map(async (cid) => {
+        try {
+          brandingByCollege[cid] = canUseControllerBranding
+            ? await apiClient.getControllerBranding(cid)
+            : await apiClient.getPublicCollegeBranding(cid);
+        } catch {
+          const cached = readCachedCollegeBranding(cid);
+          if (cached) brandingByCollege[cid] = cached;
+        }
+      })
+    );
+    return brandingByCollege;
+  };
+
   const handleExportDmcCards = async (cards: StudentDmcCard[]) => {
     if (cards.length === 0 || !report) return;
     setDmcExporting(true);
     try {
-      const brandingByCollege: Record<string, CollegeBrandingAssets> = {};
-      const uniqueCollegeIds = Array.from(new Set(cards.map((c) => c.college_id).filter(Boolean)));
-      const canUseControllerBranding =
-        user.role === 'COLLEGE_CONTROLLER' ||
-        user.role === 'SYSTEM_ADMIN' ||
-        user.role === 'DISTRICT_FOCAL_PERSON';
-      await Promise.allSettled(
-        uniqueCollegeIds.map(async (cid) => {
-          try {
-            brandingByCollege[cid] = canUseControllerBranding
-              ? await apiClient.getControllerBranding(cid)
-              : await apiClient.getPublicCollegeBranding(cid);
-          } catch {
-            const cached = readCachedCollegeBranding(cid);
-            if (cached) brandingByCollege[cid] = cached;
-          }
-        })
-      );
+      const brandingByCollege = await loadCollegeBrandingMap(cards);
       await exportStudentDmcsPdf(cards, {
         preparedBy: user.full_name,
         batchLabel: report.selected_exam?.exam_code || 'Filtered',
@@ -218,6 +223,9 @@ export function ReportsAnalyticsPanel({ user }: ReportsAnalyticsPanelProps) {
     if (dmcCards.length === 0 || !report) return;
     setDmcExporting(true);
     try {
+      const uniqueCollegeIds = Array.from(new Set(dmcCards.map((c) => c.college_id).filter(Boolean)));
+      const brandingByCollege =
+        uniqueCollegeIds.length === 1 ? await loadCollegeBrandingMap(dmcCards) : undefined;
       await exportCollegeGazettePdf(dmcCards, {
         collegeName: user.college_name || report.viewer.college_name || undefined,
         examTitle: report.selected_exam?.exam_title,
@@ -225,6 +233,7 @@ export function ReportsAnalyticsPanel({ user }: ReportsAnalyticsPanelProps) {
         academicSession: report.selected_exam?.academic_session,
         preparedBy: user.full_name,
         batchLabel: report.selected_exam?.exam_code || 'Gazette',
+        brandingByCollege,
       });
       apiClient
         .logReportExport({
@@ -271,14 +280,14 @@ export function ReportsAnalyticsPanel({ user }: ReportsAnalyticsPanelProps) {
       top.forEach((e) => {
         rankMap.set(e.card.key, { rank: e.rank, scopeLabel });
       });
-      await exportPositionCertificatesPdf(
-        top.map((e) => e.card),
-        {
-          certificateKind: 'MERIT',
-          batchLabel: report.selected_exam?.exam_code || 'Top_Positions',
-          rankMap,
-        }
-      );
+      const topCards = top.map((e) => e.card);
+      const brandingByCollege = await loadCollegeBrandingMap(topCards);
+      await exportPositionCertificatesPdf(topCards, {
+        certificateKind: 'MERIT',
+        batchLabel: report.selected_exam?.exam_code || 'Top_Positions',
+        rankMap,
+        brandingByCollege,
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to generate Position Certificates PDF.');
     } finally {

@@ -1890,11 +1890,17 @@ export function groupStudentDmcCards(rows: AnalyticsStudentResultRow[]): Student
   });
 }
 
-interface PreparedPdfImage {
+export interface PreparedPdfImage {
   dataUrl: string;
   format: 'PNG' | 'JPEG';
   width: number;
   height: number;
+}
+
+export interface PreparedCollegeBranding {
+  logo: PreparedPdfImage | null;
+  ctrlSig: PreparedPdfImage | null;
+  prinSig: PreparedPdfImage | null;
 }
 
 async function preparePdfImage(dataUrl: string | null | undefined): Promise<PreparedPdfImage | null> {
@@ -1935,7 +1941,7 @@ async function preparePdfImage(dataUrl: string | null | undefined): Promise<Prep
   });
 }
 
-function fitImageDimensions(
+export function fitImageDimensions(
   img: PreparedPdfImage,
   maxW: number,
   maxH: number
@@ -1945,6 +1951,52 @@ function fitImageDimensions(
     w: Math.max(1, img.width * scale),
     h: Math.max(1, img.height * scale),
   };
+}
+
+export async function prepareBrandingMap(
+  cards: StudentDmcCard[],
+  brandingByCollege?: Record<string, CollegeBrandingAssets>
+): Promise<Map<string, PreparedCollegeBranding>> {
+  const map = new Map<string, PreparedCollegeBranding>();
+  if (!brandingByCollege) return map;
+  const uniqueCollegeIds = Array.from(new Set(cards.map((c) => c.college_id).filter(Boolean)));
+  await Promise.all(
+    uniqueCollegeIds.map(async (cid) => {
+      const assets = brandingByCollege[cid];
+      if (!assets) return;
+      const [logo, ctrlSig, prinSig] = await Promise.all([
+        preparePdfImage(assets.logo_data_url),
+        preparePdfImage(assets.controller_signature_data_url),
+        preparePdfImage(assets.principal_signature_data_url),
+      ]);
+      map.set(cid, { logo, ctrlSig, prinSig });
+    })
+  );
+  return map;
+}
+
+export function drawCollegeLogoMedallion(
+  doc: JsPdfType,
+  cx: number,
+  cy: number,
+  radius: number,
+  logo: PreparedPdfImage
+): boolean {
+  try {
+    doc.setFillColor(255, 255, 255);
+    doc.setDrawColor(197, 155, 39);
+    doc.setLineWidth(Math.max(1.2, radius * 0.065));
+    doc.circle(cx, cy, radius, 'FD');
+    doc.setDrawColor(21, 128, 61);
+    doc.setLineWidth(Math.max(0.5, radius * 0.025));
+    doc.circle(cx, cy, radius * 0.885, 'S');
+    const maxBox = radius * 1.44;
+    const fit = fitImageDimensions(logo, maxBox, maxBox);
+    doc.addImage(logo.dataUrl, logo.format, cx - fit.w / 2, cy - fit.h / 2, fit.w, fit.h, undefined, 'FAST');
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export async function exportStudentDmcsPdf(
@@ -1961,29 +2013,7 @@ export async function exportStudentDmcsPdf(
   const [{ jsPDF, autoTable }, qrMod] = await Promise.all([loadPdfDeps(), loadQrModule()]);
 
   // Pre-decode unique college branding assets once per batch export
-  const preparedBrandingMap = new Map<
-    string,
-    {
-      logo: PreparedPdfImage | null;
-      ctrlSig: PreparedPdfImage | null;
-      prinSig: PreparedPdfImage | null;
-    }
-  >();
-  if (options.brandingByCollege) {
-    const uniqueCollegeIds = Array.from(new Set(cards.map((c) => c.college_id).filter(Boolean)));
-    await Promise.all(
-      uniqueCollegeIds.map(async (cid) => {
-        const assets = options.brandingByCollege?.[cid];
-        if (!assets) return;
-        const [logo, ctrlSig, prinSig] = await Promise.all([
-          preparePdfImage(assets.logo_data_url),
-          preparePdfImage(assets.controller_signature_data_url),
-          preparePdfImage(assets.principal_signature_data_url),
-        ]);
-        preparedBrandingMap.set(cid, { logo, ctrlSig, prinSig });
-      })
-    );
-  }
+  const preparedBrandingMap = await prepareBrandingMap(cards, options.brandingByCollege);
 
   const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'a4' });
   const pageWidth = doc.internal.pageSize.getWidth();
@@ -2069,33 +2099,9 @@ export async function exportStudentDmcsPdf(
 
     const crestCx = 65;
     const crestCy = headerTop + headerH / 2 + 1;
-    let customLogoDrawn = false;
-    if (collegeBranding?.logo) {
-      try {
-        // White circular medallion with gold & emerald institutional rings
-        doc.setFillColor(255, 255, 255);
-        doc.setDrawColor(197, 155, 39);
-        doc.setLineWidth(1.6);
-        doc.circle(crestCx, crestCy, 23.5, 'FD');
-        doc.setDrawColor(21, 128, 61);
-        doc.setLineWidth(0.6);
-        doc.circle(crestCx, crestCy, 20.8, 'S');
-        const fit = fitImageDimensions(collegeBranding.logo, 34, 34);
-        doc.addImage(
-          collegeBranding.logo.dataUrl,
-          collegeBranding.logo.format,
-          crestCx - fit.w / 2,
-          crestCy - fit.h / 2,
-          fit.w,
-          fit.h,
-          undefined,
-          'FAST'
-        );
-        customLogoDrawn = true;
-      } catch {
-        customLogoDrawn = false;
-      }
-    }
+    const customLogoDrawn = collegeBranding?.logo
+      ? drawCollegeLogoMedallion(doc, crestCx, crestCy, 23.5, collegeBranding.logo)
+      : false;
     if (!customLogoDrawn) {
       drawInstitutionalCrest(doc, crestCx, crestCy, 24);
     }
@@ -3179,6 +3185,7 @@ export interface GazetteExportOptions {
   issuedDate?: string;
   preparedBy?: string;
   batchLabel?: string;
+  brandingByCollege?: Record<string, CollegeBrandingAssets>;
 }
 
 export async function exportCollegeGazettePdf(
@@ -3187,6 +3194,13 @@ export async function exportCollegeGazettePdf(
 ): Promise<void> {
   if (cards.length === 0) return;
   const { jsPDF, autoTable } = await loadPdfDeps();
+  const uniqueCollegeIds = Array.from(new Set(cards.map((c) => c.college_id).filter(Boolean)));
+  const isSingleCollege = uniqueCollegeIds.length === 1;
+  const preparedBrandingMap = isSingleCollege
+    ? await prepareBrandingMap(cards, options.brandingByCollege)
+    : new Map<string, PreparedCollegeBranding>();
+  const singleBranding = isSingleCollege ? preparedBrandingMap.get(uniqueCollegeIds[0]) : undefined;
+
   const doc = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'a4' });
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
@@ -3202,18 +3216,23 @@ export async function exportCollegeGazettePdf(
   doc.setFillColor(21, 128, 61);
   doc.rect(0, 72, pageWidth, 4, 'F');
 
+  const logoDrawn = singleBranding?.logo
+    ? drawCollegeLogoMedallion(doc, 60, 36, 22, singleBranding.logo)
+    : false;
+  const headerTextX = logoDrawn ? 94 : 36;
+
   doc.setTextColor(255, 255, 255);
   doc.setFontSize(13.5);
-  doc.text('HIGHER EDUCATION DEPARTMENT PUNJAB · HED ACADEMIC WING, DISTRICT SARGODHA', 36, 26);
+  doc.text('HIGHER EDUCATION DEPARTMENT PUNJAB · HED ACADEMIC WING, DISTRICT SARGODHA', headerTextX, 26);
   doc.setFontSize(11);
-  doc.text(`Official Result Gazette & Merit Honor Roll — ${collegeDisplay}`, 36, 45);
+  doc.text(`Official Result Gazette & Merit Honor Roll — ${collegeDisplay}`, headerTextX, 45);
   doc.setFontSize(8.5);
   doc.setTextColor(226, 232, 240);
   doc.text(
     `Examination: ${examDisplay}${options.examCode ? ` (${options.examCode})` : ''}${
       sessionDisplay ? ` · Session ${sessionDisplay}` : ''
     } · Published: ${dateDisplay}`,
-    36,
+    headerTextX,
     62
   );
 
@@ -3375,16 +3394,43 @@ export async function exportCollegeGazettePdf(
 
   const colW = (pageWidth - 96) / 3;
   [
-    options.preparedBy ? `Prepared By: ${options.preparedBy}` : 'Prepared By (Examination Clerk)',
-    'College Controller of Examinations',
-    'Principal Signature & Official Stamp',
-  ].forEach((lbl, idx) => {
+    {
+      label: options.preparedBy ? `Prepared By: ${options.preparedBy}` : 'Prepared By (Examination Clerk)',
+      image: null as PreparedPdfImage | null,
+    },
+    {
+      label: 'College Controller of Examinations',
+      image: singleBranding?.ctrlSig || null,
+    },
+    {
+      label: 'Principal Signature & Official Stamp',
+      image: singleBranding?.prinSig || null,
+    },
+  ].forEach((sig, idx) => {
     const x = 48 + idx * colW;
+    const lineW = colW - 24;
+    if (sig.image) {
+      try {
+        const fit = fitImageDimensions(sig.image, Math.min(130, lineW - 12), 29);
+        doc.addImage(
+          sig.image.dataUrl,
+          sig.image.format,
+          x + (lineW - fit.w) / 2,
+          sigY + 35.5 - fit.h,
+          fit.w,
+          fit.h,
+          undefined,
+          'FAST'
+        );
+      } catch {
+        // Leave blank signature line if rendering fails
+      }
+    }
     doc.setDrawColor(100, 116, 139);
-    doc.line(x, sigY + 38, x + colW - 24, sigY + 38);
+    doc.line(x, sigY + 38, x + lineW, sigY + 38);
     doc.setFontSize(8);
     doc.setTextColor(51, 65, 85);
-    doc.text(lbl, x, sigY + 51);
+    doc.text(sig.label, x, sigY + 51);
   });
 
   const pageCount = doc.getNumberOfPages();
