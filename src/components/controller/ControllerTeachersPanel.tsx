@@ -21,10 +21,13 @@ import {
 } from '../../utils/collegeSubjectsFilter';
 import {
   analyzeClassDuplicates,
+  buildClassMergeModel,
   filterClassesForCollege,
   findSimilarClassAssignmentWarning,
   OFFERED_CLASSES_EVENT,
+  readCollegeClassMergePrefs,
   readCollegeOfferedClassIds,
+  type CollegeClassMergePrefs,
 } from '../../utils/collegeClassesFilter';
 import { BulkImportTeachersModal } from './BulkImportTeachersModal';
 import type {
@@ -175,13 +178,18 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
   const [offeredClassIds, setOfferedClassIds] = useState<string[] | null>(() =>
     readCollegeOfferedClassIds(currentUser.college_id)
   );
+  const [classMergePrefs, setClassMergePrefs] = useState<CollegeClassMergePrefs>(() =>
+    readCollegeClassMergePrefs(currentUser.college_id)
+  );
 
   useEffect(() => {
     setOfferedClassIds(readCollegeOfferedClassIds(currentUser.college_id));
+    setClassMergePrefs(readCollegeClassMergePrefs(currentUser.college_id));
     const onClassChange = (evt: Event) => {
       const detail = (evt as CustomEvent<{ collegeId?: string }>).detail;
       if (!detail?.collegeId || detail.collegeId === currentUser.college_id) {
         setOfferedClassIds(readCollegeOfferedClassIds(currentUser.college_id));
+        setClassMergePrefs(readCollegeClassMergePrefs(currentUser.college_id));
       }
     };
     window.addEventListener(OFFERED_CLASSES_EVENT, onClassChange);
@@ -196,6 +204,11 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
     return map;
   }, [assignments]);
 
+  const classMergeModel = useMemo(
+    () => buildClassMergeModel(classes, classMergePrefs, assignmentCountByClassId),
+    [classes, classMergePrefs, assignmentCountByClassId]
+  );
+
   const assignableClasses = useMemo(() => {
     return filterClassesForCollege(
       classes,
@@ -208,6 +221,19 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
     () => analyzeClassDuplicates(assignableClasses),
     [assignableClasses]
   );
+
+  const assignableClassOptions = useMemo(
+    () => classMergeModel.deduplicateClasses(assignableClasses, assignmentCountByClassId),
+    [classMergeModel, assignableClasses, assignmentCountByClassId]
+  );
+
+  useEffect(() => {
+    if (!classMergeModel.enabled || !assignForm.class_id) return;
+    const primaryId = classMergeModel.primaryClassIdByClassId.get(assignForm.class_id);
+    if (primaryId && primaryId !== assignForm.class_id) {
+      setAssignForm((prev) => ({ ...prev, class_id: primaryId }));
+    }
+  }, [classMergeModel, assignForm.class_id]);
 
   const assignableSubjects = useMemo(() => {
     return filterSubjectsForCollege(
@@ -227,10 +253,13 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
         t.department.toLowerCase().includes(q) ||
         t.employee_code.toLowerCase().includes(q) ||
         t.assignments.some(
-          (a) => a.subject_name.toLowerCase().includes(q) || a.class_name.toLowerCase().includes(q)
+          (a) =>
+            a.subject_name.toLowerCase().includes(q) ||
+            a.class_name.toLowerCase().includes(q) ||
+            classMergeModel.getDisplayName(a.class_id, a.class_name).toLowerCase().includes(q)
         )
     );
-  }, [teachers, search]);
+  }, [teachers, search, classMergeModel]);
 
   const existingUsernames = useMemo(
     () => new Set(teachers.map((t) => t.username.trim().toLowerCase())),
@@ -634,14 +663,25 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
                         <td className="py-3.5 px-4 max-w-xs">
                           {activeAssigns.length > 0 ? (
                             <div className="flex flex-wrap gap-1.5">
-                              {activeAssigns.map((a) => (
-                                <span
-                                  key={a.assignment_id}
-                                  className="inline-block px-2 py-0.5 text-xs bg-slate-100 text-slate-800 border border-slate-200 rounded"
-                                >
-                                  {a.subject_code || a.subject_name} · {a.class_name}
-                                </span>
-                              ))}
+                              {activeAssigns.map((a) => {
+                                const displayClass = classMergeModel.getDisplayName(
+                                  a.class_id,
+                                  a.class_name
+                                );
+                                return (
+                                  <span
+                                    key={a.assignment_id}
+                                    title={
+                                      displayClass !== a.class_name
+                                        ? `Original record: ${a.class_name}`
+                                        : undefined
+                                    }
+                                    className="inline-block px-2 py-0.5 text-xs bg-slate-100 text-slate-800 border border-slate-200 rounded"
+                                  >
+                                    {a.subject_code || a.subject_name} · {displayClass}
+                                  </span>
+                                );
+                              })}
                             </div>
                           ) : (
                             <span className="text-xs text-slate-400">No active subjects assigned</span>
@@ -771,8 +811,11 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
             <p className="mt-1 text-xs text-slate-500">
               One teacher may hold multiple subjects across First Year and Second Year classes. Duplicate active assignments are automatically blocked.
               {offeredClassIds !== null || offeredSubjectIds !== null
-                ? ` Currently showing ${assignableClasses.length}/${classes.length} class(es) and ${assignableSubjects.length}/${subjects.length} subject(s) selected for your college.`
+                ? ` Currently showing ${assignableClassOptions.length} class option(s) (${assignableClasses.length}/${classes.length} raw) and ${assignableSubjects.length}/${subjects.length} subject(s) for your college.`
                 : ' You can hide irrelevant classes or subjects anytime in Subjects & Assignments without deleting any shared data.'}
+              {classMergeModel.enabled && classMergeModel.duplicateGroups.length > 0
+                ? ` ${classMergeModel.duplicateGroups.length} duplicate spelling group(s) merged virtually.`
+                : ''}
             </p>
 
             <form onSubmit={handleCreateAssignment} className="mt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end">
@@ -804,15 +847,16 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
                   className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
                 >
                   <option value="">Select Class</option>
-                  {assignableClasses.map((c) => {
-                    const isDup = assignableClassDuplicates.duplicateIds.has(c.class_id);
-                    const count = assignmentCountByClassId.get(c.class_id) || 0;
-                    const suffix = isDup
-                      ? ` · ${c.class_code}${count > 0 ? `, ${count} used` : ''}`
-                      : '';
+                  {assignableClassOptions.map((c) => {
+                    const isDup = !c.is_merged && assignableClassDuplicates.duplicateIds.has(c.class_id);
+                    const suffix = c.is_merged
+                      ? ` · ${c.merged_count} spellings merged${c.total_usage > 0 ? `, ${c.total_usage} used` : ''}`
+                      : isDup
+                        ? ` · ${c.class_code}${c.total_usage > 0 ? `, ${c.total_usage} used` : ''}`
+                        : '';
                     return (
                       <option key={c.class_id} value={c.class_id}>
-                        {c.class_name} (Year {c.year_level}){suffix}
+                        {c.display_name} (Year {c.year_level}){suffix}
                       </option>
                     );
                   })}
@@ -932,7 +976,24 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
                           <p className="text-xs font-mono text-slate-500">{a.teacher_username}</p>
                         </td>
                         <td className="py-3 px-4">
-                          <span className="text-slate-800">{a.class_name}</span>
+                          {(() => {
+                            const displayClass = classMergeModel.getDisplayName(
+                              a.class_id,
+                              a.class_name
+                            );
+                            return (
+                              <span
+                                className="text-slate-800"
+                                title={
+                                  displayClass !== a.class_name
+                                    ? `Original record: ${a.class_name}`
+                                    : undefined
+                                }
+                              >
+                                {displayClass}
+                              </span>
+                            );
+                          })()}
                           <span className="ml-1.5 text-xs text-slate-500">
                             ({a.year_level === 2 ? 'Year II' : 'Year I'})
                           </span>

@@ -20,9 +20,12 @@ import {
   readCollegeOfferedSubjectIds,
 } from '../../utils/collegeSubjectsFilter';
 import {
+  buildClassMergeModel,
   filterClassesForCollege,
   OFFERED_CLASSES_EVENT,
+  readCollegeClassMergePrefs,
   readCollegeOfferedClassIds,
+  type CollegeClassMergePrefs,
 } from '../../utils/collegeClassesFilter';
 import { VirtualTableBody } from '../common/VirtualTable';
 import { PromoteClassModal } from './PromoteClassModal';
@@ -164,18 +167,36 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
   const [offeredClassIds, setOfferedClassIds] = useState<string[] | null>(() =>
     readCollegeOfferedClassIds(currentUser.college_id)
   );
+  const [classMergePrefs, setClassMergePrefs] = useState<CollegeClassMergePrefs>(() =>
+    readCollegeClassMergePrefs(currentUser.college_id)
+  );
 
   useEffect(() => {
     setOfferedClassIds(readCollegeOfferedClassIds(currentUser.college_id));
+    setClassMergePrefs(readCollegeClassMergePrefs(currentUser.college_id));
     const onClassChange = (evt: Event) => {
       const detail = (evt as CustomEvent<{ collegeId?: string }>).detail;
       if (!detail?.collegeId || detail.collegeId === currentUser.college_id) {
         setOfferedClassIds(readCollegeOfferedClassIds(currentUser.college_id));
+        setClassMergePrefs(readCollegeClassMergePrefs(currentUser.college_id));
       }
     };
     window.addEventListener(OFFERED_CLASSES_EVENT, onClassChange);
     return () => window.removeEventListener(OFFERED_CLASSES_EVENT, onClassChange);
   }, [currentUser.college_id]);
+
+  const studentCountByClassId = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const st of students) {
+      if (st.class_id) map.set(st.class_id, (map.get(st.class_id) || 0) + 1);
+    }
+    return map;
+  }, [students]);
+
+  const classMergeModel = useMemo(
+    () => buildClassMergeModel(classes, classMergePrefs, studentCountByClassId),
+    [classes, classMergePrefs, studentCountByClassId]
+  );
 
   const studentClassIdsInUse = useMemo(() => {
     const ids = new Set<string>();
@@ -190,6 +211,11 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
     return filterClassesForCollege(classes, offeredClassIds, studentClassIdsInUse);
   }, [classes, offeredClassIds, studentClassIdsInUse]);
 
+  const filterDropdownClassOptions = useMemo(
+    () => classMergeModel.deduplicateClasses(filterDropdownClasses, studentCountByClassId),
+    [classMergeModel, filterDropdownClasses, studentCountByClassId]
+  );
+
   const selectableStudentClasses = useMemo(() => {
     return filterClassesForCollege(
       classes,
@@ -197,6 +223,11 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
       studentForm.class_id ? [studentForm.class_id] : undefined
     );
   }, [classes, offeredClassIds, studentForm.class_id]);
+
+  const selectableStudentClassOptions = useMemo(
+    () => classMergeModel.deduplicateClasses(selectableStudentClasses, studentCountByClassId),
+    [classMergeModel, selectableStudentClasses, studentCountByClassId]
+  );
 
   const selectableStudentSubjects = useMemo(() => {
     return filterSubjectsForCollege(
@@ -208,8 +239,11 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
 
   const filteredStudents = useMemo(() => {
     const q = search.trim().toLowerCase();
+    const allowedClassIds = classFilter
+      ? new Set(classMergeModel.getMemberIdsForClassId(classFilter))
+      : null;
     return students.filter((s) => {
-      if (classFilter && s.class_id !== classFilter) return false;
+      if (allowedClassIds && !allowedClassIds.has(s.class_id)) return false;
       if (!q) return true;
       return (
         s.roll_no.toLowerCase().includes(q) ||
@@ -218,7 +252,7 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
         s.registration_no.toLowerCase().includes(q)
       );
     });
-  }, [students, search, classFilter]);
+  }, [students, search, classFilter, classMergeModel]);
 
   const classById = useMemo(() => new Map(classes.map((c) => [c.class_id, c])), [classes]);
   const classNameById = useMemo(
@@ -269,7 +303,7 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
       registration_no: '',
       student_name: '',
       father_name: '',
-      class_id: selectableStudentClasses[0]?.class_id || classes[0]?.class_id || '',
+      class_id: selectableStudentClassOptions[0]?.class_id || classes[0]?.class_id || '',
       section_name: '',
       admission_year: String(new Date().getFullYear()),
       enrolled_subject_ids: [],
@@ -327,15 +361,7 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
   }
 
   function resolveClassId(rawClass: string): string {
-    const clean = rawClass.trim().toLowerCase();
-    if (!clean) return '';
-    const match = classes.find(
-      (c) =>
-        c.class_id.toLowerCase() === clean ||
-        c.class_code.toLowerCase() === clean ||
-        c.class_name.toLowerCase() === clean
-    );
-    return match ? match.class_id : '';
+    return classMergeModel.resolveClassIdFromText(rawClass, offeredClassIds);
   }
 
   function resolveSubjectIds(rawSubjects: string): string[] {
@@ -728,15 +754,27 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
                         className="px-2 py-1 border border-slate-300 rounded bg-white"
                       >
                         <option value="">Select Class</option>
-                        {filterClassesForCollege(
-                          classes,
-                          offeredClassIds,
-                          row.class_id ? [row.class_id] : undefined
-                        ).map((c) => (
-                          <option key={c.class_id} value={c.class_id}>
-                            {c.class_name}
-                          </option>
-                        ))}
+                        {classMergeModel
+                          .deduplicateClasses(
+                            filterClassesForCollege(
+                              classes,
+                              offeredClassIds,
+                              row.class_id ? [row.class_id] : undefined
+                            ),
+                            studentCountByClassId
+                          )
+                          .map((c) => {
+                            const optionVal =
+                              row.class_id && c.member_ids.includes(row.class_id)
+                                ? row.class_id
+                                : c.class_id;
+                            return (
+                              <option key={c.canonical_key} value={optionVal}>
+                                {c.display_name}
+                                {c.is_merged ? ` (${c.merged_count} merged)` : ''}
+                              </option>
+                            );
+                          })}
                       </select>
                     </td>
                     <td className="py-2 px-2">
@@ -795,14 +833,19 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
               />
             </div>
             <select
-              value={classFilter}
+              value={
+                classFilter
+                  ? classMergeModel.primaryClassIdByClassId.get(classFilter) || classFilter
+                  : ''
+              }
               onChange={(e) => setClassFilter(e.target.value)}
               className="min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
             >
               <option value="">All Classes</option>
-              {filterDropdownClasses.map((c) => (
+              {filterDropdownClassOptions.map((c) => (
                 <option key={c.class_id} value={c.class_id}>
-                  {c.class_name} (Year {c.year_level})
+                  {c.display_name} (Year {c.year_level})
+                  {c.is_merged ? ` · ${c.merged_count} merged` : ''}
                 </option>
               ))}
             </select>
@@ -934,7 +977,21 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
                       <p className="text-xs text-slate-500">{s.father_name || '—'}</p>
                     </td>
                     <td className="py-3 px-4">
-                      <p className="text-slate-800">{s.class_name}</p>
+                      {(() => {
+                        const displayClass = classMergeModel.getDisplayName(s.class_id, s.class_name);
+                        return (
+                          <p
+                            className="text-slate-800"
+                            title={
+                              displayClass !== s.class_name
+                                ? `Original record: ${s.class_name}`
+                                : undefined
+                            }
+                          >
+                            {displayClass}
+                          </p>
+                        );
+                      })()}
                       <p className="text-xs text-slate-500">
                         {s.year_level === 2 ? 'Second Year' : 'First Year'}
                         {s.section_name ? ` · Sec ${s.section_name}` : ''}
@@ -1068,11 +1125,20 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
                     className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
                   >
                     <option value="">Select Class</option>
-                    {selectableStudentClasses.map((c) => (
-                      <option key={c.class_id} value={c.class_id}>
-                        {c.class_name} (Year {c.year_level})
-                      </option>
-                    ))}
+                    {selectableStudentClassOptions.map((c) => {
+                      const optionVal =
+                        studentModalMode === 'EDIT' &&
+                        editingStudent &&
+                        c.member_ids.includes(editingStudent.class_id)
+                          ? editingStudent.class_id
+                          : c.class_id;
+                      return (
+                        <option key={c.canonical_key} value={optionVal}>
+                          {c.display_name} (Year {c.year_level})
+                          {c.is_merged ? ` · ${c.merged_count} spellings merged` : ''}
+                        </option>
+                      );
+                    })}
                   </select>
                 </div>
                 <div>

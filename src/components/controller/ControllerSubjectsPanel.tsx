@@ -25,15 +25,19 @@ import {
 } from '../../utils/collegeSubjectsFilter';
 import {
   analyzeClassDuplicates,
+  buildClassMergeModel,
+  clearCollegeClassMergePrefs,
   clearCollegeOfferedClassIds,
   filterClassesForCollege,
   findSimilarClassAssignmentWarning,
-  hideCollegeOfferedClassId,
   OFFERED_CLASSES_EVENT,
+  readCollegeClassMergePrefs,
   readCollegeOfferedClassIds,
   recommendUniqueClassIds,
+  saveCollegeClassMergePrefs,
   saveCollegeOfferedClassIds,
   sortClassesGroupingDuplicates,
+  type CollegeClassMergePrefs,
 } from '../../utils/collegeClassesFilter';
 import type {
   AuthUser,
@@ -78,8 +82,14 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
   const [offeredClassIds, setOfferedClassIds] = useState<string[] | null>(() =>
     readCollegeOfferedClassIds(currentUser.college_id)
   );
+  const [classMergePrefs, setClassMergePrefs] = useState<CollegeClassMergePrefs>(() =>
+    readCollegeClassMergePrefs(currentUser.college_id)
+  );
   const [offeredClassesModalOpen, setOfferedClassesModalOpen] = useState(false);
   const [offeredClassDraftIds, setOfferedClassDraftIds] = useState<string[]>([]);
+  const [draftMergePrefs, setDraftMergePrefs] = useState<CollegeClassMergePrefs>(() =>
+    readCollegeClassMergePrefs(currentUser.college_id)
+  );
   const [offeredClassSearch, setOfferedClassSearch] = useState('');
   const [offeredClassYearFilter, setOfferedClassYearFilter] = useState<'ALL' | '1' | '2'>('ALL');
   const [offeredClassDuplicatesOnly, setOfferedClassDuplicatesOnly] = useState(false);
@@ -150,10 +160,12 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
 
   useEffect(() => {
     setOfferedClassIds(readCollegeOfferedClassIds(currentUser.college_id));
+    setClassMergePrefs(readCollegeClassMergePrefs(currentUser.college_id));
     const onClassChange = (evt: Event) => {
       const detail = (evt as CustomEvent<{ collegeId?: string }>).detail;
       if (!detail?.collegeId || detail.collegeId === currentUser.college_id) {
         setOfferedClassIds(readCollegeOfferedClassIds(currentUser.college_id));
+        setClassMergePrefs(readCollegeClassMergePrefs(currentUser.college_id));
       }
     };
     window.addEventListener(OFFERED_CLASSES_EVENT, onClassChange);
@@ -177,9 +189,23 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
 
   const classDuplicates = useMemo(() => analyzeClassDuplicates(classes), [classes]);
 
+  const classMergeModel = useMemo(
+    () => buildClassMergeModel(classes, classMergePrefs, assignmentCountByClassId),
+    [classes, classMergePrefs, assignmentCountByClassId]
+  );
+
+  const draftMergeModel = useMemo(
+    () => buildClassMergeModel(classes, draftMergePrefs, assignmentCountByClassId),
+    [classes, draftMergePrefs, assignmentCountByClassId]
+  );
+
   const collegeClasses = useMemo(() => {
     return filterClassesForCollege(classes, offeredClassIds);
   }, [classes, offeredClassIds]);
+
+  const deduplicatedCollegeClasses = useMemo(() => {
+    return classMergeModel.deduplicateClasses(collegeClasses, assignmentCountByClassId);
+  }, [classMergeModel, collegeClasses, assignmentCountByClassId]);
 
   const assignableClasses = useMemo(() => {
     return filterClassesForCollege(
@@ -188,6 +214,10 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
       assignForm.class_id ? [assignForm.class_id] : undefined
     );
   }, [classes, offeredClassIds, assignForm.class_id]);
+
+  const assignableClassOptions = useMemo(() => {
+    return classMergeModel.deduplicateClasses(assignableClasses, assignmentCountByClassId);
+  }, [classMergeModel, assignableClasses, assignmentCountByClassId]);
 
   const assignableClassDuplicates = useMemo(
     () => analyzeClassDuplicates(assignableClasses),
@@ -385,6 +415,11 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
     const initial =
       offeredClassIds !== null ? offeredClassIds : classes.map((c) => c.class_id);
     setOfferedClassDraftIds(initial);
+    setDraftMergePrefs({
+      enabled: classMergePrefs.enabled,
+      primaryByKey: { ...classMergePrefs.primaryByKey },
+      labelByKey: { ...classMergePrefs.labelByKey },
+    });
     setOfferedClassSearch('');
     setOfferedClassYearFilter('ALL');
     setOfferedClassDuplicatesOnly(false);
@@ -393,18 +428,26 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
 
   function handleSaveOfferedClasses() {
     saveCollegeOfferedClassIds(currentUser.college_id, offeredClassDraftIds);
+    saveCollegeClassMergePrefs(currentUser.college_id, draftMergePrefs);
     setOfferedClassIds(offeredClassDraftIds);
+    setClassMergePrefs(draftMergePrefs);
     setOfferedClassesModalOpen(false);
     setFeedback(
-      `Saved ${offeredClassDraftIds.length} active class(es) for your college. Duplicate or unused classes are hidden on your portal only — existing assignments, students, and submitted marks remain untouched.`
+      `Saved ${offeredClassDraftIds.length} active class(es)${
+        draftMergePrefs.enabled && draftMergeModel.duplicateGroups.length > 0
+          ? ` and merged ${draftMergeModel.duplicateGroups.length} duplicate spelling group(s) on display`
+          : ''
+      }. Historical marks, assignments, and student IDs remain completely untouched.`
     );
   }
 
   function handleResetOfferedClasses() {
     clearCollegeOfferedClassIds(currentUser.college_id);
+    clearCollegeClassMergePrefs(currentUser.college_id);
     setOfferedClassIds(null);
+    setClassMergePrefs({ enabled: false, primaryByKey: {}, labelByKey: {} });
     setOfferedClassesModalOpen(false);
-    setFeedback('Showing all active District classes again on your college portal.');
+    setFeedback('Showing all original District classes again on your college portal.');
   }
 
   function openAssignModal(preselectedSubjectId?: string) {
@@ -783,8 +826,17 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
                               {subjectAssignments.slice(0, 3).map((a) => (
                                 <li key={a.assignment_id}>
                                   <span className="font-medium text-slate-900">{a.teacher_name}</span>{' '}
-                                  <span className="text-slate-500">
-                                    · {a.class_name}
+                                  <span
+                                    className="text-slate-500"
+                                    title={
+                                      classMergeModel.enabled &&
+                                      classMergeModel.getDisplayName(a.class_id, a.class_name) !==
+                                        a.class_name
+                                        ? `Original record: ${a.class_name}`
+                                        : undefined
+                                    }
+                                  >
+                                    · {classMergeModel.getDisplayName(a.class_id, a.class_name)}
                                     {a.section_name ? ` (${a.section_name})` : ''}
                                   </span>
                                 </li>
@@ -904,7 +956,17 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
                         <p className="text-xs font-mono text-slate-500">{a.teacher_username}</p>
                       </td>
                       <td className="py-3 px-4">
-                        <span className="text-slate-800">{a.class_name}</span>
+                        <span
+                          className="text-slate-800"
+                          title={
+                            classMergeModel.enabled &&
+                            classMergeModel.getDisplayName(a.class_id, a.class_name) !== a.class_name
+                              ? `Original record: ${a.class_name}`
+                              : undefined
+                          }
+                        >
+                          {classMergeModel.getDisplayName(a.class_id, a.class_name)}
+                        </span>
                         <span className="ml-1.5 text-xs text-slate-500">
                           ({a.year_level === 2 ? 'Year 2' : 'Year 1'})
                         </span>
@@ -972,13 +1034,37 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
             </div>
           </div>
 
-          {visibleClassDuplicates.duplicateGroupCount > 0 ? (
-            <div className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900">
-              Detected {visibleClassDuplicates.duplicateGroupCount} group(s) of classes with similar names/spellings in your visible list. Click &ldquo;Select Offered Classes&rdquo; to keep only the spellings your college uses.
+          {visibleClassDuplicates.duplicateGroupCount > 0 && !classMergeModel.enabled ? (
+            <div className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-2">
+              <span>
+                Detected {visibleClassDuplicates.duplicateGroupCount} group(s) of classes with similar spellings (e.g. &ldquo;Pre Medical&rdquo; vs &ldquo;Pre-Medical&rdquo;).
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  const nextPrefs: CollegeClassMergePrefs = {
+                    enabled: true,
+                    primaryByKey: { ...classMergePrefs.primaryByKey },
+                    labelByKey: { ...classMergePrefs.labelByKey },
+                  };
+                  saveCollegeClassMergePrefs(currentUser.college_id, nextPrefs);
+                  setClassMergePrefs(nextPrefs);
+                  setFeedback(
+                    `Merged ${visibleClassDuplicates.duplicateGroupCount} duplicate spelling group(s) virtually on your portal. Historical marks and submitted records remain completely untouched.`
+                  );
+                }}
+                className="font-semibold underline hover:text-amber-950"
+              >
+                Auto-merge spellings
+              </button>
+            </div>
+          ) : classMergeModel.enabled && classMergeModel.duplicateGroups.length > 0 ? (
+            <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-900">
+              Virtual spelling merge is active for {classMergeModel.duplicateGroups.length} duplicate group(s). Historical submitted records keep their original class IDs safely.
             </div>
           ) : null}
 
-          {collegeClasses.length === 0 ? (
+          {deduplicatedCollegeClasses.length === 0 ? (
             <p className="text-sm text-slate-500">
               {classes.length === 0
                 ? 'No active classes available.'
@@ -998,15 +1084,20 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {sortClassesGroupingDuplicates(collegeClasses).map((c) => {
-                    const count = assignmentCountByClassId.get(c.class_id) || 0;
-                    const isDup = visibleClassDuplicates.duplicateIds.has(c.class_id);
+                  {deduplicatedCollegeClasses.map((c) => {
+                    const count = c.total_usage;
+                    const isDup =
+                      !classMergeModel.enabled && visibleClassDuplicates.duplicateIds.has(c.class_id);
                     return (
-                      <tr key={c.class_id} className="hover:bg-slate-50/70">
+                      <tr key={c.canonical_key} className="hover:bg-slate-50/70">
                         <td className="py-3 pr-4 font-mono text-xs text-slate-700">{c.class_code}</td>
                         <td className="py-3 px-4">
-                          <span className="font-medium text-slate-900">{c.class_name}</span>
-                          {isDup ? (
+                          <span className="font-medium text-slate-900">{c.display_name}</span>
+                          {c.is_merged ? (
+                            <span className="block text-[11px] text-slate-500 mt-0.5">
+                              Merged {c.merged_count} spellings: {c.member_names.join(', ')}
+                            </span>
+                          ) : isDup ? (
                             <span className="ml-2 text-[11px] font-medium text-amber-700">
                               Duplicate spelling
                             </span>
@@ -1024,14 +1115,15 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
                             <button
                               type="button"
                               onClick={() => {
-                                hideCollegeOfferedClassId(
-                                  currentUser.college_id,
-                                  c.class_id,
-                                  classes.map((cls) => cls.class_id)
-                                );
-                                setOfferedClassIds(readCollegeOfferedClassIds(currentUser.college_id));
+                                const memberSet = new Set(c.member_ids);
+                                const base =
+                                  readCollegeOfferedClassIds(currentUser.college_id) ??
+                                  classes.map((cls) => cls.class_id);
+                                const next = base.filter((id) => !memberSet.has(id));
+                                saveCollegeOfferedClassIds(currentUser.college_id, next);
+                                setOfferedClassIds(next);
                                 setFeedback(
-                                  `Hidden "${c.class_name}" on your college portal only. Click "Classes" anytime to restore it.`
+                                  `Hidden "${c.display_name}" on your college portal only. Click "Classes" anytime to restore it.`
                                 );
                               }}
                               title="Hide this class from your college portal (does not delete it)"
@@ -1269,15 +1361,17 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
                     className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
                   >
                     <option value="">Select Class</option>
-                    {assignableClasses.map((c) => {
-                      const isDup = assignableClassDuplicates.duplicateIds.has(c.class_id);
-                      const count = assignmentCountByClassId.get(c.class_id) || 0;
-                      const suffix = isDup
-                        ? ` · ${c.class_code}${count > 0 ? `, ${count} used` : ''}`
-                        : '';
+                    {assignableClassOptions.map((c) => {
+                      const isDup =
+                        !classMergeModel.enabled && assignableClassDuplicates.duplicateIds.has(c.class_id);
+                      const suffix = c.is_merged
+                        ? ` · ${c.merged_count} spellings merged`
+                        : isDup
+                          ? ` · ${c.class_code}${c.total_usage > 0 ? `, ${c.total_usage} used` : ''}`
+                          : '';
                       return (
-                        <option key={c.class_id} value={c.class_id}>
-                          {c.class_name} (Year {c.year_level}){suffix}
+                        <option key={c.canonical_key} value={c.class_id}>
+                          {c.display_name} (Year {c.year_level}){suffix}
                         </option>
                       );
                     })}
@@ -1517,10 +1611,10 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
             <div className="flex items-start justify-between gap-3 pb-3 border-b border-slate-200">
               <div>
                 <h3 className="text-base font-semibold text-slate-900">
-                  Select Classes Offered in Your College
+                  Normalize, Merge &amp; Select College Classes
                 </h3>
                 <p className="mt-1 text-xs text-slate-600">
-                  Similar spellings (such as &ldquo;Pre Medical&rdquo; vs &ldquo;Pre-Medical&rdquo;) are grouped together. Uncheck duplicates or unused classes to hide them on your portal only — nothing is deleted and submitted data stays safe.
+                  Merge spelling variants (such as &ldquo;Pre Medical&rdquo;, &ldquo;Pre Madical&rdquo;, and &ldquo;F.Sc Pre-Medical&rdquo;) into one clean name across your portal — historical marks, assignments, and student IDs are never modified.
                 </p>
               </div>
               <button
@@ -1532,6 +1626,99 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
                 <X className="h-4 w-4" />
               </button>
             </div>
+
+            {draftMergeModel.duplicateGroups.length > 0 ? (
+              <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50/80 p-3.5 space-y-3">
+                <label className="flex items-start justify-between gap-3 cursor-pointer">
+                  <div>
+                    <p className="text-xs font-semibold text-slate-900">
+                      Merge Duplicate Spellings Virtually ({draftMergeModel.duplicateGroups.length} group(s) detected)
+                    </p>
+                    <p className="text-[11px] text-slate-600 mt-0.5">
+                      Collapses spelling variants into one standardized display label and routes new assignments to your chosen primary class without changing historical records.
+                    </p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={draftMergePrefs.enabled}
+                    onChange={(e) =>
+                      setDraftMergePrefs((prev) => ({ ...prev, enabled: e.target.checked }))
+                    }
+                    className="h-4 w-4 mt-0.5 accent-[#15803D] shrink-0"
+                  />
+                </label>
+
+                {draftMergePrefs.enabled ? (
+                  <div className="max-h-40 overflow-y-auto space-y-2 pr-1">
+                    {draftMergeModel.duplicateGroups.map((grp) => (
+                      <div
+                        key={grp.canonical_key}
+                        className="rounded-lg border border-slate-200 bg-white p-2.5 space-y-2 text-xs"
+                      >
+                        <div className="flex flex-col sm:flex-row sm:items-center gap-2 justify-between">
+                          <div className="flex items-center gap-2 flex-1 min-w-0">
+                            <span className="text-[11px] font-medium text-slate-500 shrink-0">
+                              Year {grp.year_level} label:
+                            </span>
+                            <input
+                              type="text"
+                              value={draftMergePrefs.labelByKey[grp.canonical_key] ?? grp.default_label}
+                              onChange={(e) =>
+                                setDraftMergePrefs((prev) => ({
+                                  ...prev,
+                                  labelByKey: {
+                                    ...prev.labelByKey,
+                                    [grp.canonical_key]: e.target.value,
+                                  },
+                                }))
+                              }
+                              className="flex-1 min-w-0 px-2 py-1 text-xs font-medium text-slate-900 border border-slate-300 rounded"
+                            />
+                          </div>
+                          <span className="text-[11px] text-slate-500 shrink-0 font-mono">
+                            {grp.members.length} variants · {grp.total_usage} used
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap gap-x-4 gap-y-1">
+                          {grp.members.map((m) => {
+                            const count = assignmentCountByClassId.get(m.class_id) || 0;
+                            const isPrimary = grp.primary_class_id === m.class_id;
+                            return (
+                              <label
+                                key={m.class_id}
+                                className="inline-flex items-center gap-1.5 text-[11px] text-slate-700 cursor-pointer"
+                              >
+                                <input
+                                  type="radio"
+                                  name={`primary-${grp.canonical_key}`}
+                                  checked={isPrimary}
+                                  onChange={() =>
+                                    setDraftMergePrefs((prev) => ({
+                                      ...prev,
+                                      primaryByKey: {
+                                        ...prev.primaryByKey,
+                                        [grp.canonical_key]: m.class_id,
+                                      },
+                                    }))
+                                  }
+                                  className="accent-[#0F294A]"
+                                />
+                                <span className={isPrimary ? 'font-semibold text-[#0F294A]' : ''}>
+                                  {m.class_name}
+                                </span>
+                                {count > 0 ? (
+                                  <span className="text-[#15803D]">({count})</span>
+                                ) : null}
+                              </label>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
 
             <div className="mt-4 flex flex-col sm:flex-row gap-2.5">
               <div className="relative flex-1">
