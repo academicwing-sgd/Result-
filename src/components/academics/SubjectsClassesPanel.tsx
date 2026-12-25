@@ -1,6 +1,19 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { BookOpen, Edit3, GraduationCap, Plus, Power, X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { BookOpen, Edit3, GraduationCap, Layers, Plus, Power, RotateCcw, X } from 'lucide-react';
 import { apiClient } from '../../services/apiClient';
+import {
+  analyzeClassDuplicates,
+  buildClassMergeModel,
+  clearCollegeClassMergePrefs,
+  DISTRICT_CLASS_MERGE_SCOPE,
+  findMatchingClassDuplicates,
+  getCanonicalClassDisplayName,
+  OFFERED_CLASSES_EVENT,
+  readCollegeClassMergePrefs,
+  saveCollegeClassMergePrefs,
+  sortClassesGroupingDuplicates,
+  type CollegeClassMergePrefs,
+} from '../../utils/collegeClassesFilter';
 import type { AuthUser, ClassRecord, SubjectRecord } from '../../types/domain';
 
 interface SubjectsClassesPanelProps {
@@ -59,6 +72,61 @@ export function SubjectsClassesPanel({ currentUser }: SubjectsClassesPanelProps)
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  const [mergePrefs, setMergePrefs] = useState<CollegeClassMergePrefs>(() =>
+    readCollegeClassMergePrefs(DISTRICT_CLASS_MERGE_SCOPE)
+  );
+  const [showMergeEditor, setShowMergeEditor] = useState(false);
+  const [viewMode, setViewMode] = useState<'MERGED' | 'RAW'>('MERGED');
+
+  useEffect(() => {
+    setMergePrefs(readCollegeClassMergePrefs(DISTRICT_CLASS_MERGE_SCOPE));
+    const onClassChange = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ collegeId?: string }>).detail;
+      if (!detail?.collegeId || detail.collegeId === DISTRICT_CLASS_MERGE_SCOPE) {
+        setMergePrefs(readCollegeClassMergePrefs(DISTRICT_CLASS_MERGE_SCOPE));
+      }
+    };
+    window.addEventListener(OFFERED_CLASSES_EVENT, onClassChange);
+    return () => window.removeEventListener(OFFERED_CLASSES_EVENT, onClassChange);
+  }, []);
+
+  const classDuplicates = useMemo(() => analyzeClassDuplicates(classes), [classes]);
+  const classMergeModel = useMemo(
+    () => buildClassMergeModel(classes, mergePrefs, new Map()),
+    [classes, mergePrefs]
+  );
+  const sortedRawClasses = useMemo(() => sortClassesGroupingDuplicates(classes), [classes]);
+
+  const liveNormalizedName = useMemo(() => {
+    if (!className.trim()) return '';
+    return getCanonicalClassDisplayName({
+      class_name: className,
+      class_code: classCode,
+      year_level: yearLevel,
+    });
+  }, [className, classCode, yearLevel]);
+
+  const liveDuplicateMatches = useMemo(() => {
+    if (!className.trim()) return [];
+    return findMatchingClassDuplicates(
+      classes,
+      { class_name: className, class_code: classCode, year_level: yearLevel },
+      editingClass?.class_id
+    );
+  }, [classes, className, classCode, yearLevel, editingClass]);
+
+  const persistMergePrefs = (next: CollegeClassMergePrefs) => {
+    setMergePrefs(next);
+    saveCollegeClassMergePrefs(DISTRICT_CLASS_MERGE_SCOPE, next);
+  };
+
+  const resetMergePrefs = () => {
+    clearCollegeClassMergePrefs(DISTRICT_CLASS_MERGE_SCOPE);
+    setMergePrefs(readCollegeClassMergePrefs(DISTRICT_CLASS_MERGE_SCOPE));
+    setShowMergeEditor(false);
+    setFeedback('Class spelling merge rules reset. All original District class names are displayed.');
+  };
 
   const handleSaveClass = async (e: FormEvent) => {
     e.preventDefault();
@@ -229,24 +297,165 @@ export function SubjectsClassesPanel({ currentUser }: SubjectsClassesPanelProps)
 
         {activeTab === 'CLASSES' ? (
           <div className="mt-5 space-y-5">
-            <div className="flex items-center justify-between">
-              <p className="text-xs text-slate-500">Intermediate academic classes grouped by year level.</p>
-              {canManageDistrictCatalog ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEditingClass(null);
-                    setClassCode('');
-                    setClassName('');
-                    setShowAddClass((v) => !v);
-                  }}
-                  className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg bg-[#0F294A] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#1a3d6b]"
-                >
-                  {showAddClass ? <X className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
-                  {showAddClass ? 'Cancel' : 'Add Class'}
-                </button>
-              ) : null}
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <p className="text-xs text-slate-500">
+                Intermediate academic classes grouped by year level.
+                {mergePrefs.enabled && classMergeModel.duplicateGroups.length > 0
+                  ? ` ${classMergeModel.duplicateGroups.length} duplicate spelling group(s) merged virtually across Admin & Exam views.`
+                  : ''}
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                {classMergeModel.duplicateGroups.length > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => setViewMode((v) => (v === 'MERGED' ? 'RAW' : 'MERGED'))}
+                    className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    <Layers className="h-4 w-4 text-[#0F294A]" />
+                    {mergePrefs.enabled && viewMode === 'MERGED' ? 'Inspect Raw Records' : 'Merged View'}
+                  </button>
+                ) : null}
+                {canManageDistrictCatalog ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingClass(null);
+                      setClassCode('');
+                      setClassName('');
+                      setShowAddClass((v) => !v);
+                    }}
+                    className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg bg-[#0F294A] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#1a3d6b]"
+                  >
+                    {showAddClass ? <X className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
+                    {showAddClass ? 'Cancel' : 'Add Class'}
+                  </button>
+                ) : null}
+              </div>
             </div>
+
+            {/* Duplicate Spelling Detection & Virtual Merge Banner */}
+            {classMergeModel.duplicateGroups.length > 0 ? (
+              <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-4 space-y-3">
+                <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
+                  <div>
+                    <p className="text-xs font-semibold text-slate-900">
+                      {mergePrefs.enabled
+                        ? `Virtual Class Merge Active · ${classMergeModel.duplicateGroups.length} duplicate spelling group(s) normalized`
+                        : `${classMergeModel.duplicateGroups.length} duplicate class spelling group(s) detected (e.g. "${classMergeModel.duplicateGroups[0].default_label}")`}
+                    </p>
+                    <p className="mt-0.5 text-xs text-slate-600">
+                      Merge spelling variants virtually into one clean name across the Admin catalog and Examination Manager. Historical class IDs, marks, exams, and student records are never altered.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setShowMergeEditor((v) => !v)}
+                      className="min-h-[36px] px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-800 hover:bg-slate-50"
+                    >
+                      {showMergeEditor ? 'Hide Merge Rules' : 'Customize Labels'}
+                    </button>
+                    {mergePrefs.enabled ? (
+                      <button
+                        type="button"
+                        onClick={resetMergePrefs}
+                        className="min-h-[36px] inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-medium text-slate-700 hover:bg-slate-50"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                        Reset
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          persistMergePrefs({ ...mergePrefs, enabled: true });
+                          setViewMode('MERGED');
+                          setFeedback(
+                            `Merged ${classMergeModel.duplicateGroups.length} duplicate class spelling group(s) virtually. All underlying records remain untouched.`
+                          );
+                        }}
+                        className="min-h-[36px] px-3.5 py-1.5 rounded-lg bg-[#15803D] text-xs font-semibold text-white hover:bg-[#166534]"
+                      >
+                        Auto-Merge Spellings
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {showMergeEditor ? (
+                  <div className="space-y-2.5 pt-2 border-t border-amber-200/80">
+                    <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-800 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={mergePrefs.enabled}
+                        onChange={(e) => persistMergePrefs({ ...mergePrefs, enabled: e.target.checked })}
+                        className="h-4 w-4 accent-[#15803D]"
+                      />
+                      Enable virtual merging of duplicate class spellings in Admin &amp; Examination views
+                    </label>
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5">
+                      {classMergeModel.duplicateGroups.map((grp) => (
+                        <div
+                          key={grp.canonical_key}
+                          className="rounded-lg border border-slate-200 bg-white p-3 space-y-2 text-xs"
+                        >
+                          <div className="flex items-center gap-2">
+                            <span className="text-[11px] font-medium text-slate-500 shrink-0">
+                              Year {grp.year_level} Display Name:
+                            </span>
+                            <input
+                              type="text"
+                              value={mergePrefs.labelByKey[grp.canonical_key] ?? grp.default_label}
+                              onChange={(e) =>
+                                persistMergePrefs({
+                                  ...mergePrefs,
+                                  labelByKey: {
+                                    ...mergePrefs.labelByKey,
+                                    [grp.canonical_key]: e.target.value,
+                                  },
+                                })
+                              }
+                              className="flex-1 min-w-0 px-2.5 py-1 text-xs font-semibold text-slate-900 border border-slate-300 rounded"
+                            />
+                          </div>
+                          <div className="flex flex-wrap gap-x-3 gap-y-1">
+                            {grp.members.map((m) => {
+                              const isPrimary = grp.primary_class_id === m.class_id;
+                              return (
+                                <label
+                                  key={m.class_id}
+                                  className="inline-flex items-center gap-1.5 text-[11px] text-slate-700 cursor-pointer"
+                                >
+                                  <input
+                                    type="radio"
+                                    name={`admin-primary-${grp.canonical_key}`}
+                                    checked={isPrimary}
+                                    onChange={() =>
+                                      persistMergePrefs({
+                                        ...mergePrefs,
+                                        primaryByKey: {
+                                          ...mergePrefs.primaryByKey,
+                                          [grp.canonical_key]: m.class_id,
+                                        },
+                                      })
+                                    }
+                                    className="accent-[#0F294A]"
+                                  />
+                                  <span className={isPrimary ? 'font-semibold text-[#0F294A]' : ''}>
+                                    {m.class_name}
+                                  </span>
+                                  <span className="font-mono text-slate-400">({m.class_code})</span>
+                                </label>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
 
             {canManageDistrictCatalog && showAddClass ? (
               <form
@@ -296,6 +505,33 @@ export function SubjectsClassesPanel({ currentUser }: SubjectsClassesPanelProps)
                     className="w-full min-h-[40px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
                   />
                 </div>
+                {liveNormalizedName || liveDuplicateMatches.length > 0 ? (
+                  <div className="sm:col-span-2 lg:col-span-4 rounded-lg border border-slate-200 bg-white px-3.5 py-2.5 text-xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                    <div className="space-y-0.5">
+                      {liveNormalizedName && liveNormalizedName.toLowerCase() !== className.trim().toLowerCase() ? (
+                        <p className="text-slate-700">
+                          Standardized name suggestion:{' '}
+                          <span className="font-semibold text-[#0F294A]">{liveNormalizedName}</span>
+                        </p>
+                      ) : null}
+                      {liveDuplicateMatches.length > 0 ? (
+                        <p className="text-amber-800 font-medium">
+                          Possible duplicate detected in Year {yearLevel}:{' '}
+                          {liveDuplicateMatches.map((m) => `"${m.class_name}"`).join(', ')}. Consider updating the existing record instead of creating another spelling.
+                        </p>
+                      ) : null}
+                    </div>
+                    {liveNormalizedName && liveNormalizedName.toLowerCase() !== className.trim().toLowerCase() ? (
+                      <button
+                        type="button"
+                        onClick={() => setClassName(liveNormalizedName)}
+                        className="px-2.5 py-1 rounded border border-[#0F294A]/30 bg-slate-50 font-semibold text-[#0F294A] hover:bg-slate-100 shrink-0 self-start sm:self-center"
+                      >
+                        Use Standardized Name
+                      </button>
+                    ) : null}
+                  </div>
+                ) : null}
                 <div className="sm:col-span-2 lg:col-span-4 flex justify-end">
                   <button
                     type="submit"
@@ -331,43 +567,122 @@ export function SubjectsClassesPanel({ currentUser }: SubjectsClassesPanelProps)
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {classes.map((c) => (
-                      <tr key={c.class_id} className="hover:bg-slate-50">
-                        <td className="py-3 pr-4 font-mono text-xs text-slate-700">{c.class_code}</td>
-                        <td className="py-3 pr-4 font-medium text-slate-900">{c.class_name}</td>
-                        <td className="py-3 pr-4 text-xs text-slate-700">
-                          {c.year_level === 1 ? 'First Year' : 'Second Year'}
-                        </td>
-                        <td className="py-3 pr-4 text-xs text-slate-600">{c.program_group}</td>
-                        <td className="py-3 pr-4 text-xs font-medium">
-                          <span className={c.is_active ? 'text-[#15803D]' : 'text-red-700'}>
-                            {c.is_active ? 'Active' : 'Inactive'}
-                          </span>
-                        </td>
-                        {canManageDistrictCatalog ? (
-                          <td className="py-3 text-right whitespace-nowrap">
-                            <div className="inline-flex items-center gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => startEditClass(c)}
-                                className="min-h-[34px] inline-flex items-center gap-1 rounded-md border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
-                              >
-                                <Edit3 className="h-3.5 w-3.5" />
-                                Edit
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => toggleClassStatus(c)}
-                                className="min-h-[34px] inline-flex items-center gap-1 rounded-md border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
-                              >
-                                <Power className="h-3.5 w-3.5" />
-                                {c.is_active ? 'Deactivate' : 'Activate'}
-                              </button>
-                            </div>
-                          </td>
-                        ) : null}
-                      </tr>
-                    ))}
+                    {mergePrefs.enabled && viewMode === 'MERGED'
+                      ? classMergeModel.groups.map((grp) => {
+                          const c = grp.primary_class;
+                          const anyActive = grp.members.some((m) => m.is_active);
+                          return (
+                            <tr key={grp.canonical_key} className="hover:bg-slate-50">
+                              <td className="py-3 pr-4 font-mono text-xs text-slate-700">{c.class_code}</td>
+                              <td className="py-3 pr-4">
+                                <p
+                                  className="font-medium text-slate-900"
+                                  title={
+                                    grp.canonical_label !== c.class_name
+                                      ? `Primary record: ${c.class_name}`
+                                      : undefined
+                                  }
+                                >
+                                  {grp.canonical_label}
+                                </p>
+                                {grp.is_duplicate ? (
+                                  <p className="mt-0.5 text-[11px] text-[#15803D]">
+                                    Merged {grp.members.length} spellings: {grp.member_names.join(' · ')}
+                                  </p>
+                                ) : null}
+                              </td>
+                              <td className="py-3 pr-4 text-xs text-slate-700">
+                                {grp.year_level === 1 ? 'First Year' : 'Second Year'}
+                              </td>
+                              <td className="py-3 pr-4 text-xs text-slate-600">{grp.program_group}</td>
+                              <td className="py-3 pr-4 text-xs font-medium">
+                                <span className={anyActive ? 'text-[#15803D]' : 'text-red-700'}>
+                                  {anyActive ? 'Active' : 'Inactive'}
+                                </span>
+                              </td>
+                              {canManageDistrictCatalog ? (
+                                <td className="py-3 text-right whitespace-nowrap">
+                                  <div className="inline-flex items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => startEditClass(c)}
+                                      className="min-h-[34px] inline-flex items-center gap-1 rounded-md border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                                    >
+                                      <Edit3 className="h-3.5 w-3.5" />
+                                      Edit
+                                    </button>
+                                    {grp.is_duplicate ? (
+                                      <button
+                                        type="button"
+                                        onClick={() => setViewMode('RAW')}
+                                        className="min-h-[34px] rounded-md border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                                      >
+                                        Variants ({grp.members.length})
+                                      </button>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        onClick={() => toggleClassStatus(c)}
+                                        className="min-h-[34px] inline-flex items-center gap-1 rounded-md border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                                      >
+                                        <Power className="h-3.5 w-3.5" />
+                                        {c.is_active ? 'Deactivate' : 'Activate'}
+                                      </button>
+                                    )}
+                                  </div>
+                                </td>
+                              ) : null}
+                            </tr>
+                          );
+                        })
+                      : sortedRawClasses.map((c) => {
+                          const isDup = classDuplicates.duplicateIds.has(c.class_id);
+                          const stdName = getCanonicalClassDisplayName(c);
+                          return (
+                            <tr key={c.class_id} className="hover:bg-slate-50">
+                              <td className="py-3 pr-4 font-mono text-xs text-slate-700">{c.class_code}</td>
+                              <td className="py-3 pr-4">
+                                <p className="font-medium text-slate-900">{c.class_name}</p>
+                                {isDup ? (
+                                  <p className="mt-0.5 text-[11px] text-amber-700">
+                                    Duplicate spelling · Normalizes to &ldquo;{stdName}&rdquo;
+                                  </p>
+                                ) : null}
+                              </td>
+                              <td className="py-3 pr-4 text-xs text-slate-700">
+                                {c.year_level === 1 ? 'First Year' : 'Second Year'}
+                              </td>
+                              <td className="py-3 pr-4 text-xs text-slate-600">{c.program_group}</td>
+                              <td className="py-3 pr-4 text-xs font-medium">
+                                <span className={c.is_active ? 'text-[#15803D]' : 'text-red-700'}>
+                                  {c.is_active ? 'Active' : 'Inactive'}
+                                </span>
+                              </td>
+                              {canManageDistrictCatalog ? (
+                                <td className="py-3 text-right whitespace-nowrap">
+                                  <div className="inline-flex items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => startEditClass(c)}
+                                      className="min-h-[34px] inline-flex items-center gap-1 rounded-md border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                                    >
+                                      <Edit3 className="h-3.5 w-3.5" />
+                                      Edit
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => toggleClassStatus(c)}
+                                      className="min-h-[34px] inline-flex items-center gap-1 rounded-md border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                                    >
+                                      <Power className="h-3.5 w-3.5" />
+                                      {c.is_active ? 'Deactivate' : 'Activate'}
+                                    </button>
+                                  </div>
+                                </td>
+                              ) : null}
+                            </tr>
+                          );
+                        })}
                   </tbody>
                 </table>
               </div>

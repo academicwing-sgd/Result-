@@ -1,6 +1,13 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { Archive, Calendar, CheckCircle2, ClipboardCheck, Edit3, Lock, Plus, X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { Archive, Calendar, CheckCircle2, ClipboardCheck, Edit3, Lock, Plus, Search, X } from 'lucide-react';
 import { apiClient } from '../../services/apiClient';
+import {
+  buildClassMergeModel,
+  DISTRICT_CLASS_MERGE_SCOPE,
+  OFFERED_CLASSES_EVENT,
+  readCollegeClassMergePrefs,
+  type CollegeClassMergePrefs,
+} from '../../utils/collegeClassesFilter';
 import type {
   AuthUser,
   ClassRecord,
@@ -54,6 +61,41 @@ export function ExaminationManagerPanel({ currentUser }: ExaminationManagerPanel
   const [selectedClassIds, setSelectedClassIds] = useState<string[]>([]);
   const [subjectRows, setSubjectRows] = useState<Record<string, SubjectDraftRow>>({});
   const [saving, setSaving] = useState(false);
+
+  // District virtual class merge prefs & Step 2 filters
+  const [districtMergePrefs, setDistrictMergePrefs] = useState<CollegeClassMergePrefs>(() =>
+    readCollegeClassMergePrefs(DISTRICT_CLASS_MERGE_SCOPE)
+  );
+  const [matrixClassFilter, setMatrixClassFilter] = useState('ALL');
+  const [matrixSearch, setMatrixSearch] = useState('');
+  const [matrixSelectedOnly, setMatrixSelectedOnly] = useState(false);
+
+  useEffect(() => {
+    setDistrictMergePrefs(readCollegeClassMergePrefs(DISTRICT_CLASS_MERGE_SCOPE));
+    const onClassChange = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ collegeId?: string }>).detail;
+      if (!detail?.collegeId || detail.collegeId === DISTRICT_CLASS_MERGE_SCOPE) {
+        setDistrictMergePrefs(readCollegeClassMergePrefs(DISTRICT_CLASS_MERGE_SCOPE));
+      }
+    };
+    window.addEventListener(OFFERED_CLASSES_EVENT, onClassChange);
+    return () => window.removeEventListener(OFFERED_CLASSES_EVENT, onClassChange);
+  }, []);
+
+  const classMergeModel = useMemo(
+    () => buildClassMergeModel(classes, districtMergePrefs, new Map()),
+    [classes, districtMergePrefs]
+  );
+
+  const builderClassOptions = useMemo(
+    () => classMergeModel.deduplicateClasses(classes),
+    [classMergeModel, classes]
+  );
+
+  const selectedRawClasses = useMemo(
+    () => classes.filter((c) => selectedClassIds.includes(c.class_id)),
+    [classes, selectedClassIds]
+  );
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -402,18 +444,30 @@ export function ExaminationManagerPanel({ currentUser }: ExaminationManagerPanel
 
             {/* Applicable Classes */}
             <div>
-              <p className="text-xs font-semibold text-slate-700 mb-2">1. Select Applicable Classes</p>
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                <p className="text-xs font-semibold text-slate-700">1. Select Applicable Classes</p>
+                {classMergeModel.enabled && classMergeModel.duplicateGroups.length > 0 ? (
+                  <span className="text-[11px] font-medium text-[#15803D]">
+                    {classMergeModel.duplicateGroups.length} duplicate spelling group(s) merged virtually
+                  </span>
+                ) : null}
+              </div>
               {classes.length === 0 ? (
                 <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
                   No active classes found. Add First Year / Second Year classes in &ldquo;Subjects &amp; Classes&rdquo; first.
                 </div>
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-                  {classes.map((c) => {
-                    const checked = selectedClassIds.includes(c.class_id);
+                  {builderClassOptions.map((opt) => {
+                    const checked = opt.member_ids.some((id) => selectedClassIds.includes(id));
                     return (
                       <label
-                        key={c.class_id}
+                        key={opt.canonical_key}
+                        title={
+                          opt.is_merged
+                            ? `Includes: ${opt.member_names.join(', ')}`
+                            : undefined
+                        }
                         className={`flex items-center gap-2.5 rounded-lg border px-3 py-2.5 text-sm cursor-pointer bg-white ${
                           checked ? 'border-[#0F294A] text-slate-900' : 'border-slate-200 text-slate-600'
                         }`}
@@ -421,11 +475,26 @@ export function ExaminationManagerPanel({ currentUser }: ExaminationManagerPanel
                         <input
                           type="checkbox"
                           checked={checked}
-                          onChange={() => toggleClassSelection(c.class_id)}
+                          onChange={() => {
+                            if (checked) {
+                              setSelectedClassIds((prev) =>
+                                prev.filter((id) => !opt.member_ids.includes(id))
+                              );
+                            } else {
+                              toggleClassSelection(opt.class_id);
+                            }
+                          }}
                           className="h-4 w-4 accent-[#0F294A]"
                         />
-                        <span className="font-medium truncate">{c.class_name}</span>
-                        <span className="ml-auto text-xs font-mono text-slate-500">Y{c.year_level}</span>
+                        <span className="min-w-0">
+                          <span className="font-medium block truncate">{opt.display_name}</span>
+                          {opt.is_merged ? (
+                            <span className="text-[11px] text-[#15803D] block">
+                              {opt.merged_count} spellings merged
+                            </span>
+                          ) : null}
+                        </span>
+                        <span className="ml-auto text-xs font-mono text-slate-500">Y{opt.year_level}</span>
                       </label>
                     );
                   })}
@@ -434,10 +503,48 @@ export function ExaminationManagerPanel({ currentUser }: ExaminationManagerPanel
             </div>
 
             {/* Applicable Subjects & Marking Rules */}
-            <div>
-              <p className="text-xs font-semibold text-slate-700 mb-2">
-                2. Configure Applicable Subjects, Maximum Marks, Passing Criteria &amp; Result Mode
-              </p>
+            <div className="space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                <p className="text-xs font-semibold text-slate-700">
+                  2. Configure Applicable Subjects, Maximum Marks, Passing Criteria &amp; Result Mode
+                </p>
+                {selectedRawClasses.length > 0 && subjects.length > 0 ? (
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <div className="relative">
+                      <Search className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={matrixSearch}
+                        onChange={(e) => setMatrixSearch(e.target.value)}
+                        placeholder="Filter subject..."
+                        className="pl-7 pr-2.5 py-1.5 rounded border border-slate-300 bg-white text-xs w-36"
+                      />
+                    </div>
+                    <select
+                      value={matrixClassFilter}
+                      onChange={(e) => setMatrixClassFilter(e.target.value)}
+                      aria-label="Filter matrix by class"
+                      className="px-2.5 py-1.5 rounded border border-slate-300 bg-white text-xs"
+                    >
+                      <option value="ALL">All Selected Classes ({selectedRawClasses.length})</option>
+                      {selectedRawClasses.map((c) => (
+                        <option key={c.class_id} value={c.class_id}>
+                          {classMergeModel.getDisplayName(c.class_id, c.class_name)} (Y{c.year_level})
+                        </option>
+                      ))}
+                    </select>
+                    <label className="inline-flex items-center gap-1.5 text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={matrixSelectedOnly}
+                        onChange={(e) => setMatrixSelectedOnly(e.target.checked)}
+                        className="accent-[#0F294A]"
+                      />
+                      Included only
+                    </label>
+                  </div>
+                ) : null}
+              </div>
               {subjects.length === 0 ? (
                 <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
                   No active subjects found. Add subjects in &ldquo;Subjects &amp; Classes&rdquo; first.
@@ -445,10 +552,10 @@ export function ExaminationManagerPanel({ currentUser }: ExaminationManagerPanel
               ) : selectedClassIds.length === 0 ? (
                 <p className="text-xs text-slate-500">Select one or more classes above to configure subjects.</p>
               ) : (
-                <div className="overflow-x-auto bg-white border border-slate-200 rounded-lg">
+                <div className="overflow-x-auto max-h-[460px] bg-white border border-slate-200 rounded-lg">
                   <table className="w-full text-left border-collapse text-xs">
-                    <thead>
-                      <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                    <thead className="sticky top-0 z-10 bg-slate-50">
+                      <tr className="border-b border-slate-200 text-slate-600">
                         <th className="py-2.5 px-3 font-semibold">Include</th>
                         <th className="py-2.5 px-3 font-semibold">Class</th>
                         <th className="py-2.5 px-3 font-semibold">Subject</th>
@@ -459,39 +566,58 @@ export function ExaminationManagerPanel({ currentUser }: ExaminationManagerPanel
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {classes
-                        .filter((c) => selectedClassIds.includes(c.class_id))
-                        .flatMap((c) =>
-                          subjects.map((s) => {
-                            const key = makeRowKey(c.class_id, s.subject_id);
-                            const row = subjectRows[key] || {
-                              selected: true,
-                              class_id: c.class_id,
-                              subject_id: s.subject_id,
-                              grading_mode: s.grading_mode,
-                              max_marks: s.default_max_marks,
-                              pass_mode: 'MARKS' as const,
-                              pass_value: s.default_pass_marks,
-                            };
-                            const computedPassMarks =
-                              row.pass_mode === 'PERCENTAGE'
-                                ? Math.round((row.max_marks * row.pass_value) / 100)
-                                : row.pass_value;
-                            return (
-                              <tr key={key} className={row.selected ? 'bg-white' : 'bg-slate-50/60 opacity-60'}>
-                                <td className="py-2 px-3">
-                                  <input
-                                    type="checkbox"
-                                    checked={row.selected}
-                                    onChange={(e) => updateSubjectDraft(key, { selected: e.target.checked })}
-                                    className="h-4 w-4 accent-[#0F294A]"
-                                  />
-                                </td>
-                                <td className="py-2 px-3 font-medium text-slate-800">{c.class_name}</td>
-                                <td className="py-2 px-3 text-slate-800">
-                                  {s.subject_name}{' '}
-                                  <span className="font-mono text-slate-400">({s.subject_code})</span>
-                                </td>
+                      {selectedRawClasses
+                        .filter((c) => matrixClassFilter === 'ALL' || c.class_id === matrixClassFilter)
+                        .flatMap((c) => {
+                          const displayClass = classMergeModel.getDisplayName(c.class_id, c.class_name);
+                          const q = matrixSearch.trim().toLowerCase();
+                          return subjects
+                            .filter((s) =>
+                              !q
+                                ? true
+                                : s.subject_name.toLowerCase().includes(q) ||
+                                  s.subject_code.toLowerCase().includes(q)
+                            )
+                            .map((s) => {
+                              const key = makeRowKey(c.class_id, s.subject_id);
+                              const row = subjectRows[key] || {
+                                selected: true,
+                                class_id: c.class_id,
+                                subject_id: s.subject_id,
+                                grading_mode: s.grading_mode,
+                                max_marks: s.default_max_marks,
+                                pass_mode: 'MARKS' as const,
+                                pass_value: s.default_pass_marks,
+                              };
+                              if (matrixSelectedOnly && !row.selected) return null;
+                              const computedPassMarks =
+                                row.pass_mode === 'PERCENTAGE'
+                                  ? Math.round((row.max_marks * row.pass_value) / 100)
+                                  : row.pass_value;
+                              return (
+                                <tr key={key} className={row.selected ? 'bg-white' : 'bg-slate-50/60 opacity-60'}>
+                                  <td className="py-2 px-3">
+                                    <input
+                                      type="checkbox"
+                                      checked={row.selected}
+                                      onChange={(e) => updateSubjectDraft(key, { selected: e.target.checked })}
+                                      className="h-4 w-4 accent-[#0F294A]"
+                                    />
+                                  </td>
+                                  <td
+                                    className="py-2 px-3 font-medium text-slate-800"
+                                    title={
+                                      displayClass !== c.class_name
+                                        ? `Original record: ${c.class_name}`
+                                        : undefined
+                                    }
+                                  >
+                                    {displayClass}
+                                  </td>
+                                  <td className="py-2 px-3 text-slate-800">
+                                    {s.subject_name}{' '}
+                                    <span className="font-mono text-slate-400">({s.subject_code})</span>
+                                  </td>
                                 <td className="py-2 px-3">
                                   <select
                                     disabled={!row.selected}
@@ -551,10 +677,10 @@ export function ExaminationManagerPanel({ currentUser }: ExaminationManagerPanel
                                     {row.pass_mode === 'PERCENTAGE' ? `% (${computedPassMarks}m)` : 'm'}
                                   </span>
                                 </td>
-                              </tr>
-                            );
-                          })
-                        )}
+                                </tr>
+                              );
+                            });
+                        })}
                     </tbody>
                   </table>
                 </div>

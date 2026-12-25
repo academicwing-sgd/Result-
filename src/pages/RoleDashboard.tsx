@@ -50,6 +50,11 @@ const ControllerTeachersPanel = lazyWithRetry(() =>
 const ControllerSubjectsPanel = lazyWithRetry(() =>
   import('../components/controller/ControllerSubjectsPanel').then((m) => ({ default: m.ControllerSubjectsPanel }))
 );
+const CollegeCurriculumConfigPanel = lazyWithRetry(() =>
+  import('../components/controller/CollegeCurriculumConfigPanel').then((m) => ({
+    default: m.CollegeCurriculumConfigPanel,
+  }))
+);
 const ControllerStudentsPanel = lazyWithRetry(() =>
   import('../components/controller/ControllerStudentsPanel').then((m) => ({ default: m.ControllerStudentsPanel }))
 );
@@ -208,6 +213,11 @@ export function RoleDashboard({ user, activeNav, onSelectNav }: RoleDashboardPro
   if (user.role === 'COLLEGE_CONTROLLER') {
     if (activeNav === 'controller-teachers') {
       return withSuspense(<ControllerTeachersPanel currentUser={user} />);
+    }
+    if (activeNav === 'controller-config') {
+      return withSuspense(
+        <CollegeCurriculumConfigPanel currentUser={user} onNavigate={onSelectNav} />
+      );
     }
     if (activeNav === 'controller-subjects') {
       return withSuspense(<ControllerSubjectsPanel currentUser={user} onNavigate={onSelectNav} />);

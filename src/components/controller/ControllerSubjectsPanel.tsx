@@ -695,13 +695,22 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
           </div>
 
           {onNavigate ? (
-            <button
-              type="button"
-              onClick={() => onNavigate('controller-teachers')}
-              className="text-xs font-semibold text-[#0F294A] hover:underline"
-            >
-              Manage Teacher Accounts &rarr;
-            </button>
+            <div className="flex flex-wrap items-center gap-4">
+              <button
+                type="button"
+                onClick={() => onNavigate('controller-config')}
+                className="text-xs font-semibold text-[#15803D] hover:underline"
+              >
+                Full Subjects &amp; Classes Setup &rarr;
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('controller-teachers')}
+                className="text-xs font-semibold text-[#0F294A] hover:underline"
+              >
+                Manage Teacher Accounts &rarr;
+              </button>
+            </div>
           ) : null}
         </div>
       </section>

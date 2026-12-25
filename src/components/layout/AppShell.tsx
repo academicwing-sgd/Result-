@@ -16,6 +16,7 @@ import {
   Menu,
   Settings2,
   Shield,
+  SlidersHorizontal,
   UserCheck,
   Users,
   X,
@@ -83,6 +84,13 @@ export const ROLE_NAV_ITEMS: NavItem[] = [
     path: '/controller/teachers',
     label: 'Teachers & Assignments',
     icon: <Users className="h-4 w-4" />,
+    roles: ['COLLEGE_CONTROLLER'],
+  },
+  {
+    id: 'controller-config',
+    path: '/controller/curriculum-config',
+    label: 'Offered Subjects & Classes',
+    icon: <SlidersHorizontal className="h-4 w-4" />,
     roles: ['COLLEGE_CONTROLLER'],
   },
   {

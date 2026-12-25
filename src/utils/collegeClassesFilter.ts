@@ -3,6 +3,7 @@ import type { ClassRecord, TeacherAssignmentRecord } from '../types/domain';
 const OFFERED_CLASSES_PREFIX = 'hed_college_offered_classes_v1::';
 const CLASS_MERGE_PREFS_PREFIX = 'hed_college_class_merge_prefs_v1::';
 export const OFFERED_CLASSES_EVENT = 'hed-offered-classes-changed';
+export const DISTRICT_CLASS_MERGE_SCOPE = '__DISTRICT_ADMIN__';
 
 export interface CollegeClassMergePrefs {
   enabled: boolean;
@@ -806,4 +807,24 @@ export function findSimilarClassAssignmentWarning(
       return keyMap.get(a.class_id) === targetFp;
     }) || null
   );
+}
+
+/**
+ * Checks whether a candidate class name/code/year collides with existing classes
+ * under normalized spelling or single-character typo matching.
+ */
+export function findMatchingClassDuplicates(
+  classes: ClassRecord[],
+  probe: Pick<ClassRecord, 'class_name' | 'class_code' | 'year_level'>,
+  excludeClassId?: string
+): ClassRecord[] {
+  const cleanName = probe.class_name.trim();
+  if (!cleanName) return [];
+  const probeFp = normalizeClassFingerprint(probe);
+  return classes.filter((c) => {
+    if (excludeClassId && c.class_id === excludeClassId) return false;
+    if (c.year_level !== probe.year_level) return false;
+    const fp = normalizeClassFingerprint(c);
+    return fp === probeFp || areFingerprintsTypoEquivalent(probeFp, fp);
+  });
 }

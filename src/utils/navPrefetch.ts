@@ -12,6 +12,7 @@ const NAV_PREFETCHERS: Record<string, () => Promise<unknown>> = {
   'district-reports': () => import('../components/district/DistrictAnalyticsPanel'),
   sessions: () => import('../components/auth/SessionsPanel'),
   'controller-teachers': () => import('../components/controller/ControllerTeachersPanel'),
+  'controller-config': () => import('../components/controller/CollegeCurriculumConfigPanel'),
   'controller-subjects': () => import('../components/controller/ControllerSubjectsPanel'),
   students: () => import('../components/controller/ControllerStudentsPanel'),
   'controller-monitoring': () => import('../components/controller/ControllerMonitoringPanel'),
