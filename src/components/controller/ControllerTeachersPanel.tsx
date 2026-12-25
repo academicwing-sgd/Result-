@@ -18,6 +18,13 @@ import {
   OFFERED_SUBJECTS_EVENT,
   readCollegeOfferedSubjectIds,
 } from '../../utils/collegeSubjectsFilter';
+import {
+  analyzeClassDuplicates,
+  filterClassesForCollege,
+  findSimilarClassAssignmentWarning,
+  OFFERED_CLASSES_EVENT,
+  readCollegeOfferedClassIds,
+} from '../../utils/collegeClassesFilter';
 import { BulkImportTeachersModal } from './BulkImportTeachersModal';
 import type {
   AuthUser,
@@ -121,7 +128,12 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
         setAssignForm((prev) => ({ ...prev, teacher_id: firstActive.teacher_id }));
       }
       if (!assignForm.class_id && cList.length > 0) {
-        setAssignForm((prev) => ({ ...prev, class_id: cList[0].class_id }));
+        const savedClasses = readCollegeOfferedClassIds(currentUser.college_id);
+        const preferred = filterClassesForCollege(cList, savedClasses);
+        setAssignForm((prev) => ({
+          ...prev,
+          class_id: preferred[0]?.class_id || cList[0].class_id,
+        }));
       }
       if (!assignForm.subject_id && sList.length > 0) {
         setAssignForm((prev) => ({ ...prev, subject_id: sList[0].subject_id }));
@@ -153,6 +165,43 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
     window.addEventListener(OFFERED_SUBJECTS_EVENT, onChange);
     return () => window.removeEventListener(OFFERED_SUBJECTS_EVENT, onChange);
   }, [currentUser.college_id]);
+
+  const [offeredClassIds, setOfferedClassIds] = useState<string[] | null>(() =>
+    readCollegeOfferedClassIds(currentUser.college_id)
+  );
+
+  useEffect(() => {
+    setOfferedClassIds(readCollegeOfferedClassIds(currentUser.college_id));
+    const onClassChange = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ collegeId?: string }>).detail;
+      if (!detail?.collegeId || detail.collegeId === currentUser.college_id) {
+        setOfferedClassIds(readCollegeOfferedClassIds(currentUser.college_id));
+      }
+    };
+    window.addEventListener(OFFERED_CLASSES_EVENT, onClassChange);
+    return () => window.removeEventListener(OFFERED_CLASSES_EVENT, onClassChange);
+  }, [currentUser.college_id]);
+
+  const assignmentCountByClassId = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const a of assignments) {
+      if (a.is_active) map.set(a.class_id, (map.get(a.class_id) || 0) + 1);
+    }
+    return map;
+  }, [assignments]);
+
+  const assignableClasses = useMemo(() => {
+    return filterClassesForCollege(
+      classes,
+      offeredClassIds,
+      assignForm.class_id ? [assignForm.class_id] : undefined
+    );
+  }, [classes, offeredClassIds, assignForm.class_id]);
+
+  const assignableClassDuplicates = useMemo(
+    () => analyzeClassDuplicates(assignableClasses),
+    [assignableClasses]
+  );
 
   const assignableSubjects = useMemo(() => {
     return filterSubjectsForCollege(
@@ -195,6 +244,11 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
       ) || null
     );
   }, [assignments, assignForm]);
+
+  const similarClassAssignWarning = useMemo(() => {
+    if (duplicateAssignMatch) return null;
+    return findSimilarClassAssignmentWarning(assignments, classes, assignForm);
+  }, [duplicateAssignMatch, assignments, classes, assignForm]);
 
   async function handleCreateTeacher(e: FormEvent) {
     e.preventDefault();
@@ -699,11 +753,18 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
                   className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
                 >
                   <option value="">Select Class</option>
-                  {classes.map((c) => (
-                    <option key={c.class_id} value={c.class_id}>
-                      {c.class_name} (Year {c.year_level})
-                    </option>
-                  ))}
+                  {assignableClasses.map((c) => {
+                    const isDup = assignableClassDuplicates.duplicateIds.has(c.class_id);
+                    const count = assignmentCountByClassId.get(c.class_id) || 0;
+                    const suffix = isDup
+                      ? ` · ${c.class_code}${count > 0 ? `, ${count} used` : ''}`
+                      : '';
+                    return (
+                      <option key={c.class_id} value={c.class_id}>
+                        {c.class_name} (Year {c.year_level}){suffix}
+                      </option>
+                    );
+                  })}
                 </select>
               </div>
 
@@ -784,6 +845,10 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
             {duplicateAssignMatch ? (
               <p className="mt-3 text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
                 Duplicate active assignment detected: this teacher is already actively assigned to this subject and class for session {assignForm.academic_session}.
+              </p>
+            ) : similarClassAssignWarning ? (
+              <p className="mt-3 text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                Possible duplicate class spelling: this teacher is already assigned to {similarClassAssignWarning.subject_name} in &ldquo;{similarClassAssignWarning.class_name}&rdquo; for session {assignForm.academic_session}. Verify before saving.
               </p>
             ) : null}
           </section>

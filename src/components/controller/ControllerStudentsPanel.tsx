@@ -19,6 +19,11 @@ import {
   OFFERED_SUBJECTS_EVENT,
   readCollegeOfferedSubjectIds,
 } from '../../utils/collegeSubjectsFilter';
+import {
+  filterClassesForCollege,
+  OFFERED_CLASSES_EVENT,
+  readCollegeOfferedClassIds,
+} from '../../utils/collegeClassesFilter';
 import { VirtualTableBody } from '../common/VirtualTable';
 import { PromoteClassModal } from './PromoteClassModal';
 import { ExamHallKitModal } from './ExamHallKitModal';
@@ -120,7 +125,12 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
       }
       setError(null);
       if (!studentForm.class_id && cList.length > 0) {
-        setStudentForm((p) => ({ ...p, class_id: cList[0].class_id }));
+        const savedClasses = readCollegeOfferedClassIds(currentUser.college_id);
+        const preferred = filterClassesForCollege(cList, savedClasses);
+        setStudentForm((p) => ({
+          ...p,
+          class_id: preferred[0]?.class_id || cList[0].class_id,
+        }));
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load student records.');
@@ -150,6 +160,43 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
     window.addEventListener(OFFERED_SUBJECTS_EVENT, onChange);
     return () => window.removeEventListener(OFFERED_SUBJECTS_EVENT, onChange);
   }, [currentUser.college_id]);
+
+  const [offeredClassIds, setOfferedClassIds] = useState<string[] | null>(() =>
+    readCollegeOfferedClassIds(currentUser.college_id)
+  );
+
+  useEffect(() => {
+    setOfferedClassIds(readCollegeOfferedClassIds(currentUser.college_id));
+    const onClassChange = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ collegeId?: string }>).detail;
+      if (!detail?.collegeId || detail.collegeId === currentUser.college_id) {
+        setOfferedClassIds(readCollegeOfferedClassIds(currentUser.college_id));
+      }
+    };
+    window.addEventListener(OFFERED_CLASSES_EVENT, onClassChange);
+    return () => window.removeEventListener(OFFERED_CLASSES_EVENT, onClassChange);
+  }, [currentUser.college_id]);
+
+  const studentClassIdsInUse = useMemo(() => {
+    const ids = new Set<string>();
+    for (const st of students) {
+      if (st.class_id) ids.add(st.class_id);
+    }
+    if (classFilter) ids.add(classFilter);
+    return ids;
+  }, [students, classFilter]);
+
+  const filterDropdownClasses = useMemo(() => {
+    return filterClassesForCollege(classes, offeredClassIds, studentClassIdsInUse);
+  }, [classes, offeredClassIds, studentClassIdsInUse]);
+
+  const selectableStudentClasses = useMemo(() => {
+    return filterClassesForCollege(
+      classes,
+      offeredClassIds,
+      studentForm.class_id ? [studentForm.class_id] : undefined
+    );
+  }, [classes, offeredClassIds, studentForm.class_id]);
 
   const selectableStudentSubjects = useMemo(() => {
     return filterSubjectsForCollege(
@@ -222,7 +269,7 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
       registration_no: '',
       student_name: '',
       father_name: '',
-      class_id: classes[0]?.class_id || '',
+      class_id: selectableStudentClasses[0]?.class_id || classes[0]?.class_id || '',
       section_name: '',
       admission_year: String(new Date().getFullYear()),
       enrolled_subject_ids: [],
@@ -681,7 +728,11 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
                         className="px-2 py-1 border border-slate-300 rounded bg-white"
                       >
                         <option value="">Select Class</option>
-                        {classes.map((c) => (
+                        {filterClassesForCollege(
+                          classes,
+                          offeredClassIds,
+                          row.class_id ? [row.class_id] : undefined
+                        ).map((c) => (
                           <option key={c.class_id} value={c.class_id}>
                             {c.class_name}
                           </option>
@@ -749,7 +800,7 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
               className="min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
             >
               <option value="">All Classes</option>
-              {classes.map((c) => (
+              {filterDropdownClasses.map((c) => (
                 <option key={c.class_id} value={c.class_id}>
                   {c.class_name} (Year {c.year_level})
                 </option>
@@ -1017,7 +1068,7 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
                     className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
                   >
                     <option value="">Select Class</option>
-                    {classes.map((c) => (
+                    {selectableStudentClasses.map((c) => (
                       <option key={c.class_id} value={c.class_id}>
                         {c.class_name} (Year {c.year_level})
                       </option>

@@ -21,6 +21,17 @@ import {
   readCollegeOfferedSubjectIds,
   saveCollegeOfferedSubjectIds,
 } from '../../utils/collegeSubjectsFilter';
+import {
+  analyzeClassDuplicates,
+  clearCollegeOfferedClassIds,
+  filterClassesForCollege,
+  findSimilarClassAssignmentWarning,
+  OFFERED_CLASSES_EVENT,
+  readCollegeOfferedClassIds,
+  recommendUniqueClassIds,
+  saveCollegeOfferedClassIds,
+  sortClassesGroupingDuplicates,
+} from '../../utils/collegeClassesFilter';
 import type {
   AuthUser,
   ClassRecord,
@@ -59,6 +70,16 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
   const [offeredDraftIds, setOfferedDraftIds] = useState<string[]>([]);
   const [offeredSearch, setOfferedSearch] = useState('');
   const [offeredStreamFilter, setOfferedStreamFilter] = useState('ALL');
+
+  // Per-college offered classes filter & spelling-duplicate cleaner (non-destructive)
+  const [offeredClassIds, setOfferedClassIds] = useState<string[] | null>(() =>
+    readCollegeOfferedClassIds(currentUser.college_id)
+  );
+  const [offeredClassesModalOpen, setOfferedClassesModalOpen] = useState(false);
+  const [offeredClassDraftIds, setOfferedClassDraftIds] = useState<string[]>([]);
+  const [offeredClassSearch, setOfferedClassSearch] = useState('');
+  const [offeredClassYearFilter, setOfferedClassYearFilter] = useState<'ALL' | '1' | '2'>('ALL');
+  const [offeredClassDuplicatesOnly, setOfferedClassDuplicatesOnly] = useState(false);
 
   // Add / Edit Subject Modal
   const [subjectModalOpen, setSubjectModalOpen] = useState(false);
@@ -124,12 +145,81 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
     return () => window.removeEventListener(OFFERED_SUBJECTS_EVENT, onChange);
   }, [currentUser.college_id]);
 
+  useEffect(() => {
+    setOfferedClassIds(readCollegeOfferedClassIds(currentUser.college_id));
+    const onClassChange = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ collegeId?: string }>).detail;
+      if (!detail?.collegeId || detail.collegeId === currentUser.college_id) {
+        setOfferedClassIds(readCollegeOfferedClassIds(currentUser.college_id));
+      }
+    };
+    window.addEventListener(OFFERED_CLASSES_EVENT, onClassChange);
+    return () => window.removeEventListener(OFFERED_CLASSES_EVENT, onClassChange);
+  }, [currentUser.college_id]);
+
   const activeTeachers = useMemo(() => teachers.filter((t) => t.is_active), [teachers]);
   const activeAssignments = useMemo(() => assignments.filter((a) => a.is_active), [assignments]);
 
   const assignedSubjectIds = useMemo(() => {
     return new Set(activeAssignments.map((a) => a.subject_id));
   }, [activeAssignments]);
+
+  const assignmentCountByClassId = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const a of activeAssignments) {
+      map.set(a.class_id, (map.get(a.class_id) || 0) + 1);
+    }
+    return map;
+  }, [activeAssignments]);
+
+  const classDuplicates = useMemo(() => analyzeClassDuplicates(classes), [classes]);
+
+  const collegeClasses = useMemo(() => {
+    return filterClassesForCollege(classes, offeredClassIds);
+  }, [classes, offeredClassIds]);
+
+  const assignableClasses = useMemo(() => {
+    return filterClassesForCollege(
+      classes,
+      offeredClassIds,
+      assignForm.class_id ? [assignForm.class_id] : undefined
+    );
+  }, [classes, offeredClassIds, assignForm.class_id]);
+
+  const assignableClassDuplicates = useMemo(
+    () => analyzeClassDuplicates(assignableClasses),
+    [assignableClasses]
+  );
+
+  const visibleClassDuplicates = useMemo(
+    () => analyzeClassDuplicates(collegeClasses),
+    [collegeClasses]
+  );
+
+  const offeredModalClasses = useMemo(() => {
+    const q = offeredClassSearch.trim().toLowerCase();
+    const sorted = sortClassesGroupingDuplicates(classes);
+    return sorted.filter((c) => {
+      if (offeredClassYearFilter !== 'ALL' && String(c.year_level) !== offeredClassYearFilter) {
+        return false;
+      }
+      if (offeredClassDuplicatesOnly && !classDuplicates.duplicateIds.has(c.class_id)) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        c.class_name.toLowerCase().includes(q) ||
+        c.class_code.toLowerCase().includes(q) ||
+        (c.program_group || '').toLowerCase().includes(q)
+      );
+    });
+  }, [
+    classes,
+    offeredClassSearch,
+    offeredClassYearFilter,
+    offeredClassDuplicatesOnly,
+    classDuplicates.duplicateIds,
+  ]);
 
   const collegeSubjects = useMemo(() => {
     return filterSubjectsForCollege(subjects, offeredSubjectIds);
@@ -228,6 +318,11 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
     );
   }, [assignments, assignForm]);
 
+  const similarClassAssignWarning = useMemo(() => {
+    if (duplicateAssignMatch) return null;
+    return findSimilarClassAssignmentWarning(assignments, classes, assignForm);
+  }, [duplicateAssignMatch, assignments, classes, assignForm]);
+
   function openAddSubjectModal() {
     setEditingSubject(null);
     setSubjectModalError(null);
@@ -283,11 +378,40 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
     setFeedback('Showing all active District subjects again on your college portal.');
   }
 
+  function openOfferedClassesModal() {
+    const initial =
+      offeredClassIds !== null ? offeredClassIds : classes.map((c) => c.class_id);
+    setOfferedClassDraftIds(initial);
+    setOfferedClassSearch('');
+    setOfferedClassYearFilter('ALL');
+    setOfferedClassDuplicatesOnly(false);
+    setOfferedClassesModalOpen(true);
+  }
+
+  function handleSaveOfferedClasses() {
+    saveCollegeOfferedClassIds(currentUser.college_id, offeredClassDraftIds);
+    setOfferedClassIds(offeredClassDraftIds);
+    setOfferedClassesModalOpen(false);
+    setFeedback(
+      `Saved ${offeredClassDraftIds.length} active class(es) for your college. Duplicate or unused classes are hidden on your portal only — existing assignments, students, and submitted marks remain untouched.`
+    );
+  }
+
+  function handleResetOfferedClasses() {
+    clearCollegeOfferedClassIds(currentUser.college_id);
+    setOfferedClassIds(null);
+    setOfferedClassesModalOpen(false);
+    setFeedback('Showing all active District classes again on your college portal.');
+  }
+
   function openAssignModal(preselectedSubjectId?: string) {
     setAssignModalError(null);
     const defaultTeacherId =
       assignForm.teacher_id || activeTeachers[0]?.teacher_id || teachers[0]?.teacher_id || '';
-    const defaultClassId = assignForm.class_id || classes[0]?.class_id || '';
+    const defaultClassId =
+      assignForm.class_id && collegeClasses.some((c) => c.class_id === assignForm.class_id)
+        ? assignForm.class_id
+        : collegeClasses[0]?.class_id || classes[0]?.class_id || '';
     const fallbackSubId =
       collegeSubjects[0]?.subject_id || subjects[0]?.subject_id || '';
     const defaultSubjectId =
@@ -418,9 +542,14 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
       icon: <Users className="h-4 w-4" />,
     },
     {
-      label: 'District Classes',
-      value: classes.length,
-      sub: 'HSSC-I & HSSC-II',
+      label: offeredClassIds !== null ? 'Offered Classes' : 'District Classes',
+      value: collegeClasses.length,
+      sub:
+        offeredClassIds !== null
+          ? `of ${classes.length} district class(es)`
+          : classDuplicates.duplicateGroupCount > 0
+            ? `${classDuplicates.duplicateGroupCount} duplicate group(s)`
+            : 'HSSC-I & HSSC-II',
       icon: <GraduationCap className="h-4 w-4" />,
     },
   ];
@@ -449,6 +578,17 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
               {offeredSubjectIds !== null
                 ? `Offered Subjects (${collegeSubjects.length}/${subjects.length})`
                 : 'Select Offered Subjects'}
+            </button>
+            <button
+              type="button"
+              onClick={openOfferedClassesModal}
+              disabled={classes.length === 0}
+              className="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-[#0F294A]/30 bg-white text-xs font-semibold text-[#0F294A] hover:bg-slate-50 disabled:opacity-50 transition-colors whitespace-nowrap"
+            >
+              <GraduationCap className="h-4 w-4" />
+              {offeredClassIds !== null
+                ? `Classes (${collegeClasses.length}/${classes.length})`
+                : 'Select Classes'}
             </button>
             <button
               type="button"
@@ -504,7 +644,7 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
                   : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
               }`}
             >
-              District Classes ({classes.length})
+              District Classes ({collegeClasses.length})
             </button>
           </div>
 
@@ -775,14 +915,51 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
       {/* Tab 3: District Classes Reference */}
       {activeTab === 'classes' ? (
         <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
-          <div>
-            <h3 className="text-sm font-semibold text-slate-900">Active District Intermediate Classes</h3>
-            <p className="mt-1 text-xs text-slate-500">
-              Standardized First Year (HSSC-I) and Second Year (HSSC-II) classes configured by District Administration for subject assignments.
-            </p>
+          <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-semibold text-slate-900">
+                Active College &amp; District Intermediate Classes
+              </h3>
+              <p className="mt-1 text-xs text-slate-500">
+                Hide duplicate spelling entries (e.g. &ldquo;Pre Medical&rdquo; vs &ldquo;Pre-Medical&rdquo;) on your portal only without changing any submitted marks, assignments, or student records.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {offeredClassIds !== null ? (
+                <button
+                  type="button"
+                  onClick={openOfferedClassesModal}
+                  className="text-xs font-semibold text-[#0F294A] hover:underline"
+                >
+                  {classes.length - collegeClasses.length} hidden · Edit list
+                </button>
+              ) : null}
+              <button
+                type="button"
+                onClick={openOfferedClassesModal}
+                disabled={classes.length === 0}
+                className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg border border-[#0F294A]/30 bg-white text-xs font-semibold text-[#0F294A] hover:bg-slate-50 disabled:opacity-50"
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+                {classDuplicates.duplicateGroupCount > 0 && offeredClassIds === null
+                  ? `Hide Duplicate Classes (${classDuplicates.duplicateGroupCount})`
+                  : 'Select Offered Classes'}
+              </button>
+            </div>
           </div>
-          {classes.length === 0 ? (
-            <p className="text-sm text-slate-500">No active classes available.</p>
+
+          {visibleClassDuplicates.duplicateGroupCount > 0 ? (
+            <div className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900">
+              Detected {visibleClassDuplicates.duplicateGroupCount} group(s) of classes with similar names/spellings in your visible list. Click &ldquo;Select Offered Classes&rdquo; to keep only the spellings your college uses.
+            </div>
+          ) : null}
+
+          {collegeClasses.length === 0 ? (
+            <p className="text-sm text-slate-500">
+              {classes.length === 0
+                ? 'No active classes available.'
+                : 'No classes are selected for your college yet. Click "Select Offered Classes" above to pick the classes taught here.'}
+            </p>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse text-sm">
@@ -792,19 +969,34 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
                     <th className="py-3 px-4">Class Name</th>
                     <th className="py-3 px-4">Year Level</th>
                     <th className="py-3 px-4">Program Group</th>
+                    <th className="py-3 pl-4 text-right">College Assignments</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {classes.map((c) => (
-                    <tr key={c.class_id} className="hover:bg-slate-50/70">
-                      <td className="py-3 pr-4 font-mono text-xs text-slate-700">{c.class_code}</td>
-                      <td className="py-3 px-4 font-medium text-slate-900">{c.class_name}</td>
-                      <td className="py-3 px-4 text-xs text-slate-700">
-                        {c.year_level === 2 ? 'Second Year (Part-II)' : 'First Year (Part-I)'}
-                      </td>
-                      <td className="py-3 px-4 text-xs text-slate-600">{c.program_group || 'General'}</td>
-                    </tr>
-                  ))}
+                  {sortClassesGroupingDuplicates(collegeClasses).map((c) => {
+                    const count = assignmentCountByClassId.get(c.class_id) || 0;
+                    const isDup = visibleClassDuplicates.duplicateIds.has(c.class_id);
+                    return (
+                      <tr key={c.class_id} className="hover:bg-slate-50/70">
+                        <td className="py-3 pr-4 font-mono text-xs text-slate-700">{c.class_code}</td>
+                        <td className="py-3 px-4">
+                          <span className="font-medium text-slate-900">{c.class_name}</span>
+                          {isDup ? (
+                            <span className="ml-2 text-[11px] font-medium text-amber-700">
+                              Duplicate spelling
+                            </span>
+                          ) : null}
+                        </td>
+                        <td className="py-3 px-4 text-xs text-slate-700">
+                          {c.year_level === 2 ? 'Second Year (Part-II)' : 'First Year (Part-I)'}
+                        </td>
+                        <td className="py-3 px-4 text-xs text-slate-600">{c.program_group || 'General'}</td>
+                        <td className="py-3 pl-4 text-right font-mono text-xs tabular-nums text-slate-700">
+                          {count > 0 ? count : '—'}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -1010,7 +1202,16 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Class *</label>
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label className="block text-xs font-medium text-slate-700">Class *</label>
+                    <button
+                      type="button"
+                      onClick={openOfferedClassesModal}
+                      className="text-[11px] font-semibold text-[#0F294A] hover:underline"
+                    >
+                      Hide duplicates
+                    </button>
+                  </div>
                   <select
                     required
                     value={assignForm.class_id}
@@ -1018,11 +1219,18 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
                     className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
                   >
                     <option value="">Select Class</option>
-                    {classes.map((c) => (
-                      <option key={c.class_id} value={c.class_id}>
-                        {c.class_name} (Year {c.year_level})
-                      </option>
-                    ))}
+                    {assignableClasses.map((c) => {
+                      const isDup = assignableClassDuplicates.duplicateIds.has(c.class_id);
+                      const count = assignmentCountByClassId.get(c.class_id) || 0;
+                      const suffix = isDup
+                        ? ` · ${c.class_code}${count > 0 ? `, ${count} used` : ''}`
+                        : '';
+                      return (
+                        <option key={c.class_id} value={c.class_id}>
+                          {c.class_name} (Year {c.year_level}){suffix}
+                        </option>
+                      );
+                    })}
                   </select>
                 </div>
                 <div>
@@ -1054,6 +1262,12 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
                   Duplicate active assignment detected: {duplicateAssignMatch.teacher_name} is already assigned to{' '}
                   {duplicateAssignMatch.subject_name} ({duplicateAssignMatch.class_name}) for session{' '}
                   {assignForm.academic_session}.
+                </p>
+              ) : similarClassAssignWarning ? (
+                <p className="text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                  Possible duplicate class spelling: {similarClassAssignWarning.teacher_name} is already assigned to{' '}
+                  {similarClassAssignWarning.subject_name} in &ldquo;{similarClassAssignWarning.class_name}&rdquo; for session{' '}
+                  {assignForm.academic_session}. Verify before saving.
                 </p>
               ) : null}
 
@@ -1239,6 +1453,202 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
                   className="min-h-[38px] px-4 py-1.5 rounded-lg bg-[#15803D] text-xs font-semibold text-white hover:bg-[#166534]"
                 >
                   Save Offered Subjects ({offeredDraftIds.length})
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Select Offered Classes Modal (Per-College Filter & Duplicate Cleaner — Non-Destructive) */}
+      {offeredClassesModalOpen ? (
+        <div className="fixed inset-0 z-[60] bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-2xl max-h-[90vh] flex flex-col p-6">
+            <div className="flex items-start justify-between gap-3 pb-3 border-b border-slate-200">
+              <div>
+                <h3 className="text-base font-semibold text-slate-900">
+                  Select Classes Offered in Your College
+                </h3>
+                <p className="mt-1 text-xs text-slate-600">
+                  Similar spellings (such as &ldquo;Pre Medical&rdquo; vs &ldquo;Pre-Medical&rdquo;) are grouped together. Uncheck duplicates or unused classes to hide them on your portal only — nothing is deleted and submitted data stays safe.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setOfferedClassesModalOpen(false)}
+                className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg hover:bg-slate-100 shrink-0"
+                aria-label="Close offered classes selector"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 flex flex-col sm:flex-row gap-2.5">
+              <div className="relative flex-1">
+                <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={offeredClassSearch}
+                  onChange={(e) => setOfferedClassSearch(e.target.value)}
+                  placeholder="Search class name, code, or program..."
+                  className="w-full min-h-[38px] pl-9 pr-3 py-1.5 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-[#0F294A]"
+                />
+              </div>
+              <select
+                value={offeredClassYearFilter}
+                onChange={(e) => setOfferedClassYearFilter(e.target.value as 'ALL' | '1' | '2')}
+                aria-label="Filter classes by year"
+                className="min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg bg-white"
+              >
+                <option value="ALL">All Years</option>
+                <option value="1">First Year (Part-I)</option>
+                <option value="2">Second Year (Part-II)</option>
+              </select>
+            </div>
+
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-semibold text-slate-700 font-mono tabular-nums">
+                {offeredClassDraftIds.length} of {classes.length} selected
+              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                {classDuplicates.duplicateGroupCount > 0 ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setOfferedClassDraftIds(
+                          recommendUniqueClassIds(classes, assignmentCountByClassId)
+                        )
+                      }
+                      className="px-2.5 py-1 rounded border border-amber-300 bg-amber-50 font-semibold text-amber-900 hover:bg-amber-100"
+                    >
+                      Auto-Hide Duplicates
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setOfferedClassDuplicatesOnly((v) => !v)}
+                      className={`px-2.5 py-1 rounded border font-medium ${
+                        offeredClassDuplicatesOnly
+                          ? 'border-[#0F294A] bg-[#0F294A] text-white'
+                          : 'border-slate-300 text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      Duplicates Only ({classDuplicates.duplicateIds.size})
+                    </button>
+                  </>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const visibleIds = offeredModalClasses.map((c) => c.class_id);
+                    setOfferedClassDraftIds((prev) => Array.from(new Set([...prev, ...visibleIds])));
+                  }}
+                  className="px-2.5 py-1 rounded border border-slate-300 font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Select Visible
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOfferedClassDraftIds(Array.from(assignmentCountByClassId.keys()));
+                  }}
+                  className="px-2.5 py-1 rounded border border-slate-300 font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Keep Assigned Only ({assignmentCountByClassId.size})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setOfferedClassDraftIds([])}
+                  className="px-2.5 py-1 rounded border border-slate-300 font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Clear All
+                </button>
+              </div>
+            </div>
+
+            <div className="mt-3 flex-1 overflow-y-auto border border-slate-200 rounded-lg divide-y divide-slate-100">
+              {offeredModalClasses.length === 0 ? (
+                <p className="p-6 text-center text-xs text-slate-500">
+                  No classes match your filter.
+                </p>
+              ) : (
+                offeredModalClasses.map((cls) => {
+                  const isChecked = offeredClassDraftIds.includes(cls.class_id);
+                  const assignCount = assignmentCountByClassId.get(cls.class_id) || 0;
+                  const isDup = classDuplicates.duplicateIds.has(cls.class_id);
+                  return (
+                    <label
+                      key={cls.class_id}
+                      className={`flex items-center justify-between gap-3 px-3.5 py-2.5 cursor-pointer text-xs ${
+                        isChecked ? 'bg-emerald-50/40' : 'hover:bg-slate-50'
+                      }`}
+                    >
+                      <span className="flex items-center gap-3 min-w-0">
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          onChange={(e) => {
+                            setOfferedClassDraftIds((prev) =>
+                              e.target.checked
+                                ? [...prev, cls.class_id]
+                                : prev.filter((id) => id !== cls.class_id)
+                            );
+                          }}
+                          className="h-4 w-4 accent-[#15803D] shrink-0"
+                        />
+                        <span className="min-w-0">
+                          <span className="font-medium text-slate-900 block truncate">
+                            {cls.class_name}
+                          </span>
+                          <span className="text-[11px] text-slate-500 font-mono">
+                            {cls.class_code} · Year {cls.year_level} · {cls.program_group || 'General'}
+                          </span>
+                        </span>
+                      </span>
+                      <span className="flex items-center gap-2 shrink-0 text-[11px]">
+                        {isDup ? (
+                          <span className="font-medium text-amber-700">Duplicate spelling</span>
+                        ) : null}
+                        {assignCount > 0 ? (
+                          <span className="font-medium text-[#15803D]">
+                            Assigned ({assignCount})
+                          </span>
+                        ) : null}
+                      </span>
+                    </label>
+                  );
+                })
+              )}
+            </div>
+
+            <div className="mt-4 pt-3 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
+              {offeredClassIds !== null ? (
+                <button
+                  type="button"
+                  onClick={handleResetOfferedClasses}
+                  className="min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-medium text-slate-600 hover:bg-slate-100"
+                >
+                  Show All District Classes
+                </button>
+              ) : (
+                <span className="text-[11px] text-slate-500">
+                  Existing assignments, students &amp; marks remain completely untouched.
+                </span>
+              )}
+              <div className="flex items-center gap-2 ml-auto">
+                <button
+                  type="button"
+                  onClick={() => setOfferedClassesModalOpen(false)}
+                  className="min-h-[38px] px-4 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveOfferedClasses}
+                  className="min-h-[38px] px-4 py-1.5 rounded-lg bg-[#15803D] text-xs font-semibold text-white hover:bg-[#166534]"
+                >
+                  Save Offered Classes ({offeredClassDraftIds.length})
                 </button>
               </div>
             </div>
