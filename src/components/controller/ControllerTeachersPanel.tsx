@@ -105,6 +105,14 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
     is_active: true,
   });
 
+  // Assignment Matrix instant search & filters
+  const [matrixSearch, setMatrixSearch] = useState('');
+  const [matrixClassFilter, setMatrixClassFilter] = useState('ALL');
+  const [matrixTeacherFilter, setMatrixTeacherFilter] = useState('ALL');
+  const [matrixStatusFilter, setMatrixStatusFilter] = useState<'ALL' | 'ACTIVE' | 'INACTIVE'>('ALL');
+  const [matrixSessionFilter, setMatrixSessionFilter] = useState('ALL');
+  const [togglingAssignmentId, setTogglingAssignmentId] = useState<string | null>(null);
+
   // Add Subject Modal
   const [showAddSubjectModal, setShowAddSubjectModal] = useState(false);
   const [subjectSaving, setSubjectSaving] = useState(false);
@@ -260,6 +268,72 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
         )
     );
   }, [teachers, search, classMergeModel]);
+
+  const assignmentSessions = useMemo(() => {
+    const set = new Set<string>();
+    for (const a of assignments) {
+      if (a.academic_session) set.add(a.academic_session);
+    }
+    return Array.from(set).sort((a, b) => b.localeCompare(a));
+  }, [assignments]);
+
+  const matrixClassOptions = useMemo(() => {
+    const usedIds = new Set(assignments.map((a) => a.class_id));
+    const relevantClasses = classes.filter((c) => usedIds.has(c.class_id));
+    return classMergeModel.deduplicateClasses(relevantClasses, assignmentCountByClassId);
+  }, [assignments, classes, classMergeModel, assignmentCountByClassId]);
+
+  const matrixTeacherOptions = useMemo(() => {
+    const seen = new Map<string, { teacher_id: string; teacher_name: string }>();
+    for (const a of assignments) {
+      if (!seen.has(a.teacher_id)) {
+        seen.set(a.teacher_id, { teacher_id: a.teacher_id, teacher_name: a.teacher_name });
+      }
+    }
+    return Array.from(seen.values()).sort((a, b) => a.teacher_name.localeCompare(b.teacher_name));
+  }, [assignments]);
+
+  const hasActiveMatrixFilters =
+    Boolean(matrixSearch.trim()) ||
+    matrixClassFilter !== 'ALL' ||
+    matrixTeacherFilter !== 'ALL' ||
+    matrixStatusFilter !== 'ALL' ||
+    matrixSessionFilter !== 'ALL';
+
+  const filteredAssignments = useMemo(() => {
+    const q = matrixSearch.trim().toLowerCase();
+    const allowedClassIds =
+      matrixClassFilter !== 'ALL'
+        ? new Set(classMergeModel.getMemberIdsForClassId(matrixClassFilter))
+        : null;
+    return assignments.filter((a) => {
+      if (matrixStatusFilter === 'ACTIVE' && !a.is_active) return false;
+      if (matrixStatusFilter === 'INACTIVE' && a.is_active) return false;
+      if (matrixTeacherFilter !== 'ALL' && a.teacher_id !== matrixTeacherFilter) return false;
+      if (matrixSessionFilter !== 'ALL' && a.academic_session !== matrixSessionFilter) return false;
+      if (allowedClassIds && !allowedClassIds.has(a.class_id)) return false;
+      if (!q) return true;
+      const displayClass = classMergeModel.getDisplayName(a.class_id, a.class_name).toLowerCase();
+      return (
+        a.teacher_name.toLowerCase().includes(q) ||
+        a.teacher_username.toLowerCase().includes(q) ||
+        a.subject_name.toLowerCase().includes(q) ||
+        a.subject_code.toLowerCase().includes(q) ||
+        a.class_name.toLowerCase().includes(q) ||
+        displayClass.includes(q) ||
+        (a.section_name || '').toLowerCase().includes(q) ||
+        (a.academic_session || '').toLowerCase().includes(q)
+      );
+    });
+  }, [
+    assignments,
+    matrixSearch,
+    matrixClassFilter,
+    matrixTeacherFilter,
+    matrixStatusFilter,
+    matrixSessionFilter,
+    classMergeModel,
+  ]);
 
   const existingUsernames = useMemo(
     () => new Set(teachers.map((t) => t.username.trim().toLowerCase())),
@@ -464,14 +538,39 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
   }
 
   async function handleToggleAssignment(a: TeacherAssignmentRecord) {
+    const nextActive = !a.is_active;
+    setTogglingAssignmentId(a.assignment_id);
     setError(null);
     setFeedback(null);
     try {
-      await apiClient.setTeacherAssignmentStatus(a.assignment_id, !a.is_active);
-      setFeedback(`Assignment ${a.subject_name} (${a.class_name}) ${!a.is_active ? 'activated' : 'deactivated'}.`);
-      await loadAll();
+      await apiClient.setTeacherAssignmentStatus(a.assignment_id, nextActive);
+      setAssignments((prev) =>
+        prev.map((item) =>
+          item.assignment_id === a.assignment_id ? { ...item, is_active: nextActive } : item
+        )
+      );
+      setTeachers((prev) =>
+        prev.map((t) =>
+          t.teacher_id === a.teacher_id
+            ? {
+                ...t,
+                assignments: t.assignments.map((item) =>
+                  item.assignment_id === a.assignment_id
+                    ? { ...item, is_active: nextActive }
+                    : item
+                ),
+              }
+            : t
+        )
+      );
+      const displayClass = classMergeModel.getDisplayName(a.class_id, a.class_name);
+      setFeedback(
+        `Assignment ${a.subject_name} (${displayClass}) ${nextActive ? 'activated' : 'deactivated'}.`
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update assignment status.');
+    } finally {
+      setTogglingAssignmentId(null);
     }
   }
 
@@ -949,12 +1048,128 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
           </section>
 
           {/* Assignments List */}
-          <section className="bg-white border border-slate-200 rounded-xl p-6">
-            <h3 className="text-sm font-semibold text-slate-900 mb-4">
-              College Subject Assignment Matrix ({assignments.length})
-            </h3>
+          <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900">
+                  College Subject Assignment Matrix ({assignments.length})
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Search instantly by teacher, subject code, class spelling, or section to find and toggle assignments.
+                </p>
+              </div>
+              <span className="text-xs font-mono tabular-nums text-slate-500">
+                Showing {filteredAssignments.length} of {assignments.length} assignment(s)
+              </span>
+            </div>
+
+            {assignments.length > 0 ? (
+              <div className="flex flex-col lg:flex-row lg:items-center gap-2.5">
+                <div className="relative flex-1 min-w-[220px]">
+                  <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={matrixSearch}
+                    onChange={(e) => setMatrixSearch(e.target.value)}
+                    placeholder="Instant search teacher, subject, code, class, or section..."
+                    aria-label="Search subject assignments"
+                    className="w-full min-h-[38px] pl-9 pr-8 py-1.5 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-[#0F294A]"
+                  />
+                  {matrixSearch ? (
+                    <button
+                      type="button"
+                      onClick={() => setMatrixSearch('')}
+                      aria-label="Clear search"
+                      className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  ) : null}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    value={matrixClassFilter}
+                    onChange={(e) => setMatrixClassFilter(e.target.value)}
+                    aria-label="Filter assignments by class"
+                    className="min-h-[38px] px-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+                  >
+                    <option value="ALL">All Classes</option>
+                    {matrixClassOptions.map((c) => (
+                      <option key={c.canonical_key} value={c.class_id}>
+                        {c.display_name} (Y{c.year_level})
+                      </option>
+                    ))}
+                  </select>
+
+                  <select
+                    value={matrixTeacherFilter}
+                    onChange={(e) => setMatrixTeacherFilter(e.target.value)}
+                    aria-label="Filter assignments by teacher"
+                    className="min-h-[38px] px-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+                  >
+                    <option value="ALL">All Teachers</option>
+                    {matrixTeacherOptions.map((t) => (
+                      <option key={t.teacher_id} value={t.teacher_id}>
+                        {t.teacher_name}
+                      </option>
+                    ))}
+                  </select>
+
+                  {assignmentSessions.length > 1 ? (
+                    <select
+                      value={matrixSessionFilter}
+                      onChange={(e) => setMatrixSessionFilter(e.target.value)}
+                      aria-label="Filter assignments by session"
+                      className="min-h-[38px] px-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white font-mono"
+                    >
+                      <option value="ALL">All Sessions</option>
+                      {assignmentSessions.map((ses) => (
+                        <option key={ses} value={ses}>
+                          {ses}
+                        </option>
+                      ))}
+                    </select>
+                  ) : null}
+
+                  <select
+                    value={matrixStatusFilter}
+                    onChange={(e) =>
+                      setMatrixStatusFilter(e.target.value as 'ALL' | 'ACTIVE' | 'INACTIVE')
+                    }
+                    aria-label="Filter assignments by status"
+                    className="min-h-[38px] px-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+                  >
+                    <option value="ALL">All Status</option>
+                    <option value="ACTIVE">Active Only</option>
+                    <option value="INACTIVE">Inactive Only</option>
+                  </select>
+
+                  {hasActiveMatrixFilters ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMatrixSearch('');
+                        setMatrixClassFilter('ALL');
+                        setMatrixTeacherFilter('ALL');
+                        setMatrixStatusFilter('ALL');
+                        setMatrixSessionFilter('ALL');
+                      }}
+                      className="min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      Clear
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+            ) : null}
+
             {assignments.length === 0 ? (
               <p className="text-sm text-slate-500">No subject assignments created yet.</p>
+            ) : filteredAssignments.length === 0 ? (
+              <div className="border border-slate-200 rounded-lg p-6 text-center text-sm text-slate-600">
+                No assignments match your current search or filters.
+              </div>
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse">
@@ -969,64 +1184,61 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 text-sm">
-                    {assignments.map((a) => (
-                      <tr key={a.assignment_id} className="hover:bg-slate-50/70">
-                        <td className="py-3 pr-4">
-                          <p className="font-medium text-slate-900">{a.teacher_name}</p>
-                          <p className="text-xs font-mono text-slate-500">{a.teacher_username}</p>
-                        </td>
-                        <td className="py-3 px-4">
-                          {(() => {
-                            const displayClass = classMergeModel.getDisplayName(
-                              a.class_id,
-                              a.class_name
-                            );
-                            return (
-                              <span
-                                className="text-slate-800"
-                                title={
-                                  displayClass !== a.class_name
-                                    ? `Original record: ${a.class_name}`
-                                    : undefined
-                                }
-                              >
-                                {displayClass}
-                              </span>
-                            );
-                          })()}
-                          <span className="ml-1.5 text-xs text-slate-500">
-                            ({a.year_level === 2 ? 'Year II' : 'Year I'})
-                          </span>
-                        </td>
-                        <td className="py-3 px-4">
-                          <span className="font-mono text-xs text-slate-500 mr-1.5">{a.subject_code}</span>
-                          <span className="font-medium text-slate-900">{a.subject_name}</span>
-                        </td>
-                        <td className="py-3 px-4 font-mono text-xs text-slate-600">
-                          {a.academic_session} {a.section_name ? `· ${a.section_name}` : ''}
-                        </td>
-                        <td className="py-3 px-4">
-                          <span
-                            className={`px-2 py-0.5 text-xs font-medium border rounded ${
-                              a.is_active
-                                ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                                : 'bg-slate-100 text-slate-600 border-slate-200'
-                            }`}
-                          >
-                            {a.is_active ? 'Active' : 'Inactive'}
-                          </span>
-                        </td>
-                        <td className="py-3 pl-4 text-right">
-                          <button
-                            type="button"
-                            onClick={() => void handleToggleAssignment(a)}
-                            className="min-h-[34px] px-3 py-1 rounded border border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                          >
-                            {a.is_active ? 'Deactivate' : 'Activate'}
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
+                    {filteredAssignments.map((a) => {
+                      const isToggling = togglingAssignmentId === a.assignment_id;
+                      const displayClass = classMergeModel.getDisplayName(a.class_id, a.class_name);
+                      return (
+                        <tr key={a.assignment_id} className="hover:bg-slate-50/70">
+                          <td className="py-3 pr-4">
+                            <p className="font-medium text-slate-900">{a.teacher_name}</p>
+                            <p className="text-xs font-mono text-slate-500">{a.teacher_username}</p>
+                          </td>
+                          <td className="py-3 px-4">
+                            <span
+                              className="text-slate-800"
+                              title={
+                                displayClass !== a.class_name
+                                  ? `Original record: ${a.class_name}`
+                                  : undefined
+                              }
+                            >
+                              {displayClass}
+                            </span>
+                            <span className="ml-1.5 text-xs text-slate-500">
+                              ({a.year_level === 2 ? 'Year II' : 'Year I'})
+                            </span>
+                          </td>
+                          <td className="py-3 px-4">
+                            <span className="font-mono text-xs text-slate-500 mr-1.5">{a.subject_code}</span>
+                            <span className="font-medium text-slate-900">{a.subject_name}</span>
+                          </td>
+                          <td className="py-3 px-4 font-mono text-xs text-slate-600">
+                            {a.academic_session} {a.section_name ? `· ${a.section_name}` : ''}
+                          </td>
+                          <td className="py-3 px-4">
+                            <span
+                              className={`px-2 py-0.5 text-xs font-medium border rounded ${
+                                a.is_active
+                                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                  : 'bg-slate-100 text-slate-600 border-slate-200'
+                              }`}
+                            >
+                              {a.is_active ? 'Active' : 'Inactive'}
+                            </span>
+                          </td>
+                          <td className="py-3 pl-4 text-right">
+                            <button
+                              type="button"
+                              disabled={isToggling}
+                              onClick={() => void handleToggleAssignment(a)}
+                              className="min-h-[34px] px-3 py-1 rounded border border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                            >
+                              {isToggling ? 'Updating...' : a.is_active ? 'Deactivate' : 'Activate'}
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
