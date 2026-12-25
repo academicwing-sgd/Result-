@@ -1,15 +1,25 @@
 import { useMemo, useState } from 'react';
 import {
   ArrowRight,
+  BookOpen,
   ChevronDown,
   ChevronUp,
   ClipboardCheck,
   CornerDownLeft,
+  Download,
   FileSpreadsheet,
   Landmark,
+  Loader2,
   Settings,
 } from 'lucide-react';
 import type { UserRole } from '../../types/domain';
+import {
+  CONTROLLER_FAQS,
+  CONTROLLER_GUIDE_STEPS,
+  exportPortalUserManualPdf,
+  TEACHER_GUIDE_STEPS,
+  type ManualAudience,
+} from '../../services/userManualPdf';
 
 interface WorkflowActionLink {
   label: string;
@@ -43,6 +53,7 @@ const WORKFLOW_STAGES: WorkflowStage[] = [
     ownerRoles: ['COLLEGE_CONTROLLER'],
     summary: 'Prepare student rosters, faculty accounts, subjects, and class assignments before marks entry begins.',
     checklist: [
+      'Upload your college official logo and Controller/Principal signatures under College Profile (optional).',
       'Register teachers and ensure their accounts are active.',
       'Add any missing subjects and assign each Teacher to a Class + Subject.',
       'Import or enroll active students for every class, then download roll number slips.',
@@ -159,6 +170,11 @@ export function ExamWorkflowFlowchart({ userRole, onNavigate }: ExamWorkflowFlow
   }, [userRole]);
 
   const [selectedStageId, setSelectedStageId] = useState<string>(defaultStageId);
+  const [viewMode, setViewMode] = useState<'flowchart' | 'guide'>('flowchart');
+  const [guideAudience, setGuideAudience] = useState<'CONTROLLER' | 'TEACHER'>(
+    userRole === 'TEACHER' ? 'TEACHER' : 'CONTROLLER'
+  );
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
   const [collapsed, setCollapsed] = useState<boolean>(() => {
     try {
       return window.localStorage.getItem(STORAGE_KEY) === '1';
@@ -171,6 +187,25 @@ export function ExamWorkflowFlowchart({ userRole, onNavigate }: ExamWorkflowFlow
     WORKFLOW_STAGES.find((stage) => stage.id === selectedStageId) || WORKFLOW_STAGES[0];
 
   const availableLinks = selectedStage.links.filter((link) => link.roles.includes(userRole));
+
+  const pdfAudience: ManualAudience =
+    userRole === 'TEACHER'
+      ? 'TEACHER'
+      : userRole === 'COLLEGE_CONTROLLER'
+        ? 'CONTROLLER'
+        : 'BOTH';
+
+  const handleDownloadGuidePdf = async () => {
+    setDownloadingPdf(true);
+    try {
+      await exportPortalUserManualPdf(pdfAudience);
+    } finally {
+      setDownloadingPdf(false);
+    }
+  };
+
+  const activeGuideSteps =
+    guideAudience === 'TEACHER' ? TEACHER_GUIDE_STEPS : CONTROLLER_GUIDE_STEPS;
 
   const toggleCollapsed = () => {
     setCollapsed((prev) => {
@@ -202,28 +237,108 @@ export function ExamWorkflowFlowchart({ userRole, onNavigate }: ExamWorkflowFlow
           </h2>
         </div>
 
-        <button
-          type="button"
-          onClick={toggleCollapsed}
-          aria-expanded={!collapsed}
-          className="min-h-[40px] self-start sm:self-auto inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F294A] transition-colors whitespace-nowrap shrink-0"
-        >
-          {collapsed ? (
-            <>
-              <span>Show Flowchart</span>
-              <ChevronDown className="h-4 w-4" aria-hidden="true" />
-            </>
-          ) : (
-            <>
-              <span>Hide Flowchart</span>
-              <ChevronUp className="h-4 w-4" aria-hidden="true" />
-            </>
-          )}
-        </button>
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto shrink-0">
+          <button
+            type="button"
+            disabled={downloadingPdf}
+            onClick={() => void handleDownloadGuidePdf()}
+            className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-[#0F294A] hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F294A] transition-colors whitespace-nowrap disabled:opacity-50"
+          >
+            {downloadingPdf ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+            ) : (
+              <Download className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            <span>
+              {userRole === 'TEACHER'
+                ? 'Teacher Guide PDF'
+                : userRole === 'COLLEGE_CONTROLLER'
+                  ? 'Controller Guide PDF'
+                  : 'Guide Manual PDF'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={toggleCollapsed}
+            aria-expanded={!collapsed}
+            className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F294A] transition-colors whitespace-nowrap"
+          >
+            {collapsed ? (
+              <>
+                <span>Show Flowchart</span>
+                <ChevronDown className="h-4 w-4" aria-hidden="true" />
+              </>
+            ) : (
+              <>
+                <span>Hide Flowchart</span>
+                <ChevronUp className="h-4 w-4" aria-hidden="true" />
+              </>
+            )}
+          </button>
+        </div>
       </div>
 
       {!collapsed ? (
-        <div className="mt-5 space-y-4">
+        <div className="mt-4 space-y-4">
+          {/* Compact Mode Switcher */}
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2.5">
+            <div className="inline-flex items-center gap-4 text-xs font-semibold">
+              <button
+                type="button"
+                onClick={() => setViewMode('flowchart')}
+                className={`pb-1 -mb-[11px] border-b-2 transition-colors ${
+                  viewMode === 'flowchart'
+                    ? 'border-[#0F294A] text-[#0F294A]'
+                    : 'border-transparent text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                Workflow Flowchart
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('guide')}
+                className={`pb-1 -mb-[11px] border-b-2 inline-flex items-center gap-1.5 transition-colors ${
+                  viewMode === 'guide'
+                    ? 'border-[#0F294A] text-[#0F294A]'
+                    : 'border-transparent text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Step-by-Step Guide</span>
+              </button>
+            </div>
+
+            {viewMode === 'guide' && userRole !== 'TEACHER' && userRole !== 'COLLEGE_CONTROLLER' ? (
+              <div className="inline-flex items-center gap-2 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setGuideAudience('CONTROLLER')}
+                  className={`px-2.5 py-1 rounded border transition-colors ${
+                    guideAudience === 'CONTROLLER'
+                      ? 'border-[#0F294A] bg-[#0F294A] text-white'
+                      : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  Controller
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setGuideAudience('TEACHER')}
+                  className={`px-2.5 py-1 rounded border transition-colors ${
+                    guideAudience === 'TEACHER'
+                      ? 'border-[#0F294A] bg-[#0F294A] text-white'
+                      : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  Teacher
+                </button>
+              </div>
+            ) : null}
+          </div>
+
+          {viewMode === 'flowchart' ? (
+            <>
           {/* Desktop / Tablet Connected Horizontal Flowchart */}
           <div className="grid grid-cols-1 lg:grid-cols-[1fr_28px_1fr_28px_1fr_28px_1fr] items-stretch gap-2 lg:gap-0">
             {WORKFLOW_STAGES.map((stage, idx) => {
@@ -400,6 +515,64 @@ export function ExamWorkflowFlowchart({ userRole, onNavigate }: ExamWorkflowFlow
               )}
             </div>
           </div>
+            </>
+          ) : (
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {activeGuideSteps.map((step) => (
+                  <article
+                    key={step.number}
+                    className="rounded-lg border border-slate-200 bg-slate-50/40 p-4 space-y-2"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="inline-flex items-center justify-center h-6 w-7 rounded bg-[#0F294A] text-white font-mono text-[11px] font-semibold shrink-0">
+                          {step.number}
+                        </span>
+                        <h3 className="text-sm font-semibold text-slate-900 leading-snug">
+                          {step.title}
+                        </h3>
+                      </div>
+                    </div>
+                    <p className="text-[11px] font-mono text-slate-500">{step.menuPath}</p>
+                    <p className="text-xs text-slate-600 leading-relaxed">{step.summary}</p>
+                    <ul className="space-y-1 text-xs text-slate-700 leading-relaxed">
+                      {step.actions.map((act) => (
+                        <li key={act} className="flex items-start gap-2">
+                          <span className="text-[#15803D] font-bold shrink-0">•</span>
+                          <span>{act}</span>
+                        </li>
+                      ))}
+                    </ul>
+                    {step.tip ? (
+                      <p className="rounded border border-emerald-200 bg-emerald-50/70 px-2.5 py-1.5 text-[11px] text-emerald-900">
+                        <span className="font-semibold">Tip:</span> {step.tip}
+                      </p>
+                    ) : null}
+                  </article>
+                ))}
+              </div>
+
+              {guideAudience === 'CONTROLLER' ? (
+                <div className="border-t border-slate-200 pt-3">
+                  <h3 className="text-xs font-semibold text-slate-900 mb-2">
+                    Quick Troubleshooting
+                  </h3>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                    {CONTROLLER_FAQS.map((faq) => (
+                      <div
+                        key={faq.question}
+                        className="rounded-lg border border-slate-200 bg-white p-3"
+                      >
+                        <p className="text-xs font-semibold text-[#0F294A]">{faq.question}</p>
+                        <p className="mt-1 text-xs text-slate-600 leading-relaxed">{faq.answer}</p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          )}
         </div>
       ) : null}
     </section>

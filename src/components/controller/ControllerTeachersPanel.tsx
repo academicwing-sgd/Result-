@@ -12,6 +12,12 @@ import {
   X,
 } from 'lucide-react';
 import { apiClient } from '../../services/apiClient';
+import {
+  filterSubjectsForCollege,
+  includeCollegeOfferedSubjectId,
+  OFFERED_SUBJECTS_EVENT,
+  readCollegeOfferedSubjectIds,
+} from '../../utils/collegeSubjectsFilter';
 import { BulkImportTeachersModal } from './BulkImportTeachersModal';
 import type {
   AuthUser,
@@ -131,6 +137,30 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
     void loadAll();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentUser.college_id]);
+
+  const [offeredSubjectIds, setOfferedSubjectIds] = useState<string[] | null>(() =>
+    readCollegeOfferedSubjectIds(currentUser.college_id)
+  );
+
+  useEffect(() => {
+    setOfferedSubjectIds(readCollegeOfferedSubjectIds(currentUser.college_id));
+    const onChange = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ collegeId?: string }>).detail;
+      if (!detail?.collegeId || detail.collegeId === currentUser.college_id) {
+        setOfferedSubjectIds(readCollegeOfferedSubjectIds(currentUser.college_id));
+      }
+    };
+    window.addEventListener(OFFERED_SUBJECTS_EVENT, onChange);
+    return () => window.removeEventListener(OFFERED_SUBJECTS_EVENT, onChange);
+  }, [currentUser.college_id]);
+
+  const assignableSubjects = useMemo(() => {
+    return filterSubjectsForCollege(
+      subjects,
+      offeredSubjectIds,
+      assignForm.subject_id ? [assignForm.subject_id] : undefined
+    );
+  }, [subjects, offeredSubjectIds, assignForm.subject_id]);
 
   const filteredTeachers = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -348,6 +378,8 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
       setSubjects((prev) =>
         [...prev, created].sort((a, b) => a.subject_code.localeCompare(b.subject_code))
       );
+      includeCollegeOfferedSubjectId(currentUser.college_id, created.subject_id);
+      setOfferedSubjectIds(readCollegeOfferedSubjectIds(currentUser.college_id));
       setAssignForm((prev) => ({ ...prev, subject_id: created.subject_id }));
       setSubjectForm({
         subject_code: '',
@@ -694,7 +726,7 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
                   className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
                 >
                   <option value="">Select Subject</option>
-                  {subjects.map((s) => (
+                  {assignableSubjects.map((s) => (
                     <option key={s.subject_id} value={s.subject_id}>
                       {s.subject_code} - {s.subject_name}
                     </option>

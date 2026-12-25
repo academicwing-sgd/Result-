@@ -14,6 +14,11 @@ import {
   X,
 } from 'lucide-react';
 import { apiClient } from '../../services/apiClient';
+import {
+  filterSubjectsForCollege,
+  OFFERED_SUBJECTS_EVENT,
+  readCollegeOfferedSubjectIds,
+} from '../../utils/collegeSubjectsFilter';
 import { VirtualTableBody } from '../common/VirtualTable';
 import { PromoteClassModal } from './PromoteClassModal';
 import { ExamHallKitModal } from './ExamHallKitModal';
@@ -129,6 +134,30 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
     void preloadPdfDeps();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentUser.college_id, includeInactive]);
+
+  const [offeredSubjectIds, setOfferedSubjectIds] = useState<string[] | null>(() =>
+    readCollegeOfferedSubjectIds(currentUser.college_id)
+  );
+
+  useEffect(() => {
+    setOfferedSubjectIds(readCollegeOfferedSubjectIds(currentUser.college_id));
+    const onChange = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ collegeId?: string }>).detail;
+      if (!detail?.collegeId || detail.collegeId === currentUser.college_id) {
+        setOfferedSubjectIds(readCollegeOfferedSubjectIds(currentUser.college_id));
+      }
+    };
+    window.addEventListener(OFFERED_SUBJECTS_EVENT, onChange);
+    return () => window.removeEventListener(OFFERED_SUBJECTS_EVENT, onChange);
+  }, [currentUser.college_id]);
+
+  const selectableStudentSubjects = useMemo(() => {
+    return filterSubjectsForCollege(
+      subjects,
+      offeredSubjectIds,
+      studentForm.enrolled_subject_ids
+    );
+  }, [subjects, offeredSubjectIds, studentForm.enrolled_subject_ids]);
 
   const filteredStudents = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -1011,7 +1040,7 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
                   Enrolled Subjects (Optional Override)
                 </label>
                 <div className="max-h-36 overflow-y-auto border border-slate-200 rounded-lg p-2.5 grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                  {subjects.map((sub) => {
+                  {selectableStudentSubjects.map((sub) => {
                     const checked = studentForm.enrolled_subject_ids.includes(sub.subject_id);
                     return (
                       <label key={sub.subject_id} className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">

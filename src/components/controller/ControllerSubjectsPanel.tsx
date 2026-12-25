@@ -7,11 +7,20 @@ import {
   Layers,
   Plus,
   Search,
+  SlidersHorizontal,
   UserPlus,
   Users,
   X,
 } from 'lucide-react';
 import { apiClient } from '../../services/apiClient';
+import {
+  clearCollegeOfferedSubjectIds,
+  filterSubjectsForCollege,
+  includeCollegeOfferedSubjectId,
+  OFFERED_SUBJECTS_EVENT,
+  readCollegeOfferedSubjectIds,
+  saveCollegeOfferedSubjectIds,
+} from '../../utils/collegeSubjectsFilter';
 import type {
   AuthUser,
   ClassRecord,
@@ -41,6 +50,15 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
   const [search, setSearch] = useState('');
   const [streamFilter, setStreamFilter] = useState('ALL');
   const [assignmentSearch, setAssignmentSearch] = useState('');
+
+  // Per-college offered subjects filter (hides irrelevant subjects on this college's portal only)
+  const [offeredSubjectIds, setOfferedSubjectIds] = useState<string[] | null>(() =>
+    readCollegeOfferedSubjectIds(currentUser.college_id)
+  );
+  const [offeredModalOpen, setOfferedModalOpen] = useState(false);
+  const [offeredDraftIds, setOfferedDraftIds] = useState<string[]>([]);
+  const [offeredSearch, setOfferedSearch] = useState('');
+  const [offeredStreamFilter, setOfferedStreamFilter] = useState('ALL');
 
   // Add / Edit Subject Modal
   const [subjectModalOpen, setSubjectModalOpen] = useState(false);
@@ -94,8 +112,36 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
     void loadAll();
   }, [loadAll, currentUser.college_id]);
 
+  useEffect(() => {
+    setOfferedSubjectIds(readCollegeOfferedSubjectIds(currentUser.college_id));
+    const onChange = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ collegeId?: string }>).detail;
+      if (!detail?.collegeId || detail.collegeId === currentUser.college_id) {
+        setOfferedSubjectIds(readCollegeOfferedSubjectIds(currentUser.college_id));
+      }
+    };
+    window.addEventListener(OFFERED_SUBJECTS_EVENT, onChange);
+    return () => window.removeEventListener(OFFERED_SUBJECTS_EVENT, onChange);
+  }, [currentUser.college_id]);
+
   const activeTeachers = useMemo(() => teachers.filter((t) => t.is_active), [teachers]);
   const activeAssignments = useMemo(() => assignments.filter((a) => a.is_active), [assignments]);
+
+  const assignedSubjectIds = useMemo(() => {
+    return new Set(activeAssignments.map((a) => a.subject_id));
+  }, [activeAssignments]);
+
+  const collegeSubjects = useMemo(() => {
+    return filterSubjectsForCollege(subjects, offeredSubjectIds);
+  }, [subjects, offeredSubjectIds]);
+
+  const assignableSubjects = useMemo(() => {
+    return filterSubjectsForCollege(
+      subjects,
+      offeredSubjectIds,
+      assignForm.subject_id ? [assignForm.subject_id] : undefined
+    );
+  }, [subjects, offeredSubjectIds, assignForm.subject_id]);
 
   const assignmentsBySubjectId = useMemo(() => {
     const map = new Map<string, TeacherAssignmentRecord[]>();
@@ -115,9 +161,24 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
     return Array.from(set).sort((a, b) => a.localeCompare(b));
   }, [subjects]);
 
+  const offeredModalSubjects = useMemo(() => {
+    const q = offeredSearch.trim().toLowerCase();
+    return subjects.filter((s) => {
+      if (offeredStreamFilter !== 'ALL' && (s.stream || 'General') !== offeredStreamFilter) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        s.subject_code.toLowerCase().includes(q) ||
+        s.subject_name.toLowerCase().includes(q) ||
+        (s.stream || '').toLowerCase().includes(q)
+      );
+    });
+  }, [subjects, offeredSearch, offeredStreamFilter]);
+
   const filteredSubjects = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return subjects.filter((s) => {
+    return collegeSubjects.filter((s) => {
       if (streamFilter !== 'ALL' && (s.stream || 'General') !== streamFilter) return false;
       if (!q) return true;
       const mapped = assignmentsBySubjectId.get(s.subject_id) || [];
@@ -131,7 +192,7 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
         )
       );
     });
-  }, [subjects, search, streamFilter, assignmentsBySubjectId]);
+  }, [collegeSubjects, search, streamFilter, assignmentsBySubjectId]);
 
   const filteredAssignments = useMemo(() => {
     const q = assignmentSearch.trim().toLowerCase();
@@ -195,12 +256,45 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
     setSubjectModalOpen(true);
   }
 
+  function openOfferedSubjectsModal() {
+    const initial =
+      offeredSubjectIds !== null
+        ? offeredSubjectIds
+        : subjects.map((s) => s.subject_id);
+    setOfferedDraftIds(initial);
+    setOfferedSearch('');
+    setOfferedStreamFilter('ALL');
+    setOfferedModalOpen(true);
+  }
+
+  function handleSaveOfferedSubjects() {
+    saveCollegeOfferedSubjectIds(currentUser.college_id, offeredDraftIds);
+    setOfferedSubjectIds(offeredDraftIds);
+    setOfferedModalOpen(false);
+    setFeedback(
+      `Saved ${offeredDraftIds.length} offered subject(s) for your college. Other subjects are hidden on your portal only — nothing was deleted and other colleges are unaffected.`
+    );
+  }
+
+  function handleResetOfferedSubjects() {
+    clearCollegeOfferedSubjectIds(currentUser.college_id);
+    setOfferedSubjectIds(null);
+    setOfferedModalOpen(false);
+    setFeedback('Showing all active District subjects again on your college portal.');
+  }
+
   function openAssignModal(preselectedSubjectId?: string) {
     setAssignModalError(null);
     const defaultTeacherId =
       assignForm.teacher_id || activeTeachers[0]?.teacher_id || teachers[0]?.teacher_id || '';
     const defaultClassId = assignForm.class_id || classes[0]?.class_id || '';
-    const defaultSubjectId = preselectedSubjectId || assignForm.subject_id || subjects[0]?.subject_id || '';
+    const fallbackSubId =
+      collegeSubjects[0]?.subject_id || subjects[0]?.subject_id || '';
+    const defaultSubjectId =
+      preselectedSubjectId ||
+      (assignForm.subject_id && collegeSubjects.some((s) => s.subject_id === assignForm.subject_id)
+        ? assignForm.subject_id
+        : fallbackSubId);
 
     setAssignForm((prev) => ({
       ...prev,
@@ -237,6 +331,8 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
         setFeedback(`Updated subject ${updated.subject_name} (${updated.subject_code}).`);
       } else {
         const created = await apiClient.createSubject(payload);
+        includeCollegeOfferedSubjectId(currentUser.college_id, created.subject_id);
+        setOfferedSubjectIds(readCollegeOfferedSubjectIds(currentUser.college_id));
         setSubjectModalOpen(false);
         setAssignForm((prev) => ({ ...prev, subject_id: created.subject_id }));
         setFeedback(`Added subject ${created.subject_name} (${created.subject_code}) to the catalog.`);
@@ -301,9 +397,12 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
 
   const kpiCards = [
     {
-      label: 'Active Subjects',
-      value: subjects.length,
-      sub: `${availableStreams.length} stream(s)`,
+      label: offeredSubjectIds !== null ? 'Offered Subjects' : 'Active Subjects',
+      value: collegeSubjects.length,
+      sub:
+        offeredSubjectIds !== null
+          ? `of ${subjects.length} district subject(s)`
+          : `${availableStreams.length} stream(s)`,
       icon: <BookOpen className="h-4 w-4" />,
     },
     {
@@ -342,6 +441,17 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
+              onClick={openOfferedSubjectsModal}
+              disabled={subjects.length === 0}
+              className="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-[#0F294A]/30 bg-white text-xs font-semibold text-[#0F294A] hover:bg-slate-50 disabled:opacity-50 transition-colors whitespace-nowrap"
+            >
+              <SlidersHorizontal className="h-4 w-4" />
+              {offeredSubjectIds !== null
+                ? `Offered Subjects (${collegeSubjects.length}/${subjects.length})`
+                : 'Select Offered Subjects'}
+            </button>
+            <button
+              type="button"
               onClick={() => openAssignModal()}
               disabled={subjects.length === 0 || activeTeachers.length === 0 || classes.length === 0}
               className="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50 transition-colors whitespace-nowrap"
@@ -372,7 +482,7 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
                   : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
               }`}
             >
-              Subjects Catalog ({subjects.length})
+              Subjects Catalog ({collegeSubjects.length})
             </button>
             <button
               type="button"
@@ -456,7 +566,7 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
                 aria-label="Filter by stream"
                 className="min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
               >
-                <option value="ALL">All Streams ({subjects.length})</option>
+                <option value="ALL">All Streams ({collegeSubjects.length})</option>
                 {availableStreams.map((stream) => (
                   <option key={stream} value={stream}>
                     {stream}
@@ -464,9 +574,20 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
                 ))}
               </select>
             </div>
-            <p className="text-xs text-slate-500 font-mono tabular-nums">
-              Showing {filteredSubjects.length} of {subjects.length} subject(s)
-            </p>
+            <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500">
+              {offeredSubjectIds !== null ? (
+                <button
+                  type="button"
+                  onClick={openOfferedSubjectsModal}
+                  className="font-semibold text-[#0F294A] hover:underline"
+                >
+                  {subjects.length - collegeSubjects.length} hidden · Edit list
+                </button>
+              ) : null}
+              <p className="font-mono tabular-nums">
+                Showing {filteredSubjects.length} of {collegeSubjects.length} subject(s)
+              </p>
+            </div>
           </div>
 
           {loading ? (
@@ -476,7 +597,9 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
               <BookOpen className="h-6 w-6 mx-auto text-slate-400 mb-2" />
               {subjects.length === 0
                 ? 'No subjects found in the catalog yet. Click "Add Subject" to create one.'
-                : 'No subjects match your current search or stream filter.'}
+                : collegeSubjects.length === 0
+                  ? 'No subjects are selected as offered in your college yet. Click "Select Offered Subjects" above to pick the subjects taught here.'
+                  : 'No subjects match your current search or stream filter.'}
             </div>
           ) : (
             <div className="overflow-x-auto">
@@ -855,12 +978,17 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
                   className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
                 >
                   <option value="">Select Subject</option>
-                  {subjects.map((s) => (
+                  {assignableSubjects.map((s) => (
                     <option key={s.subject_id} value={s.subject_id}>
                       {s.subject_code} - {s.subject_name}
                     </option>
                   ))}
                 </select>
+                {offeredSubjectIds !== null ? (
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Showing only your college&apos;s {collegeSubjects.length} selected offered subject(s).
+                  </p>
+                ) : null}
               </div>
 
               <div>
@@ -946,6 +1074,174 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Select Offered Subjects Modal (Per-College Filter — Non-Destructive) */}
+      {offeredModalOpen ? (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-2xl max-h-[90vh] flex flex-col p-6">
+            <div className="flex items-start justify-between gap-3 pb-3 border-b border-slate-200">
+              <div>
+                <h3 className="text-base font-semibold text-slate-900">
+                  Select Subjects Offered in Your College
+                </h3>
+                <p className="mt-1 text-xs text-slate-600">
+                  Check only the subjects taught at your college. Unchecked subjects are simply hidden on your portal — nothing is deleted and other colleges are never affected.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setOfferedModalOpen(false)}
+                className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg hover:bg-slate-100 shrink-0"
+                aria-label="Close offered subjects selector"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 flex flex-col sm:flex-row gap-2.5">
+              <div className="relative flex-1">
+                <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={offeredSearch}
+                  onChange={(e) => setOfferedSearch(e.target.value)}
+                  placeholder="Search subject name, code, or stream..."
+                  className="w-full min-h-[38px] pl-9 pr-3 py-1.5 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-[#0F294A]"
+                />
+              </div>
+              <select
+                value={offeredStreamFilter}
+                onChange={(e) => setOfferedStreamFilter(e.target.value)}
+                aria-label="Filter subjects by stream"
+                className="min-h-[38px] px-3 py-1.5 text-sm border border-slate-300 rounded-lg bg-white"
+              >
+                <option value="ALL">All Streams</option>
+                {availableStreams.map((stream) => (
+                  <option key={stream} value={stream}>
+                    {stream}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-semibold text-slate-700 font-mono tabular-nums">
+                {offeredDraftIds.length} of {subjects.length} selected
+              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const visibleIds = offeredModalSubjects.map((s) => s.subject_id);
+                    setOfferedDraftIds((prev) => Array.from(new Set([...prev, ...visibleIds])));
+                  }}
+                  className="px-2.5 py-1 rounded border border-slate-300 font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Select Visible
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const assignedIds = Array.from(assignedSubjectIds);
+                    setOfferedDraftIds(assignedIds);
+                  }}
+                  className="px-2.5 py-1 rounded border border-slate-300 font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Keep Assigned Only ({assignedSubjectIds.size})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setOfferedDraftIds([])}
+                  className="px-2.5 py-1 rounded border border-slate-300 font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Clear All
+                </button>
+              </div>
+            </div>
+
+            <div className="mt-3 flex-1 overflow-y-auto border border-slate-200 rounded-lg divide-y divide-slate-100">
+              {offeredModalSubjects.length === 0 ? (
+                <p className="p-6 text-center text-xs text-slate-500">
+                  No subjects match your search.
+                </p>
+              ) : (
+                offeredModalSubjects.map((sub) => {
+                  const isChecked = offeredDraftIds.includes(sub.subject_id);
+                  const isAssigned = assignedSubjectIds.has(sub.subject_id);
+                  return (
+                    <label
+                      key={sub.subject_id}
+                      className={`flex items-center justify-between gap-3 px-3.5 py-2.5 cursor-pointer text-xs ${
+                        isChecked ? 'bg-emerald-50/40' : 'hover:bg-slate-50'
+                      }`}
+                    >
+                      <span className="flex items-center gap-3 min-w-0">
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          onChange={(e) => {
+                            setOfferedDraftIds((prev) =>
+                              e.target.checked
+                                ? [...prev, sub.subject_id]
+                                : prev.filter((id) => id !== sub.subject_id)
+                            );
+                          }}
+                          className="h-4 w-4 accent-[#15803D] shrink-0"
+                        />
+                        <span className="min-w-0">
+                          <span className="font-medium text-slate-900 block truncate">
+                            {sub.subject_name}
+                          </span>
+                          <span className="text-[11px] text-slate-500 font-mono">
+                            {sub.subject_code} · {sub.stream || 'General'} · Max {sub.default_max_marks}
+                          </span>
+                        </span>
+                      </span>
+                      {isAssigned ? (
+                        <span className="text-[11px] font-medium text-[#15803D] shrink-0">
+                          Assigned
+                        </span>
+                      ) : null}
+                    </label>
+                  );
+                })
+              )}
+            </div>
+
+            <div className="mt-4 pt-3 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
+              {offeredSubjectIds !== null ? (
+                <button
+                  type="button"
+                  onClick={handleResetOfferedSubjects}
+                  className="min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-medium text-slate-600 hover:bg-slate-100"
+                >
+                  Show All District Subjects
+                </button>
+              ) : (
+                <span className="text-[11px] text-slate-500">
+                  Existing assignments &amp; marks remain completely untouched.
+                </span>
+              )}
+              <div className="flex items-center gap-2 ml-auto">
+                <button
+                  type="button"
+                  onClick={() => setOfferedModalOpen(false)}
+                  className="min-h-[38px] px-4 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveOfferedSubjects}
+                  className="min-h-[38px] px-4 py-1.5 rounded-lg bg-[#15803D] text-xs font-semibold text-white hover:bg-[#166534]"
+                >
+                  Save Offered Subjects ({offeredDraftIds.length})
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       ) : null}
