@@ -142,7 +142,7 @@ export async function createApp(options: { attachFrontend?: boolean } = {}) {
     if (reqOrigin && allowedOrigins.has(reqOrigin)) {
       res.setHeader('Access-Control-Allow-Origin', reqOrigin);
       res.setHeader('Vary', 'Origin');
-      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, OPTIONS');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
       res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, If-None-Match');
       res.setHeader('Access-Control-Expose-Headers', 'ETag');
       res.setHeader('Access-Control-Max-Age', '86400');
@@ -1255,6 +1255,21 @@ export async function createApp(options: { attachFrontend?: boolean } = {}) {
       res.json({ ok: true, data });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to update teacher profile';
+      res.status(mapErrorStatus(msg)).json({ ok: false, error: msg });
+    }
+  });
+
+  app.delete('/api/controller/teachers/:teacherId', authenticateRequest(), controllerRoles, async (req: AuthedRequest, res: Response) => {
+    try {
+      const data = await dispatchAction(
+        'controller.teachers.delete',
+        { teacher_id: req.params.teacherId },
+        extractBearerToken(req),
+        hashIpAddress(req)
+      );
+      res.json({ ok: true, data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to delete faculty member';
       res.status(mapErrorStatus(msg)).json({ ok: false, error: msg });
     }
   });

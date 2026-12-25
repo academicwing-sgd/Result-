@@ -3,6 +3,7 @@ import {
   BookOpen,
   CheckCircle2,
   Edit3,
+  EyeOff,
   GraduationCap,
   Layers,
   Plus,
@@ -16,6 +17,7 @@ import { apiClient } from '../../services/apiClient';
 import {
   clearCollegeOfferedSubjectIds,
   filterSubjectsForCollege,
+  hideCollegeOfferedSubjectId,
   includeCollegeOfferedSubjectId,
   OFFERED_SUBJECTS_EVENT,
   readCollegeOfferedSubjectIds,
@@ -26,6 +28,7 @@ import {
   clearCollegeOfferedClassIds,
   filterClassesForCollege,
   findSimilarClassAssignmentWarning,
+  hideCollegeOfferedClassId,
   OFFERED_CLASSES_EVENT,
   readCollegeOfferedClassIds,
   recommendUniqueClassIds,
@@ -813,6 +816,27 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
                               <UserPlus className="h-3.5 w-3.5" />
                               Assign
                             </button>
+                            {subjectAssignments.length === 0 ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  hideCollegeOfferedSubjectId(
+                                    currentUser.college_id,
+                                    subject.subject_id,
+                                    subjects.map((s) => s.subject_id)
+                                  );
+                                  setOfferedSubjectIds(readCollegeOfferedSubjectIds(currentUser.college_id));
+                                  setFeedback(
+                                    `Hidden "${subject.subject_name}" on your college portal only. Click "Offered Subjects" anytime to restore it.`
+                                  );
+                                }}
+                                title="Hide this subject from your college portal (does not delete it)"
+                                className="min-h-[34px] inline-flex items-center gap-1 rounded-md border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100"
+                              >
+                                <EyeOff className="h-3.5 w-3.5" />
+                                Hide
+                              </button>
+                            ) : null}
                           </div>
                         </td>
                       </tr>
@@ -969,7 +993,8 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
                     <th className="py-3 px-4">Class Name</th>
                     <th className="py-3 px-4">Year Level</th>
                     <th className="py-3 px-4">Program Group</th>
-                    <th className="py-3 pl-4 text-right">College Assignments</th>
+                    <th className="py-3 px-4 text-right">Assignments</th>
+                    <th className="py-3 pl-4 text-right">Action</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -991,8 +1016,33 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
                           {c.year_level === 2 ? 'Second Year (Part-II)' : 'First Year (Part-I)'}
                         </td>
                         <td className="py-3 px-4 text-xs text-slate-600">{c.program_group || 'General'}</td>
-                        <td className="py-3 pl-4 text-right font-mono text-xs tabular-nums text-slate-700">
+                        <td className="py-3 px-4 text-right font-mono text-xs tabular-nums text-slate-700">
                           {count > 0 ? count : '—'}
+                        </td>
+                        <td className="py-3 pl-4 text-right whitespace-nowrap">
+                          {count === 0 ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                hideCollegeOfferedClassId(
+                                  currentUser.college_id,
+                                  c.class_id,
+                                  classes.map((cls) => cls.class_id)
+                                );
+                                setOfferedClassIds(readCollegeOfferedClassIds(currentUser.college_id));
+                                setFeedback(
+                                  `Hidden "${c.class_name}" on your college portal only. Click "Classes" anytime to restore it.`
+                                );
+                              }}
+                              title="Hide this class from your college portal (does not delete it)"
+                              className="min-h-[32px] inline-flex items-center gap-1 rounded-md border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100"
+                            >
+                              <EyeOff className="h-3.5 w-3.5" />
+                              Hide
+                            </button>
+                          ) : (
+                            <span className="text-[11px] text-slate-400">In use</span>
+                          )}
                         </td>
                       </tr>
                     );

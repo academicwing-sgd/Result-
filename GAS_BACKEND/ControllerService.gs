@@ -169,6 +169,130 @@ const ControllerService = {
     return { teacher_id: teacherId, full_name: fullName };
   },
 
+  deleteTeacher: function (token, payload, ipHash) {
+    const auth = Security.requireSession(token, ['COLLEGE_CONTROLLER', 'SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON']);
+    const p = payload || {};
+    const teacherId = String(p.teacher_id || '').trim();
+    if (!teacherId) throw new Error('VALIDATION: Teacher ID is required.');
+
+    return SheetRepository.withLock(function () {
+      SheetRepository.prefetch(['Teachers', 'Users', 'Teacher_Assignments', 'Teacher_Submissions', 'Result_Entries', 'Form_Submissions', 'Sessions']);
+
+      const teacher = SheetRepository.readAll('Teachers').find(function (t) {
+        return String(t.teacher_id) === teacherId;
+      });
+      if (!teacher) throw new Error('NOT_FOUND: Teacher profile not found.');
+
+      const teacherCollegeId = String(teacher.college_id || '');
+      Security.enforceCollegeScope(auth.user, teacherCollegeId);
+
+      const userId = String(teacher.user_id || '');
+      if (userId && userId === String(auth.user.user_id)) {
+        throw new Error('FORBIDDEN: You cannot delete your own account.');
+      }
+
+      const user = SheetRepository.readAll('Users').find(function (u) {
+        return String(u.user_id) === userId;
+      });
+      if (user) {
+        if (String(user.role || '') !== 'TEACHER') {
+          throw new Error('FORBIDDEN: Only faculty (teacher) accounts can be deleted from this portal.');
+        }
+        if (String(user.college_id || '') !== teacherCollegeId) {
+          throw new Error('CONFLICT: This user account is linked to another college and cannot be deleted here.');
+        }
+      }
+
+      const allAssignments = SheetRepository.readAll('Teacher_Assignments').filter(function (a) {
+        return String(a.teacher_id) === teacherId;
+      });
+      const otherCollegeAssign = allAssignments.find(function (a) {
+        return String(a.college_id || '') !== teacherCollegeId;
+      });
+      if (otherCollegeAssign) {
+        throw new Error('CONFLICT: This faculty member has assignments in another college and cannot be deleted here. Use Deactivate instead.');
+      }
+
+      const allSubmissions = SheetRepository.readAll('Teacher_Submissions').filter(function (s) {
+        return String(s.teacher_id) === teacherId;
+      });
+      const otherCollegeSub = allSubmissions.find(function (s) {
+        return String(s.college_id || '') !== teacherCollegeId;
+      });
+      if (otherCollegeSub) {
+        throw new Error('CONFLICT: This faculty member has marks submissions in another college and cannot be deleted. Use Deactivate instead.');
+      }
+      if (allSubmissions.length > 0) {
+        throw new Error('CONFLICT: This faculty member has ' + allSubmissions.length + ' marks submission(s) on record. Deletion is blocked to protect submitted results and DMCs — use Deactivate instead.');
+      }
+
+      const allResults = SheetRepository.readAll('Result_Entries').filter(function (r) {
+        return String(r.teacher_id) === teacherId || (userId && String(r.entered_by || '') === userId);
+      });
+      const otherCollegeResult = allResults.find(function (r) {
+        return String(r.college_id || '') !== teacherCollegeId;
+      });
+      if (otherCollegeResult) {
+        throw new Error('CONFLICT: This faculty member has result entries in another college and cannot be deleted. Use Deactivate instead.');
+      }
+      if (allResults.length > 0) {
+        throw new Error('CONFLICT: This faculty member has ' + allResults.length + ' saved student mark(s) on record. Deletion is blocked to protect results — use Deactivate instead.');
+      }
+
+      if (userId) {
+        const formSubs = SheetRepository.readAll('Form_Submissions').filter(function (fs) {
+          return String(fs.submitted_by_user_id || '') === userId;
+        });
+        if (formSubs.length > 0) {
+          throw new Error('CONFLICT: This faculty member has ' + formSubs.length + ' submitted form record(s). Use Deactivate instead to keep reporting history intact.');
+        }
+      }
+
+      const deletedName = user ? String(user.full_name || user.username || teacherId) : teacherId;
+      const deletedUsername = user ? String(user.username || '') : '';
+      const removedAssignments = allAssignments.length;
+
+      if (removedAssignments > 0) {
+        SheetRepository.replaceWhere('Teacher_Assignments', function (a) {
+          return String(a.teacher_id) === teacherId && String(a.college_id || '') === teacherCollegeId;
+        }, []);
+      }
+
+      if (userId) {
+        SheetRepository.replaceWhere('Sessions', function (s) {
+          return String(s.user_id || '') === userId;
+        }, []);
+      }
+
+      SheetRepository.replaceWhere('Teachers', function (t) {
+        return String(t.teacher_id) === teacherId;
+      }, []);
+
+      if (user && String(user.role || '') === 'TEACHER' && String(user.college_id || '') === teacherCollegeId) {
+        SheetRepository.replaceWhere('Users', function (u) {
+          return String(u.user_id) === userId && String(u.role || '') === 'TEACHER' && String(u.college_id || '') === teacherCollegeId;
+        }, []);
+      }
+
+      AuditNotificationService.log(
+        auth.user,
+        'TEACHER_DELETED',
+        'Teachers',
+        teacherId,
+        'Deleted faculty member ' + deletedName + (deletedUsername ? ' (' + deletedUsername + ')' : '') + ' and removed ' + removedAssignments + ' unused assignment(s).',
+        { college_id: teacherCollegeId },
+        ipHash
+      );
+
+      return {
+        teacher_id: teacherId,
+        user_id: userId,
+        full_name: deletedName,
+        removed_assignments: removedAssignments
+      };
+    });
+  },
+
   getTeacherActivity: function (token, payload) {
     const auth = Security.requireSession(token, ['COLLEGE_CONTROLLER', 'SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON']);
     const teacherId = String((payload && payload.teacher_id) || '').trim();

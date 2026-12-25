@@ -248,7 +248,7 @@ const MUTATION_INVALIDATION_RULES: Array<{ match: string; invalidate: string[] }
   },
   {
     match: '/api/controller/teachers',
-    invalidate: ['/api/controller/teachers', '/api/dashboard/summary', '/api/audit-logs'],
+    invalidate: ['/api/controller/teachers', '/api/controller/assignments', '/api/dashboard/summary', '/api/audit-logs'],
   },
   {
     match: '/api/controller/assignments',
@@ -1053,6 +1053,14 @@ export const apiClient = {
     return requestJson(`/api/controller/teachers/${encodeURIComponent(teacherId)}`, {
       method: 'PUT',
       body: JSON.stringify(payload),
+    });
+  },
+
+  deleteCollegeTeacher(
+    teacherId: string
+  ): Promise<{ teacher_id: string; user_id: string; full_name: string; removed_assignments: number }> {
+    return requestJson(`/api/controller/teachers/${encodeURIComponent(teacherId)}`, {
+      method: 'DELETE',
     });
   },
 

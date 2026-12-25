@@ -180,6 +180,9 @@ function doPost(e) {
       case 'controller.teachers.update':
         result = ControllerService.updateTeacher(token, payload, ipHash);
         break;
+      case 'controller.teachers.delete':
+        result = ControllerService.deleteTeacher(token, payload, ipHash);
+        break;
       case 'controller.teachers.activity':
         result = ControllerService.getTeacherActivity(token, payload);
         break;

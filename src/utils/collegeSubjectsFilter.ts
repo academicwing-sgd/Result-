@@ -52,6 +52,19 @@ export function includeCollegeOfferedSubjectId(
   }
 }
 
+export function hideCollegeOfferedSubjectId(
+  collegeId: string | null | undefined,
+  subjectId: string,
+  allSubjectIds: string[]
+): void {
+  if (!collegeId || !subjectId) return;
+  const base = readCollegeOfferedSubjectIds(collegeId) ?? allSubjectIds;
+  saveCollegeOfferedSubjectIds(
+    collegeId,
+    base.filter((id) => String(id) !== String(subjectId))
+  );
+}
+
 export function filterSubjectsForCollege(
   allSubjects: SubjectRecord[],
   offeredIds: string[] | null,

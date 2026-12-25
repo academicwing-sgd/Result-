@@ -4217,6 +4217,139 @@ export function handleLocalSqliteAction(
       };
     }
 
+    case 'controller.teachers.delete': {
+      const auth = requireSession(db, token, ['COLLEGE_CONTROLLER', 'SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON']);
+      const teacherId = String(payload.teacher_id || '').trim();
+      if (!teacherId) throw new Error('VALIDATION: Teacher ID is required.');
+
+      const teacher = db.prepare('SELECT * FROM Teachers WHERE teacher_id = ?').get(teacherId) as
+        | Record<string, unknown>
+        | undefined;
+      if (!teacher) throw new Error('NOT_FOUND: Teacher profile not found.');
+
+      const teacherCollegeId = String(teacher.college_id || '');
+      enforceCollegeScope(auth.sanitized, teacherCollegeId);
+
+      const userId = String(teacher.user_id || '');
+      if (userId && userId === auth.sanitized.user_id) {
+        throw new Error('FORBIDDEN: You cannot delete your own account.');
+      }
+
+      const userRow = userId
+        ? (db.prepare('SELECT * FROM Users WHERE user_id = ?').get(userId) as Record<string, unknown> | undefined)
+        : undefined;
+      if (userRow) {
+        if (String(userRow.role || '') !== 'TEACHER') {
+          throw new Error('FORBIDDEN: Only faculty (teacher) accounts can be deleted from this portal.');
+        }
+        if (String(userRow.college_id || '') !== teacherCollegeId) {
+          throw new Error('CONFLICT: This user account is linked to another college and cannot be deleted here.');
+        }
+      }
+
+      const otherAssign = db
+        .prepare('SELECT COUNT(*) AS cnt FROM Teacher_Assignments WHERE teacher_id = ? AND college_id != ?')
+        .get(teacherId, teacherCollegeId) as { cnt: number };
+      if (Number(otherAssign?.cnt || 0) > 0) {
+        throw new Error(
+          'CONFLICT: This faculty member has assignments in another college and cannot be deleted here. Use Deactivate instead.'
+        );
+      }
+
+      const otherSub = db
+        .prepare('SELECT COUNT(*) AS cnt FROM Teacher_Submissions WHERE teacher_id = ? AND college_id != ?')
+        .get(teacherId, teacherCollegeId) as { cnt: number };
+      if (Number(otherSub?.cnt || 0) > 0) {
+        throw new Error(
+          'CONFLICT: This faculty member has marks submissions in another college and cannot be deleted. Use Deactivate instead.'
+        );
+      }
+
+      const subCount = db
+        .prepare('SELECT COUNT(*) AS cnt FROM Teacher_Submissions WHERE teacher_id = ?')
+        .get(teacherId) as { cnt: number };
+      if (Number(subCount?.cnt || 0) > 0) {
+        throw new Error(
+          `CONFLICT: This faculty member has ${Number(subCount.cnt)} marks submission(s) on record. Deletion is blocked to protect submitted results and DMCs — use Deactivate instead.`
+        );
+      }
+
+      const otherRes = db
+        .prepare(
+          'SELECT COUNT(*) AS cnt FROM Result_Entries WHERE (teacher_id = ? OR entered_by = ?) AND college_id != ?'
+        )
+        .get(teacherId, userId, teacherCollegeId) as { cnt: number };
+      if (Number(otherRes?.cnt || 0) > 0) {
+        throw new Error(
+          'CONFLICT: This faculty member has result entries in another college and cannot be deleted. Use Deactivate instead.'
+        );
+      }
+
+      const resCount = db
+        .prepare('SELECT COUNT(*) AS cnt FROM Result_Entries WHERE teacher_id = ? OR entered_by = ?')
+        .get(teacherId, userId) as { cnt: number };
+      if (Number(resCount?.cnt || 0) > 0) {
+        throw new Error(
+          `CONFLICT: This faculty member has ${Number(resCount.cnt)} saved student mark(s) on record. Deletion is blocked to protect results — use Deactivate instead.`
+        );
+      }
+
+      if (userId) {
+        const formCount = db
+          .prepare('SELECT COUNT(*) AS cnt FROM Form_Submissions WHERE submitted_by_user_id = ?')
+          .get(userId) as { cnt: number };
+        if (Number(formCount?.cnt || 0) > 0) {
+          throw new Error(
+            `CONFLICT: This faculty member has ${Number(formCount.cnt)} submitted form record(s). Use Deactivate instead to keep reporting history intact.`
+          );
+        }
+      }
+
+      const deletedName = userRow ? String(userRow.full_name || userRow.username || teacherId) : teacherId;
+      const deletedUsername = userRow ? String(userRow.username || '') : '';
+      let removedAssignments = 0;
+
+      db.exec('BEGIN IMMEDIATE;');
+      try {
+        const assignRes = db
+          .prepare('DELETE FROM Teacher_Assignments WHERE teacher_id = ? AND college_id = ?')
+          .run(teacherId, teacherCollegeId);
+        removedAssignments = Number(assignRes.changes || 0);
+        if (userId) {
+          db.prepare('DELETE FROM Sessions WHERE user_id = ?').run(userId);
+        }
+        db.prepare('DELETE FROM Teachers WHERE teacher_id = ? AND college_id = ?').run(teacherId, teacherCollegeId);
+        if (userRow && String(userRow.role || '') === 'TEACHER' && String(userRow.college_id || '') === teacherCollegeId) {
+          db.prepare('DELETE FROM Users WHERE user_id = ? AND role = ? AND college_id = ?').run(
+            userId,
+            'TEACHER',
+            teacherCollegeId
+          );
+        }
+        db.exec('COMMIT;');
+      } catch (err) {
+        db.exec('ROLLBACK;');
+        throw err;
+      }
+
+      writeAudit(
+        db,
+        { user_id: auth.sanitized.user_id, role: auth.sanitized.role, college_id: auth.sanitized.college_id },
+        'TEACHER_DELETED',
+        'Teachers',
+        teacherId,
+        `Deleted faculty member ${deletedName}${deletedUsername ? ` (${deletedUsername})` : ''} and removed ${removedAssignments} unused assignment(s).`,
+        ipHash
+      );
+
+      return {
+        teacher_id: teacherId,
+        user_id: userId,
+        full_name: deletedName,
+        removed_assignments: removedAssignments,
+      };
+    }
+
     case 'controller.teachers.activity': {
       const auth = requireSession(db, token, ['COLLEGE_CONTROLLER', 'SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON']);
       const teacherId = String(payload.teacher_id || '').trim();

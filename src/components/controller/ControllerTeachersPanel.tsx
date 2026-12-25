@@ -6,6 +6,7 @@ import {
   KeyRound,
   Plus,
   Search,
+  Trash2,
   Unlock,
   Upload,
   UserPlus,
@@ -85,6 +86,11 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
   // Teacher Activity Drawer/Modal
   const [activityData, setActivityData] = useState<TeacherActivityResponse | null>(null);
   const [activityLoading, setActivityLoading] = useState(false);
+
+  // Delete Faculty Modal
+  const [deleteTarget, setDeleteTarget] = useState<ControllerTeacherRecord | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteModalError, setDeleteModalError] = useState<string | null>(null);
 
   // Subject Assignment Form
   const [assignForm, setAssignForm] = useState({
@@ -357,6 +363,37 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
       await loadAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to unlock teacher.');
+    }
+  }
+
+  async function handleConfirmDeleteTeacher() {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    setDeleteModalError(null);
+    setError(null);
+    setFeedback(null);
+    try {
+      const res = await apiClient.deleteCollegeTeacher(deleteTarget.teacher_id);
+      setDeleteTarget(null);
+      setFeedback(
+        `Deleted faculty member ${res.full_name}${
+          res.removed_assignments > 0
+            ? ` and removed ${res.removed_assignments} unused assignment(s)`
+            : ''
+        }. Other colleges and submitted results were not affected.`
+      );
+      await loadAll();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to delete faculty member.';
+      if (msg.toLowerCase().includes('unknown action') || msg.includes('404') || msg.includes('405')) {
+        setDeleteModalError(
+          'Permanent delete is not yet active on the live server. Redeploy the updated Apps Script (ControllerService.gs & Router.gs) and Cloudflare Worker, or click Deactivate Account Instead below.'
+        );
+      } else {
+        setDeleteModalError(msg);
+      }
+    } finally {
+      setDeleting(false);
     }
   }
 
@@ -696,11 +733,22 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
                               onClick={() => void handleToggleStatus(t)}
                               className={`min-h-[34px] px-2.5 py-1 rounded border text-xs font-medium ${
                                 t.is_active
-                                  ? 'border-red-200 text-red-700 hover:bg-red-50'
+                                  ? 'border-amber-200 text-amber-800 hover:bg-amber-50'
                                   : 'border-emerald-200 text-emerald-700 hover:bg-emerald-50'
                               }`}
                             >
                               {t.is_active ? 'Deactivate' : 'Activate'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDeleteModalError(null);
+                                setDeleteTarget(t);
+                              }}
+                              className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded border border-red-200 text-xs font-medium text-red-700 hover:bg-red-50"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              Delete
                             </button>
                           </div>
                         </td>
@@ -722,6 +770,9 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
             </h3>
             <p className="mt-1 text-xs text-slate-500">
               One teacher may hold multiple subjects across First Year and Second Year classes. Duplicate active assignments are automatically blocked.
+              {offeredClassIds !== null || offeredSubjectIds !== null
+                ? ` Currently showing ${assignableClasses.length}/${classes.length} class(es) and ${assignableSubjects.length}/${subjects.length} subject(s) selected for your college.`
+                : ' You can hide irrelevant classes or subjects anytime in Subjects & Assignments without deleting any shared data.'}
             </p>
 
             <form onSubmit={handleCreateAssignment} className="mt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end">
@@ -1438,6 +1489,97 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
           void loadAll();
         }}
       />
+
+      {/* Safe Delete Faculty Member Modal */}
+      {deleteTarget ? (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-md p-6 space-y-4">
+            <div className="flex items-start justify-between gap-3 pb-3 border-b border-slate-200">
+              <div>
+                <h3 className="text-base font-semibold text-slate-900">Delete Faculty Member</h3>
+                <p className="mt-0.5 text-xs text-slate-500 font-mono">
+                  {deleteTarget.full_name} ({deleteTarget.username})
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDeleteTarget(null)}
+                className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg hover:bg-slate-100 shrink-0"
+                aria-label="Close delete modal"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {deleteModalError ? (
+              <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-xs text-red-800">
+                {deleteModalError}
+              </div>
+            ) : null}
+
+            <div className="grid grid-cols-2 gap-3 text-xs">
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                <p className="text-slate-500">College Assignments</p>
+                <p className="mt-1 text-base font-semibold text-slate-900 font-mono tabular-nums">
+                  {deleteTarget.assignments.length}
+                </p>
+              </div>
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                <p className="text-slate-500">Marks Submissions</p>
+                <p className="mt-1 text-base font-semibold text-slate-900 font-mono tabular-nums">
+                  {deleteTarget.recent_submissions_count}
+                </p>
+              </div>
+            </div>
+
+            {deleteTarget.recent_submissions_count > 0 ? (
+              <p className="text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2.5 leading-relaxed">
+                This faculty member has submitted marks on record, so permanent deletion is blocked to protect your college&apos;s results and DMCs. Use <strong>Deactivate</strong> instead to revoke login access safely without losing history.
+              </p>
+            ) : (
+              <p className="text-xs text-slate-600 leading-relaxed">
+                This permanently removes <strong>{deleteTarget.full_name}</strong>&apos;s account, login sessions, and {deleteTarget.assignments.length} unused assignment(s) from your college only. Other colleges and submitted records are never affected.
+              </p>
+            )}
+
+            <div className="pt-3 flex flex-wrap justify-end gap-2 border-t border-slate-200">
+              <button
+                type="button"
+                onClick={() => setDeleteTarget(null)}
+                className="min-h-[40px] px-4 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              {deleteTarget.recent_submissions_count > 0 || deleteModalError ? (
+                deleteTarget.is_active ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = deleteTarget;
+                      setDeleteTarget(null);
+                      void handleToggleStatus(target);
+                    }}
+                    className="min-h-[40px] px-4 py-2 rounded-lg bg-amber-700 text-xs font-semibold text-white hover:bg-amber-800"
+                  >
+                    Deactivate Account Instead
+                  </button>
+                ) : null
+              ) : null}
+              {deleteTarget.recent_submissions_count === 0 ? (
+                <button
+                  type="button"
+                  disabled={deleting}
+                  onClick={() => void handleConfirmDeleteTeacher()}
+                  className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-red-700 text-xs font-semibold text-white hover:bg-red-800 disabled:opacity-50"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  {deleting ? 'Deleting...' : 'Delete Permanently'}
+                </button>
+              ) : null}
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

@@ -40,6 +40,19 @@ export function clearCollegeOfferedClassIds(collegeId?: string | null): void {
   }
 }
 
+export function hideCollegeOfferedClassId(
+  collegeId: string | null | undefined,
+  classId: string,
+  allClassIds: string[]
+): void {
+  if (!collegeId || !classId) return;
+  const base = readCollegeOfferedClassIds(collegeId) ?? allClassIds;
+  saveCollegeOfferedClassIds(
+    collegeId,
+    base.filter((id) => String(id) !== String(classId))
+  );
+}
+
 export function filterClassesForCollege(
   allClasses: ClassRecord[],
   offeredIds: string[] | null,

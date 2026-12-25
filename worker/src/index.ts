@@ -88,7 +88,7 @@ function corsHeaders(
     .filter(Boolean);
   const normalizedOrigin = origin ? origin.replace(/\/+$/, '') : '';
   const baseHeaders: Record<string, string> = {
-    'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, OPTIONS',
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type, Authorization',
     'Access-Control-Max-Age': '86400',
     'X-Content-Type-Options': 'nosniff',
@@ -264,6 +264,9 @@ export default {
         bodyPayload.session_id = revokeSessionMatch[1];
       } else if (request.method === 'PUT' && ctrlTeacherUpdateMatch) {
         action = 'controller.teachers.update';
+        bodyPayload.teacher_id = ctrlTeacherUpdateMatch[1];
+      } else if (request.method === 'DELETE' && ctrlTeacherUpdateMatch) {
+        action = 'controller.teachers.delete';
         bodyPayload.teacher_id = ctrlTeacherUpdateMatch[1];
       } else if (request.method === 'GET' && ctrlTeacherActivityMatch) {
         action = 'controller.teachers.activity';
