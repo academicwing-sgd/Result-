@@ -1,4 +1,6 @@
 import type {
+  AcademicSchemeGroup,
+  AcademicSchemeState,
   AnalyticsReportFilterInput,
   AuditLogItem,
   AuthUser,
@@ -324,6 +326,10 @@ const MUTATION_INVALIDATION_RULES: Array<{ match: string; invalidate: string[] }
     invalidate: ['/api/settings', '/api/governance/'],
   },
   {
+    match: '/api/academics/scheme',
+    invalidate: ['/api/academics/scheme', '/api/subjects', '/api/classes'],
+  },
+  {
     match: '/api/forms',
     invalidate: ['/api/forms'],
   },
@@ -365,6 +371,7 @@ function getCacheTtlMs(url: string): number {
   ) {
     return 180_000;
   }
+  if (url.startsWith('/api/academics/scheme')) return 30_000;
   if (
     url.startsWith('/api/examinations') ||
     url.startsWith('/api/controller/profile') ||
@@ -1547,6 +1554,24 @@ export const apiClient = {
     return requestJson<TeacherBulkImportResult>('/api/controller/teachers/import', {
       method: 'POST',
       body: JSON.stringify(payload),
+    });
+  },
+
+  getAcademicScheme(): Promise<AcademicSchemeState> {
+    return requestJson<AcademicSchemeState>('/api/academics/scheme');
+  },
+
+  saveAcademicScheme(groups: Record<string, AcademicSchemeGroup>): Promise<AcademicSchemeState> {
+    return requestJson<AcademicSchemeState>('/api/academics/scheme', {
+      method: 'PUT',
+      body: JSON.stringify({ groups }),
+    });
+  },
+
+  setAcademicSchemeLock(isLocked: boolean): Promise<AcademicSchemeState> {
+    return requestJson<AcademicSchemeState>('/api/academics/scheme/lock', {
+      method: 'POST',
+      body: JSON.stringify({ is_locked: isLocked }),
     });
   },
 };

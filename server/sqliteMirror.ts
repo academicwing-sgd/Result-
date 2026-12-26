@@ -625,6 +625,79 @@ function upsertSettingValue(
   `).run(key, value, description, updatedBy, now);
 }
 
+const ACADEMIC_SCHEME_KEY = 'ACADEMIC_SCHEME_CONFIG_JSON';
+
+interface StoredAcademicSchemeState {
+  version: number;
+  groups: Record<string, unknown>;
+  is_locked: boolean;
+  locked_at: string | null;
+  locked_by: string | null;
+  locked_by_name: string | null;
+  updated_at: string | null;
+  updated_by: string | null;
+  updated_by_name: string | null;
+}
+
+function readAcademicSchemeState(db: DatabaseSync): StoredAcademicSchemeState {
+  const empty: StoredAcademicSchemeState = {
+    version: 1,
+    groups: {},
+    is_locked: false,
+    locked_at: null,
+    locked_by: null,
+    locked_by_name: null,
+    updated_at: null,
+    updated_by: null,
+    updated_by_name: null,
+  };
+  const raw = getSettingValue(db, ACADEMIC_SCHEME_KEY, '');
+  if (!raw) return empty;
+  try {
+    const parsed = JSON.parse(raw) as Partial<StoredAcademicSchemeState>;
+    if (!parsed || typeof parsed !== 'object') return empty;
+    return {
+      version: Number(parsed.version) || 1,
+      groups: parsed.groups && typeof parsed.groups === 'object' ? parsed.groups : {},
+      is_locked: Boolean(parsed.is_locked),
+      locked_at: parsed.locked_at || null,
+      locked_by: parsed.locked_by || null,
+      locked_by_name: parsed.locked_by_name || null,
+      updated_at: parsed.updated_at || null,
+      updated_by: parsed.updated_by || null,
+      updated_by_name: parsed.updated_by_name || null,
+    };
+  } catch {
+    return empty;
+  }
+}
+
+function writeAcademicSchemeState(
+  db: DatabaseSync,
+  state: StoredAcademicSchemeState,
+  updatedBy: string,
+  now: string
+): void {
+  upsertSettingValue(
+    db,
+    ACADEMIC_SCHEME_KEY,
+    JSON.stringify(state),
+    'Part-I and Part-II classes and subjects scheme with SysAdmin lock state',
+    updatedBy,
+    now
+  );
+}
+
+function assertControllerSchemeUnlocked(db: DatabaseSync, role: string): void {
+  if (role !== 'COLLEGE_CONTROLLER') return;
+  const scheme = readAcademicSchemeState(db);
+  if (scheme.is_locked) {
+    throw new Error(
+      'LOCKED: Academic classes & subjects setup is locked by the System Administrator. Existing records remain safe and read-only.'
+    );
+  }
+}
+
 function validateBrandingDataUrl(val: unknown, label: string): string {
   if (val === null || val === undefined || val === '') return '';
   const str = String(val).trim();
@@ -2767,6 +2840,7 @@ export function handleLocalSqliteAction(
 
     case 'subjects.create': {
       const auth = requireSession(db, token, ['SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON', 'COLLEGE_CONTROLLER']);
+      assertControllerSchemeUnlocked(db, auth.sanitized.role);
       const subjectCode = String(payload.subject_code || '').trim().toUpperCase();
       const subjectName = String(payload.subject_name || '').trim();
       const stream = String(payload.stream || 'General').trim();
@@ -2813,6 +2887,7 @@ export function handleLocalSqliteAction(
 
     case 'subjects.update': {
       const auth = requireSession(db, token, ['SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON', 'COLLEGE_CONTROLLER']);
+      assertControllerSchemeUnlocked(db, auth.sanitized.role);
       const subjectId = String(payload.subject_id || '').trim();
       const existing = db.prepare('SELECT * FROM Subjects WHERE subject_id = ?').get(subjectId) as
         | Record<string, unknown>
@@ -3754,6 +3829,137 @@ export function handleLocalSqliteAction(
         ipHash
       );
       return db.prepare('SELECT * FROM Settings ORDER BY setting_key ASC').all();
+    }
+
+    case 'academics.scheme.get': {
+      requireSession(db, token, [
+        'SYSTEM_ADMIN',
+        'DISTRICT_FOCAL_PERSON',
+        'COLLEGE_CONTROLLER',
+        'TEACHER',
+      ]);
+      return readAcademicSchemeState(db);
+    }
+
+    case 'academics.scheme.save': {
+      const auth = requireSession(db, token, ['SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON']);
+      const current = readAcademicSchemeState(db);
+      if (current.is_locked) {
+        throw new Error(
+          'LOCKED: Academic classes & subjects setup is locked by the System Administrator. Unlock it first to make changes.'
+        );
+      }
+      const rawGroups = payload.groups;
+      if (!rawGroups || typeof rawGroups !== 'object' || Array.isArray(rawGroups)) {
+        throw new Error('VALIDATION: Scheme groups must be a valid object.');
+      }
+      const allowedStreams = new Set([
+        'FSC_PRE_MED',
+        'FSC_PRE_ENG',
+        'ICS',
+        'FA_IT',
+        'FA',
+        'OTHER',
+      ]);
+      const cleanGroups: Record<string, unknown> = {};
+      const entries = Object.entries(rawGroups as Record<string, unknown>).slice(0, 30);
+      for (const [rawKey, rawVal] of entries) {
+        if (!rawVal || typeof rawVal !== 'object' || Array.isArray(rawVal)) continue;
+        const g = rawVal as Record<string, unknown>;
+        const yearLevel = Number(g.year_level) === 2 ? 2 : 1;
+        const streamKey = String(g.stream_key || 'OTHER').trim().toUpperCase();
+        if (!allowedStreams.has(streamKey)) continue;
+        const key = `Y${yearLevel}::${streamKey}`;
+        if (rawKey && rawKey !== key) continue;
+        const label = String(g.label || streamKey).trim().slice(0, 60);
+        const classIds = Array.isArray(g.class_ids)
+          ? Array.from(
+              new Set(
+                g.class_ids
+                  .map((id) => String(id || '').trim())
+                  .filter(Boolean)
+                  .slice(0, 300)
+              )
+            )
+          : [];
+        const subjectIds = Array.isArray(g.subject_ids)
+          ? Array.from(
+              new Set(
+                g.subject_ids
+                  .map((id) => String(id || '').trim())
+                  .filter(Boolean)
+                  .slice(0, 300)
+              )
+            )
+          : [];
+        cleanGroups[key] = {
+          key,
+          year_level: yearLevel,
+          stream_key: streamKey,
+          label,
+          class_ids: classIds,
+          subject_ids: subjectIds,
+        };
+      }
+      const now = new Date().toISOString();
+      const next = {
+        ...current,
+        version: 1,
+        groups: cleanGroups,
+        updated_at: now,
+        updated_by: auth.sanitized.user_id,
+        updated_by_name: auth.sanitized.full_name || auth.sanitized.username,
+      };
+      writeAcademicSchemeState(db, next, auth.sanitized.user_id, now);
+      writeAudit(
+        db,
+        {
+          user_id: auth.sanitized.user_id,
+          role: auth.sanitized.role,
+          college_id: auth.sanitized.college_id,
+        },
+        'ACADEMIC_SCHEME_UPDATED',
+        'Settings',
+        ACADEMIC_SCHEME_KEY,
+        `Updated Part-I/Part-II classes & subjects scheme (${Object.keys(cleanGroups).length} groups)`,
+        ipHash
+      );
+      return next;
+    }
+
+    case 'academics.scheme.setLock': {
+      const auth = requireSession(db, token, ['SYSTEM_ADMIN']);
+      const isLocked = Boolean(payload.is_locked);
+      const current = readAcademicSchemeState(db);
+      const now = new Date().toISOString();
+      const next = {
+        ...current,
+        version: 1,
+        is_locked: isLocked,
+        locked_at: isLocked ? now : null,
+        locked_by: isLocked ? auth.sanitized.user_id : null,
+        locked_by_name: isLocked ? auth.sanitized.full_name || auth.sanitized.username : null,
+        updated_at: now,
+        updated_by: auth.sanitized.user_id,
+        updated_by_name: auth.sanitized.full_name || auth.sanitized.username,
+      };
+      writeAcademicSchemeState(db, next, auth.sanitized.user_id, now);
+      writeAudit(
+        db,
+        {
+          user_id: auth.sanitized.user_id,
+          role: auth.sanitized.role,
+          college_id: auth.sanitized.college_id,
+        },
+        isLocked ? 'ACADEMIC_SCHEME_LOCKED' : 'ACADEMIC_SCHEME_UNLOCKED',
+        'Settings',
+        ACADEMIC_SCHEME_KEY,
+        isLocked
+          ? 'Locked classes & subjects setup across Controller Portal (existing data preserved)'
+          : 'Unlocked classes & subjects setup for edits',
+        ipHash
+      );
+      return next;
     }
 
     case 'backups.list': {

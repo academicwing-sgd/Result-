@@ -990,6 +990,51 @@ export async function createApp(options: { attachFrontend?: boolean } = {}) {
     }
   );
 
+  // Academic Scheme (Part-I / Part-II -> Class -> Subjects) & SysAdmin Lock
+  app.get(
+    '/api/academics/scheme',
+    authenticateRequest(),
+    async (req: AuthedRequest, res: Response) => {
+      try {
+        const data = await dispatchAction('academics.scheme.get', {}, extractBearerToken(req), hashIpAddress(req));
+        res.json({ ok: true, data });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Failed to load academic scheme';
+        res.status(mapErrorStatus(msg)).json({ ok: false, error: msg });
+      }
+    }
+  );
+
+  app.put(
+    '/api/academics/scheme',
+    authenticateRequest(),
+    requireRoles('SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON'),
+    async (req: AuthedRequest, res: Response) => {
+      try {
+        const data = await dispatchAction('academics.scheme.save', req.body || {}, extractBearerToken(req), hashIpAddress(req));
+        res.json({ ok: true, data });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Failed to save academic scheme';
+        res.status(mapErrorStatus(msg)).json({ ok: false, error: msg });
+      }
+    }
+  );
+
+  app.post(
+    '/api/academics/scheme/lock',
+    authenticateRequest(),
+    requireRoles('SYSTEM_ADMIN'),
+    async (req: AuthedRequest, res: Response) => {
+      try {
+        const data = await dispatchAction('academics.scheme.setLock', req.body || {}, extractBearerToken(req), hashIpAddress(req));
+        res.json({ ok: true, data });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Failed to update academic scheme lock';
+        res.status(mapErrorStatus(msg)).json({ ok: false, error: msg });
+      }
+    }
+  );
+
   app.get(
     '/api/backups',
     authenticateRequest(),

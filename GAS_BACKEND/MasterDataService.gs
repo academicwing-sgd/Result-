@@ -8,6 +8,68 @@ const MasterDataService = {
     return found ? String(found.setting_value) : fallback;
   },
 
+  upsertSetting_: function (key, value, valueType, description, userId, now) {
+    const rows = SheetRepository.readAll('Settings');
+    const existing = rows.find(function (r) { return String(r.setting_key) === key; });
+    if (existing) {
+      SheetRepository.updateRowByKey('Settings', 'setting_key', key, {
+        setting_value: value,
+        updated_by: userId,
+        updated_at: now
+      });
+    } else {
+      SheetRepository.appendRow('Settings', {
+        setting_key: key,
+        setting_value: value,
+        value_type: valueType || 'STRING',
+        description: description || '',
+        updated_by: userId,
+        updated_at: now
+      });
+    }
+  },
+
+  readAcademicScheme_: function () {
+    const raw = this.getSetting_('ACADEMIC_SCHEME_CONFIG_JSON', '');
+    const empty = {
+      version: 1,
+      groups: {},
+      is_locked: false,
+      locked_at: null,
+      locked_by: null,
+      locked_by_name: null,
+      updated_at: null,
+      updated_by: null,
+      updated_by_name: null
+    };
+    if (!raw) return empty;
+    try {
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object') return empty;
+      return {
+        version: Number(parsed.version) || 1,
+        groups: parsed.groups && typeof parsed.groups === 'object' ? parsed.groups : {},
+        is_locked: Boolean(parsed.is_locked),
+        locked_at: parsed.locked_at || null,
+        locked_by: parsed.locked_by || null,
+        locked_by_name: parsed.locked_by_name || null,
+        updated_at: parsed.updated_at || null,
+        updated_by: parsed.updated_by || null,
+        updated_by_name: parsed.updated_by_name || null
+      };
+    } catch (e) {
+      return empty;
+    }
+  },
+
+  assertControllerSchemeUnlocked_: function (role) {
+    if (role !== 'COLLEGE_CONTROLLER') return;
+    const scheme = this.readAcademicScheme_();
+    if (scheme.is_locked) {
+      throw new Error('LOCKED: Academic classes & subjects setup is locked by the System Administrator. Existing records remain safe and read-only.');
+    }
+  },
+
   updateCollege: function (token, payload, ipHash) {
     const auth = Security.requireSession(token, ['SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON']);
     if (auth.user.role === 'DISTRICT_FOCAL_PERSON' && this.getSetting_('allow_district_college_edits', 'true') === 'false') {
@@ -163,6 +225,7 @@ const MasterDataService = {
 
   createSubject: function (token, payload, ipHash) {
     const auth = Security.requireSession(token, ['SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON', 'COLLEGE_CONTROLLER']);
+    this.assertControllerSchemeUnlocked_(auth.user.role);
     const code = String((payload && payload.subject_code) || '').trim().toUpperCase();
     const name = String((payload && payload.subject_name) || '').trim();
     const stream = String((payload && payload.stream) || 'General').trim();
@@ -199,6 +262,7 @@ const MasterDataService = {
 
   updateSubject: function (token, payload, ipHash) {
     const auth = Security.requireSession(token, ['SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON', 'COLLEGE_CONTROLLER']);
+    this.assertControllerSchemeUnlocked_(auth.user.role);
     const subjectId = String((payload && payload.subject_id) || '').trim();
     const rows = SheetRepository.readAll('Subjects');
     const existing = rows.find(function (s) { return String(s.subject_id) === subjectId; });
@@ -275,6 +339,111 @@ const MasterDataService = {
     });
     AuditNotificationService.log(auth.user, 'SETTINGS_UPDATED', 'Settings', 'POLICY_CONFIG', 'Updated system settings & exam policies', { count: updates.length }, ipHash);
     return SheetRepository.readAll('Settings');
+  },
+
+  getAcademicScheme: function (token) {
+    Security.requireSession(token, ['SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON', 'COLLEGE_CONTROLLER', 'TEACHER']);
+    return this.readAcademicScheme_();
+  },
+
+  saveAcademicScheme: function (token, payload, ipHash) {
+    const auth = Security.requireSession(token, ['SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON']);
+    const current = this.readAcademicScheme_();
+    if (current.is_locked) {
+      throw new Error('LOCKED: Academic classes & subjects setup is locked by the System Administrator. Unlock it first to make changes.');
+    }
+    const rawGroups = payload && payload.groups;
+    if (!rawGroups || typeof rawGroups !== 'object' || Array.isArray(rawGroups)) {
+      throw new Error('VALIDATION: Scheme groups must be a valid object.');
+    }
+    const allowedStreams = { FSC_PRE_MED: true, FSC_PRE_ENG: true, ICS: true, FA_IT: true, FA: true, OTHER: true };
+    const cleanGroups = {};
+    Object.keys(rawGroups).slice(0, 30).forEach(function (rawKey) {
+      const g = rawGroups[rawKey];
+      if (!g || typeof g !== 'object' || Array.isArray(g)) return;
+      const yearLevel = Number(g.year_level) === 2 ? 2 : 1;
+      const streamKey = String(g.stream_key || 'OTHER').trim().toUpperCase();
+      if (!allowedStreams[streamKey]) return;
+      const key = 'Y' + yearLevel + '::' + streamKey;
+      if (rawKey && rawKey !== key) return;
+      const classIds = Array.isArray(g.class_ids)
+        ? g.class_ids.map(function (id) { return String(id || '').trim(); }).filter(Boolean).slice(0, 300)
+        : [];
+      const subjectIds = Array.isArray(g.subject_ids)
+        ? g.subject_ids.map(function (id) { return String(id || '').trim(); }).filter(Boolean).slice(0, 300)
+        : [];
+      cleanGroups[key] = {
+        key: key,
+        year_level: yearLevel,
+        stream_key: streamKey,
+        label: String(g.label || streamKey).trim().slice(0, 60),
+        class_ids: classIds.filter(function (v, i, a) { return a.indexOf(v) === i; }),
+        subject_ids: subjectIds.filter(function (v, i, a) { return a.indexOf(v) === i; })
+      };
+    });
+    const now = new Date().toISOString();
+    const next = Object.assign({}, current, {
+      version: 1,
+      groups: cleanGroups,
+      updated_at: now,
+      updated_by: auth.user.user_id,
+      updated_by_name: auth.user.full_name || auth.user.username
+    });
+    this.upsertSetting_(
+      'ACADEMIC_SCHEME_CONFIG_JSON',
+      JSON.stringify(next),
+      'JSON',
+      'Part-I and Part-II classes and subjects scheme with SysAdmin lock state',
+      auth.user.user_id,
+      now
+    );
+    AuditNotificationService.log(
+      auth.user,
+      'ACADEMIC_SCHEME_UPDATED',
+      'Settings',
+      'ACADEMIC_SCHEME_CONFIG_JSON',
+      'Updated Part-I/Part-II classes & subjects scheme',
+      { groupsCount: Object.keys(cleanGroups).length },
+      ipHash
+    );
+    return next;
+  },
+
+  setAcademicSchemeLock: function (token, payload, ipHash) {
+    const auth = Security.requireSession(token, ['SYSTEM_ADMIN']);
+    const isLocked = Boolean(payload && payload.is_locked);
+    const current = this.readAcademicScheme_();
+    const now = new Date().toISOString();
+    const next = Object.assign({}, current, {
+      version: 1,
+      is_locked: isLocked,
+      locked_at: isLocked ? now : null,
+      locked_by: isLocked ? auth.user.user_id : null,
+      locked_by_name: isLocked ? (auth.user.full_name || auth.user.username) : null,
+      updated_at: now,
+      updated_by: auth.user.user_id,
+      updated_by_name: auth.user.full_name || auth.user.username
+    });
+    this.upsertSetting_(
+      'ACADEMIC_SCHEME_CONFIG_JSON',
+      JSON.stringify(next),
+      'JSON',
+      'Part-I and Part-II classes and subjects scheme with SysAdmin lock state',
+      auth.user.user_id,
+      now
+    );
+    AuditNotificationService.log(
+      auth.user,
+      isLocked ? 'ACADEMIC_SCHEME_LOCKED' : 'ACADEMIC_SCHEME_UNLOCKED',
+      'Settings',
+      'ACADEMIC_SCHEME_CONFIG_JSON',
+      isLocked
+        ? 'Locked classes & subjects setup across Controller Portal (existing data preserved)'
+        : 'Unlocked classes & subjects setup for edits',
+      { is_locked: isLocked },
+      ipHash
+    );
+    return next;
   },
 
   listAuditLogs: function (token, payload) {

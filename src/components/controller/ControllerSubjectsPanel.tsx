@@ -6,6 +6,7 @@ import {
   EyeOff,
   GraduationCap,
   Layers,
+  Lock,
   Plus,
   Search,
   SlidersHorizontal,
@@ -14,6 +15,13 @@ import {
   X,
 } from 'lucide-react';
 import { apiClient } from '../../services/apiClient';
+import {
+  ACADEMIC_SCHEME_EVENT,
+  createEmptyAcademicScheme,
+  formatLockTimestamp,
+  readCachedAcademicScheme,
+  writeCachedAcademicScheme,
+} from '../../utils/academicScheme';
 import {
   clearCollegeOfferedSubjectIds,
   filterSubjectsForCollege,
@@ -40,6 +48,7 @@ import {
   type CollegeClassMergePrefs,
 } from '../../utils/collegeClassesFilter';
 import type {
+  AcademicSchemeState,
   AuthUser,
   ClassRecord,
   ControllerTeacherRecord,
@@ -64,6 +73,10 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [scheme, setScheme] = useState<AcademicSchemeState>(
+    () => readCachedAcademicScheme() || createEmptyAcademicScheme()
+  );
+  const isSchemeLocked = Boolean(scheme.is_locked);
 
   const [search, setSearch] = useState('');
   const [streamFilter, setStreamFilter] = useState('ALL');
@@ -140,6 +153,14 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
       setTeachers(tList);
       setAssignments(aList);
       setError(null);
+      try {
+        const fetchedScheme = await apiClient.getAcademicScheme();
+        setScheme(fetchedScheme);
+        writeCachedAcademicScheme(fetchedScheme);
+      } catch {
+        const cached = readCachedAcademicScheme();
+        if (cached) setScheme(cached);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load subject catalog and assignments.');
     } finally {
@@ -174,7 +195,15 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
       }
     };
     window.addEventListener(OFFERED_CLASSES_EVENT, onClassChange);
-    return () => window.removeEventListener(OFFERED_CLASSES_EVENT, onClassChange);
+    const onSchemeEvent = (evt: Event) => {
+      const next = (evt as CustomEvent<AcademicSchemeState>).detail;
+      if (next && typeof next === 'object') setScheme(next);
+    };
+    window.addEventListener(ACADEMIC_SCHEME_EVENT, onSchemeEvent);
+    return () => {
+      window.removeEventListener(OFFERED_CLASSES_EVENT, onClassChange);
+      window.removeEventListener(ACADEMIC_SCHEME_EVENT, onSchemeEvent);
+    };
   }, [currentUser.college_id]);
 
   const activeTeachers = useMemo(() => teachers.filter((t) => t.is_active), [teachers]);
@@ -414,6 +443,7 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
   }, [duplicateAssignMatch, assignments, classes, assignForm]);
 
   function openAddSubjectModal() {
+    if (isSchemeLocked) return;
     setEditingSubject(null);
     setSubjectModalError(null);
     setSubjectForm({
@@ -428,6 +458,7 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
   }
 
   function openEditSubjectModal(subject: SubjectRecord) {
+    if (isSchemeLocked) return;
     setEditingSubject(subject);
     setSubjectModalError(null);
     setSubjectForm({
@@ -442,6 +473,7 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
   }
 
   function openOfferedSubjectsModal() {
+    if (isSchemeLocked) return;
     const initial =
       offeredSubjectIds !== null
         ? offeredSubjectIds
@@ -453,6 +485,7 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
   }
 
   function handleSaveOfferedSubjects() {
+    if (isSchemeLocked) return;
     saveCollegeOfferedSubjectIds(currentUser.college_id, offeredDraftIds);
     setOfferedSubjectIds(offeredDraftIds);
     setOfferedModalOpen(false);
@@ -462,6 +495,7 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
   }
 
   function handleResetOfferedSubjects() {
+    if (isSchemeLocked) return;
     clearCollegeOfferedSubjectIds(currentUser.college_id);
     setOfferedSubjectIds(null);
     setOfferedModalOpen(false);
@@ -469,6 +503,7 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
   }
 
   function openOfferedClassesModal() {
+    if (isSchemeLocked) return;
     const initial =
       offeredClassIds !== null ? offeredClassIds : classes.map((c) => c.class_id);
     setOfferedClassDraftIds(initial);
@@ -485,6 +520,7 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
   }
 
   function handleSaveOfferedClasses() {
+    if (isSchemeLocked) return;
     saveCollegeOfferedClassIds(currentUser.college_id, offeredClassDraftIds);
     saveCollegeClassMergePrefs(currentUser.college_id, draftMergePrefs);
     setOfferedClassIds(offeredClassDraftIds);
@@ -500,6 +536,7 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
   }
 
   function handleResetOfferedClasses() {
+    if (isSchemeLocked) return;
     clearCollegeOfferedClassIds(currentUser.college_id);
     clearCollegeClassMergePrefs(currentUser.college_id);
     setOfferedClassIds(null);
@@ -684,7 +721,7 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
             <button
               type="button"
               onClick={openOfferedSubjectsModal}
-              disabled={subjects.length === 0}
+              disabled={isSchemeLocked || subjects.length === 0}
               className="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-[#0F294A]/30 bg-white text-xs font-semibold text-[#0F294A] hover:bg-slate-50 disabled:opacity-50 transition-colors whitespace-nowrap"
             >
               <SlidersHorizontal className="h-4 w-4" />
@@ -695,7 +732,7 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
             <button
               type="button"
               onClick={openOfferedClassesModal}
-              disabled={classes.length === 0}
+              disabled={isSchemeLocked || classes.length === 0}
               className="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-[#0F294A]/30 bg-white text-xs font-semibold text-[#0F294A] hover:bg-slate-50 disabled:opacity-50 transition-colors whitespace-nowrap"
             >
               <GraduationCap className="h-4 w-4" />
@@ -715,13 +752,29 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
             <button
               type="button"
               onClick={openAddSubjectModal}
-              className="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#0F294A] text-xs font-semibold text-white hover:bg-[#1a3d6b] transition-colors whitespace-nowrap"
+              disabled={isSchemeLocked}
+              className="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#0F294A] text-xs font-semibold text-white hover:bg-[#1a3d6b] disabled:opacity-50 transition-colors whitespace-nowrap"
             >
               <Plus className="h-4 w-4" />
               Add Subject
             </button>
           </div>
         </div>
+
+        {isSchemeLocked ? (
+          <div className="mt-4 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950 flex items-start gap-2.5">
+            <Lock className="h-4 w-4 mt-0.5 shrink-0 text-amber-800" />
+            <div>
+              <p className="font-semibold text-sm">
+                Classes &amp; Subjects Setup Locked by System Administrator
+              </p>
+              <p className="mt-0.5 text-amber-900">
+                Adding, editing, hiding, or changing offered classes and subjects is disabled while locked. You can still assign existing subjects to teachers and manage active assignments without disturbing historical records.
+                {scheme.locked_at ? ` Locked on ${formatLockTimestamp(scheme.locked_at)}.` : ''}
+              </p>
+            </div>
+          </div>
+        ) : null}
 
         {/* Navigation Tabs */}
         <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-4">
@@ -837,7 +890,7 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
               </select>
             </div>
             <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500">
-              {offeredSubjectIds !== null ? (
+              {offeredSubjectIds !== null && !isSchemeLocked ? (
                 <button
                   type="button"
                   onClick={openOfferedSubjectsModal}
@@ -929,8 +982,9 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
                           <div className="inline-flex items-center gap-1.5">
                             <button
                               type="button"
+                              disabled={isSchemeLocked}
                               onClick={() => openEditSubjectModal(subject)}
-                              className="min-h-[34px] inline-flex items-center gap-1 rounded-md border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                              className="min-h-[34px] inline-flex items-center gap-1 rounded-md border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-45 disabled:cursor-not-allowed"
                             >
                               <Edit3 className="h-3.5 w-3.5" />
                               Edit
@@ -944,7 +998,7 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
                               <UserPlus className="h-3.5 w-3.5" />
                               Assign
                             </button>
-                            {subjectAssignments.length === 0 ? (
+                            {subjectAssignments.length === 0 && !isSchemeLocked ? (
                               <button
                                 type="button"
                                 onClick={() => {
@@ -1186,7 +1240,7 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2 shrink-0">
-              {offeredClassIds !== null ? (
+              {offeredClassIds !== null && !isSchemeLocked ? (
                 <button
                   type="button"
                   onClick={openOfferedClassesModal}
@@ -1198,7 +1252,7 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
               <button
                 type="button"
                 onClick={openOfferedClassesModal}
-                disabled={classes.length === 0}
+                disabled={isSchemeLocked || classes.length === 0}
                 className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg border border-[#0F294A]/30 bg-white text-xs font-semibold text-[#0F294A] hover:bg-slate-50 disabled:opacity-50"
               >
                 <SlidersHorizontal className="h-3.5 w-3.5" />
@@ -1214,25 +1268,27 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
               <span>
                 Detected {visibleClassDuplicates.duplicateGroupCount} group(s) of classes with similar spellings (e.g. &ldquo;Pre Medical&rdquo; vs &ldquo;Pre-Medical&rdquo;).
               </span>
-              <button
-                type="button"
-                onClick={() => {
-                  const nextPrefs: CollegeClassMergePrefs = {
-                    enabled: true,
-                    applyToPdfs: Boolean(classMergePrefs.applyToPdfs),
-                    primaryByKey: { ...classMergePrefs.primaryByKey },
-                    labelByKey: { ...classMergePrefs.labelByKey },
-                  };
-                  saveCollegeClassMergePrefs(currentUser.college_id, nextPrefs);
-                  setClassMergePrefs(nextPrefs);
-                  setFeedback(
-                    `Merged ${visibleClassDuplicates.duplicateGroupCount} duplicate spelling group(s) virtually on your portal. Historical marks and submitted records remain completely untouched.`
-                  );
-                }}
-                className="font-semibold underline hover:text-amber-950"
-              >
-                Auto-merge spellings
-              </button>
+              {!isSchemeLocked ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextPrefs: CollegeClassMergePrefs = {
+                      enabled: true,
+                      applyToPdfs: Boolean(classMergePrefs.applyToPdfs),
+                      primaryByKey: { ...classMergePrefs.primaryByKey },
+                      labelByKey: { ...classMergePrefs.labelByKey },
+                    };
+                    saveCollegeClassMergePrefs(currentUser.college_id, nextPrefs);
+                    setClassMergePrefs(nextPrefs);
+                    setFeedback(
+                      `Merged ${visibleClassDuplicates.duplicateGroupCount} duplicate spelling group(s) virtually on your portal. Historical marks and submitted records remain completely untouched.`
+                    );
+                  }}
+                  className="font-semibold underline hover:text-amber-950"
+                >
+                  Auto-merge spellings
+                </button>
+              ) : null}
             </div>
           ) : classMergeModel.enabled && classMergeModel.duplicateGroups.length > 0 ? (
             <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-900 flex flex-wrap items-center justify-between gap-2">
@@ -1305,7 +1361,7 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
                           {count > 0 ? count : '—'}
                         </td>
                         <td className="py-3 pl-4 text-right whitespace-nowrap">
-                          {count === 0 ? (
+                          {count === 0 && !isSchemeLocked ? (
                             <button
                               type="button"
                               onClick={() => {
@@ -1327,7 +1383,9 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
                               Hide
                             </button>
                           ) : (
-                            <span className="text-[11px] text-slate-400">In use</span>
+                            <span className="text-[11px] text-slate-400">
+                              {count > 0 ? 'In use' : 'Locked'}
+                            </span>
                           )}
                         </td>
                       </tr>

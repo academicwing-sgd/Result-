@@ -1667,6 +1667,37 @@ export interface StudentProgressComparisonResponse {
   students: StudentProgressRow[];
 }
 
+export type AcademicYearLevel = 1 | 2;
+
+export type AcademicSchemeStreamKey =
+  | 'FSC_PRE_MED'
+  | 'FSC_PRE_ENG'
+  | 'ICS'
+  | 'FA_IT'
+  | 'FA'
+  | 'OTHER';
+
+export interface AcademicSchemeGroup {
+  key: string;
+  year_level: AcademicYearLevel;
+  stream_key: AcademicSchemeStreamKey;
+  label: string;
+  class_ids: string[];
+  subject_ids: string[];
+}
+
+export interface AcademicSchemeState {
+  version: number;
+  groups: Record<string, AcademicSchemeGroup>;
+  is_locked: boolean;
+  locked_at: string | null;
+  locked_by: string | null;
+  locked_by_name: string | null;
+  updated_at: string | null;
+  updated_by: string | null;
+  updated_by_name: string | null;
+}
+
 
 
 

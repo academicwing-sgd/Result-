@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   GraduationCap,
   Layers,
+  Lock,
   RotateCcw,
   Save,
   Search,
@@ -11,6 +12,15 @@ import {
   SlidersHorizontal,
 } from 'lucide-react';
 import { apiClient } from '../../services/apiClient';
+import {
+  ACADEMIC_SCHEME_EVENT,
+  createEmptyAcademicScheme,
+  formatLockTimestamp,
+  isUnknownActionError,
+  readCachedAcademicScheme,
+  writeCachedAcademicScheme,
+} from '../../utils/academicScheme';
+import { AcademicSchemeManager } from '../academics/AcademicSchemeManager';
 import {
   clearCollegeOfferedSubjectIds,
   OFFERED_SUBJECTS_EVENT,
@@ -32,6 +42,7 @@ import {
   type CollegeClassMergePrefs,
 } from '../../utils/collegeClassesFilter';
 import type {
+  AcademicSchemeState,
   AuthUser,
   ClassRecord,
   StudentRecord,
@@ -44,7 +55,7 @@ interface CollegeCurriculumConfigPanelProps {
   onNavigate?: (navId: string) => void;
 }
 
-type FocusSection = 'BOTH' | 'SUBJECTS' | 'CLASSES';
+type FocusSection = 'BOTH' | 'SCHEME' | 'SUBJECTS' | 'CLASSES';
 
 function areIdSetsEqual(a: string[], b: string[]): boolean {
   if (a.length !== b.length) return false;
@@ -88,6 +99,11 @@ export function CollegeCurriculumConfigPanel({
   const [feedback, setFeedback] = useState<string | null>(null);
 
   const [focusSection, setFocusSection] = useState<FocusSection>('BOTH');
+  const [scheme, setScheme] = useState<AcademicSchemeState>(
+    () => readCachedAcademicScheme() || createEmptyAcademicScheme()
+  );
+  const [schemeLocalOnly, setSchemeLocalOnly] = useState(false);
+  const isSchemeLocked = Boolean(scheme.is_locked);
 
   // Saved baseline prefs
   const [savedSubjectIds, setSavedSubjectIds] = useState<string[] | null>(() =>
@@ -152,6 +168,16 @@ export function CollegeCurriculumConfigPanel({
       setAssignments(aList);
       setStudents(stList);
       syncDraftFromSaved(sList, cList);
+      try {
+        const fetchedScheme = await apiClient.getAcademicScheme();
+        setScheme(fetchedScheme);
+        setSchemeLocalOnly(false);
+        writeCachedAcademicScheme(fetchedScheme);
+      } catch (schemeErr) {
+        if (isUnknownActionError(schemeErr)) setSchemeLocalOnly(true);
+        const cached = readCachedAcademicScheme();
+        if (cached) setScheme(cached);
+      }
     } catch (err) {
       setError(
         err instanceof Error
@@ -199,9 +225,15 @@ export function CollegeCurriculumConfigPanel({
     };
     window.addEventListener(OFFERED_SUBJECTS_EVENT, onSubEvent);
     window.addEventListener(OFFERED_CLASSES_EVENT, onClsEvent);
+    const onSchemeEvent = (evt: Event) => {
+      const next = (evt as CustomEvent<AcademicSchemeState>).detail;
+      if (next && typeof next === 'object') setScheme(next);
+    };
+    window.addEventListener(ACADEMIC_SCHEME_EVENT, onSchemeEvent);
     return () => {
       window.removeEventListener(OFFERED_SUBJECTS_EVENT, onSubEvent);
       window.removeEventListener(OFFERED_CLASSES_EVENT, onClsEvent);
+      window.removeEventListener(ACADEMIC_SCHEME_EVENT, onSchemeEvent);
     };
   }, [collegeId, subjects, classes, subjectsTouched, classesTouched]);
 
@@ -353,6 +385,7 @@ export function CollegeCurriculumConfigPanel({
 
   // Handlers
   function toggleSubject(subjectId: string, checked: boolean) {
+    if (isSchemeLocked) return;
     setSubjectsTouched(true);
     setDraftSubjectIds((prev) =>
       checked ? Array.from(new Set([...prev, subjectId])) : prev.filter((id) => id !== subjectId)
@@ -360,6 +393,7 @@ export function CollegeCurriculumConfigPanel({
   }
 
   function toggleClass(classId: string, checked: boolean) {
+    if (isSchemeLocked) return;
     setClassesTouched(true);
     setDraftClassIds((prev) =>
       checked ? Array.from(new Set([...prev, classId])) : prev.filter((id) => id !== classId)
@@ -367,6 +401,10 @@ export function CollegeCurriculumConfigPanel({
   }
 
   function handleSaveConfiguration() {
+    if (isSchemeLocked) {
+      setError('Academic classes & subjects setup is locked by the System Administrator. Changes cannot be saved.');
+      return;
+    }
     setError(null);
     // If every single subject is checked and none was filtered previously, save full list cleanly
     if (draftSubjectIds.length === subjects.length && subjects.length > 0) {
@@ -410,16 +448,19 @@ export function CollegeCurriculumConfigPanel({
   }
 
   function handleResetSubjectsToAll() {
+    if (isSchemeLocked) return;
     setSubjectsTouched(true);
     setDraftSubjectIds(subjects.map((s) => s.subject_id));
   }
 
   function handleResetClassesToAll() {
+    if (isSchemeLocked) return;
     setClassesTouched(true);
     setDraftClassIds(classes.map((c) => c.class_id));
   }
 
   function handleResetMergeRules() {
+    if (isSchemeLocked) return;
     clearCollegeClassMergePrefs(collegeId);
     const fresh = readCollegeClassMergePrefs(collegeId);
     setSavedMergePrefs(fresh);
@@ -454,26 +495,54 @@ export function CollegeCurriculumConfigPanel({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
-            {isDirty ? (
-              <button
-                type="button"
-                onClick={handleDiscardChanges}
-                className="min-h-[40px] px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50"
-              >
-                Discard
-              </button>
-            ) : null}
-            <button
-              type="button"
-              disabled={!isDirty || loading}
-              onClick={handleSaveConfiguration}
-              className="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#15803D] text-xs font-semibold text-white hover:bg-[#166534] disabled:opacity-50 transition-colors"
-            >
-              <Save className="h-4 w-4" />
-              {isDirty ? 'Save Configuration' : 'All Changes Saved'}
-            </button>
+            {isSchemeLocked ? (
+              <span className="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-amber-300 bg-amber-50 text-xs font-semibold text-amber-900">
+                <Lock className="h-4 w-4 text-amber-800" />
+                Locked by System Admin
+              </span>
+            ) : (
+              <>
+                {isDirty ? (
+                  <button
+                    type="button"
+                    onClick={handleDiscardChanges}
+                    className="min-h-[40px] px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    Discard
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  disabled={!isDirty || loading}
+                  onClick={handleSaveConfiguration}
+                  className="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#15803D] text-xs font-semibold text-white hover:bg-[#166534] disabled:opacity-50 transition-colors"
+                >
+                  <Save className="h-4 w-4" />
+                  {isDirty ? 'Save Configuration' : 'All Changes Saved'}
+                </button>
+              </>
+            )}
           </div>
         </div>
+
+        {isSchemeLocked ? (
+          <div className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950 flex items-start gap-2.5">
+            <Lock className="h-4 w-4 mt-0.5 shrink-0 text-amber-800" />
+            <div>
+              <p className="font-semibold text-sm">
+                Classes &amp; Subjects Setup Locked by System Administrator
+              </p>
+              <p className="mt-0.5 text-amber-900">
+                Configuration is read-only on the Controller Portal so the finalized Part-I &amp; Part-II scheme cannot be altered. All existing students, teacher assignments, marks, and historical records remain completely safe.
+                {scheme.locked_by_name
+                  ? ` Locked by ${scheme.locked_by_name}${
+                      scheme.locked_at ? ` on ${formatLockTimestamp(scheme.locked_at)}` : ''
+                    }.`
+                  : ''}
+              </p>
+            </div>
+          </div>
+        ) : null}
 
         {/* Summary Strip */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-4 border-t border-slate-200">
@@ -523,10 +592,11 @@ export function CollegeCurriculumConfigPanel({
 
         {/* View Switcher & Quick Links */}
         <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
-          <div className="inline-flex rounded-lg border border-slate-300 bg-slate-50 p-1">
+          <div className="inline-flex flex-wrap rounded-lg border border-slate-300 bg-slate-50 p-1 gap-0.5">
             {(
               [
                 { id: 'BOTH', label: 'Side-by-Side' },
+                { id: 'SCHEME', label: 'Part-I / II Scheme' },
                 { id: 'SUBJECTS', label: `Subjects (${draftSubjectIds.length})` },
                 { id: 'CLASSES', label: `Classes & Merge (${draftClassIds.length})` },
               ] as const
@@ -582,6 +652,17 @@ export function CollegeCurriculumConfigPanel({
       {loading ? (
         <div className="bg-white border border-slate-200 rounded-xl p-8 text-center text-sm text-slate-500">
           Loading District subjects, classes, and college usage counts...
+        </div>
+      ) : focusSection === 'SCHEME' ? (
+        <div className="bg-white border border-slate-200 rounded-xl p-5">
+          <AcademicSchemeManager
+            currentUser={currentUser}
+            classes={classes}
+            subjects={subjects}
+            scheme={scheme}
+            localOnlyFallback={schemeLocalOnly}
+            onSchemeChange={(next) => setScheme(next)}
+          />
         </div>
       ) : (
         <div
@@ -640,49 +721,51 @@ export function CollegeCurriculumConfigPanel({
               </div>
 
               {/* Bulk Actions */}
-              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSubjectsTouched(true);
-                    const ids = visibleSubjects.map((s) => s.subject_id);
-                    setDraftSubjectIds((prev) => Array.from(new Set([...prev, ...ids])));
-                  }}
-                  className="px-2.5 py-1 rounded border border-slate-300 font-medium text-slate-700 hover:bg-slate-50"
-                >
-                  Check Visible
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSubjectsTouched(true);
-                    setDraftSubjectIds(Array.from(usedSubjectIds));
-                  }}
-                  className="px-2.5 py-1 rounded border border-slate-300 font-medium text-slate-700 hover:bg-slate-50"
-                >
-                  Keep In-Use Only ({usedSubjectIds.size})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSubjectsTouched(true);
-                    const visibleIds = new Set(visibleSubjects.map((s) => s.subject_id));
-                    setDraftSubjectIds((prev) =>
-                      prev.filter((id) => !visibleIds.has(id) || usedSubjectIds.has(id))
-                    );
-                  }}
-                  className="px-2.5 py-1 rounded border border-slate-300 font-medium text-slate-700 hover:bg-slate-50"
-                >
-                  Hide Unused Visible
-                </button>
-                <button
-                  type="button"
-                  onClick={handleResetSubjectsToAll}
-                  className="px-2.5 py-1 rounded border border-slate-300 font-medium text-slate-700 hover:bg-slate-50 ml-auto"
-                >
-                  Check All
-                </button>
-              </div>
+              {!isSchemeLocked ? (
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSubjectsTouched(true);
+                      const ids = visibleSubjects.map((s) => s.subject_id);
+                      setDraftSubjectIds((prev) => Array.from(new Set([...prev, ...ids])));
+                    }}
+                    className="px-2.5 py-1 rounded border border-slate-300 font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    Check Visible
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSubjectsTouched(true);
+                      setDraftSubjectIds(Array.from(usedSubjectIds));
+                    }}
+                    className="px-2.5 py-1 rounded border border-slate-300 font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    Keep In-Use Only ({usedSubjectIds.size})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSubjectsTouched(true);
+                      const visibleIds = new Set(visibleSubjects.map((s) => s.subject_id));
+                      setDraftSubjectIds((prev) =>
+                        prev.filter((id) => !visibleIds.has(id) || usedSubjectIds.has(id))
+                      );
+                    }}
+                    className="px-2.5 py-1 rounded border border-slate-300 font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    Hide Unused Visible
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleResetSubjectsToAll}
+                    className="px-2.5 py-1 rounded border border-slate-300 font-medium text-slate-700 hover:bg-slate-50 ml-auto"
+                  >
+                    Check All
+                  </button>
+                </div>
+              ) : null}
 
               {/* Checklist */}
               <div className="border border-slate-200 rounded-lg divide-y divide-slate-100 overflow-y-auto max-h-[500px]">
@@ -698,7 +781,9 @@ export function CollegeCurriculumConfigPanel({
                     return (
                       <label
                         key={sub.subject_id}
-                        className={`flex items-center justify-between gap-3 px-3.5 py-2.5 cursor-pointer text-xs transition-colors ${
+                        className={`flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs transition-colors ${
+                          isSchemeLocked ? 'cursor-default opacity-85' : 'cursor-pointer'
+                        } ${
                           checked ? 'bg-emerald-50/35 hover:bg-emerald-50/60' : 'hover:bg-slate-50'
                         }`}
                       >
@@ -706,8 +791,9 @@ export function CollegeCurriculumConfigPanel({
                           <input
                             type="checkbox"
                             checked={checked}
+                            disabled={isSchemeLocked}
                             onChange={(e) => toggleSubject(sub.subject_id, e.target.checked)}
-                            className="h-4 w-4 accent-[#15803D] shrink-0"
+                            className="h-4 w-4 accent-[#15803D] shrink-0 disabled:cursor-not-allowed"
                           />
                           <span className="min-w-0">
                             <span className="font-medium text-slate-900 block truncate">
@@ -763,14 +849,19 @@ export function CollegeCurriculumConfigPanel({
               {draftMergeModel.duplicateGroups.length > 0 ? (
                 <div className="rounded-lg border border-amber-200 bg-amber-50/60 p-3.5 space-y-3">
                   <div className="flex items-start justify-between gap-3">
-                    <label className="flex items-start gap-2.5 cursor-pointer flex-1">
+                    <label
+                      className={`flex items-start gap-2.5 flex-1 ${
+                        isSchemeLocked ? 'cursor-default opacity-80' : 'cursor-pointer'
+                      }`}
+                    >
                       <input
                         type="checkbox"
                         checked={draftMergePrefs.enabled}
+                        disabled={isSchemeLocked}
                         onChange={(e) =>
                           setDraftMergePrefs((prev) => ({ ...prev, enabled: e.target.checked }))
                         }
-                        className="h-4 w-4 mt-0.5 accent-[#15803D] shrink-0"
+                        className="h-4 w-4 mt-0.5 accent-[#15803D] shrink-0 disabled:cursor-not-allowed"
                       />
                       <div>
                         <p className="text-xs font-semibold text-slate-900 flex items-center gap-1.5">
@@ -782,29 +873,36 @@ export function CollegeCurriculumConfigPanel({
                         </p>
                       </div>
                     </label>
-                    <button
-                      type="button"
-                      onClick={handleResetMergeRules}
-                      className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-300 bg-white text-[11px] font-medium text-slate-600 hover:bg-slate-50 shrink-0"
-                    >
-                      <RotateCcw className="h-3 w-3" />
-                      Reset
-                    </button>
+                    {!isSchemeLocked ? (
+                      <button
+                        type="button"
+                        onClick={handleResetMergeRules}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-300 bg-white text-[11px] font-medium text-slate-600 hover:bg-slate-50 shrink-0"
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                        Reset
+                      </button>
+                    ) : null}
                   </div>
 
                   {draftMergePrefs.enabled ? (
                     <>
-                      <label className="flex items-start gap-2.5 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2 cursor-pointer text-xs">
+                      <label
+                        className={`flex items-start gap-2.5 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs ${
+                          isSchemeLocked ? 'cursor-default opacity-80' : 'cursor-pointer'
+                        }`}
+                      >
                         <input
                           type="checkbox"
                           checked={Boolean(draftMergePrefs.applyToPdfs)}
+                          disabled={isSchemeLocked}
                           onChange={(e) =>
                             setDraftMergePrefs((prev) => ({
                               ...prev,
                               applyToPdfs: e.target.checked,
                             }))
                           }
-                          className="h-4 w-4 mt-0.5 accent-[#15803D] shrink-0"
+                          className="h-4 w-4 mt-0.5 accent-[#15803D] shrink-0 disabled:cursor-not-allowed"
                         />
                         <span>
                           <span className="font-semibold text-slate-900 block">
@@ -828,6 +926,7 @@ export function CollegeCurriculumConfigPanel({
                               </span>
                               <input
                                 type="text"
+                                disabled={isSchemeLocked}
                                 value={draftMergePrefs.labelByKey[grp.canonical_key] ?? grp.default_label}
                                 onChange={(e) =>
                                   setDraftMergePrefs((prev) => ({
@@ -838,7 +937,7 @@ export function CollegeCurriculumConfigPanel({
                                     },
                                   }))
                                 }
-                                className="flex-1 min-w-0 px-2 py-1 text-xs font-semibold text-slate-900 border border-slate-300 rounded"
+                                className="flex-1 min-w-0 px-2 py-1 text-xs font-semibold text-slate-900 border border-slate-300 rounded disabled:bg-slate-100 disabled:cursor-not-allowed"
                               />
                             </div>
                             <span className="text-[11px] font-mono text-slate-500">
@@ -858,6 +957,7 @@ export function CollegeCurriculumConfigPanel({
                                     type="radio"
                                     name={`config-primary-${grp.canonical_key}`}
                                     checked={isPrimary}
+                                    disabled={isSchemeLocked}
                                     onChange={() =>
                                       setDraftMergePrefs((prev) => ({
                                         ...prev,
@@ -867,7 +967,7 @@ export function CollegeCurriculumConfigPanel({
                                         },
                                       }))
                                     }
-                                    className="accent-[#0F294A]"
+                                    className="accent-[#0F294A] disabled:cursor-not-allowed"
                                   />
                                   <span className={isPrimary ? 'font-semibold text-[#0F294A]' : ''}>
                                     {m.class_name}
@@ -920,50 +1020,52 @@ export function CollegeCurriculumConfigPanel({
               </div>
 
               {/* Bulk Actions */}
-              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                {classDuplicates.duplicateGroupCount > 0 ? (
+              {!isSchemeLocked ? (
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                  {classDuplicates.duplicateGroupCount > 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setClassesTouched(true);
+                        setDraftClassIds(
+                          recommendUniqueClassIds(classes, combinedUsageByClassId)
+                        );
+                      }}
+                      className="px-2.5 py-1 rounded border border-amber-300 bg-amber-50 font-semibold text-amber-900 hover:bg-amber-100"
+                    >
+                      Auto-Hide Duplicates
+                    </button>
+                  ) : null}
                   <button
                     type="button"
                     onClick={() => {
                       setClassesTouched(true);
-                      setDraftClassIds(
-                        recommendUniqueClassIds(classes, combinedUsageByClassId)
-                      );
+                      const ids = visibleClasses.map((c) => c.class_id);
+                      setDraftClassIds((prev) => Array.from(new Set([...prev, ...ids])));
                     }}
-                    className="px-2.5 py-1 rounded border border-amber-300 bg-amber-50 font-semibold text-amber-900 hover:bg-amber-100"
+                    className="px-2.5 py-1 rounded border border-slate-300 font-medium text-slate-700 hover:bg-slate-50"
                   >
-                    Auto-Hide Duplicates
+                    Check Visible
                   </button>
-                ) : null}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setClassesTouched(true);
-                    const ids = visibleClasses.map((c) => c.class_id);
-                    setDraftClassIds((prev) => Array.from(new Set([...prev, ...ids])));
-                  }}
-                  className="px-2.5 py-1 rounded border border-slate-300 font-medium text-slate-700 hover:bg-slate-50"
-                >
-                  Check Visible
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setClassesTouched(true);
-                    setDraftClassIds(Array.from(usedClassIds));
-                  }}
-                  className="px-2.5 py-1 rounded border border-slate-300 font-medium text-slate-700 hover:bg-slate-50"
-                >
-                  Keep In-Use Only ({usedClassIds.size})
-                </button>
-                <button
-                  type="button"
-                  onClick={handleResetClassesToAll}
-                  className="px-2.5 py-1 rounded border border-slate-300 font-medium text-slate-700 hover:bg-slate-50 ml-auto"
-                >
-                  Check All
-                </button>
-              </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setClassesTouched(true);
+                      setDraftClassIds(Array.from(usedClassIds));
+                    }}
+                    className="px-2.5 py-1 rounded border border-slate-300 font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    Keep In-Use Only ({usedClassIds.size})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleResetClassesToAll}
+                    className="px-2.5 py-1 rounded border border-slate-300 font-medium text-slate-700 hover:bg-slate-50 ml-auto"
+                  >
+                    Check All
+                  </button>
+                </div>
+              ) : null}
 
               {/* Checklist */}
               <div className="border border-slate-200 rounded-lg divide-y divide-slate-100 overflow-y-auto max-h-[420px]">
@@ -980,7 +1082,9 @@ export function CollegeCurriculumConfigPanel({
                     return (
                       <label
                         key={cls.class_id}
-                        className={`flex items-center justify-between gap-3 px-3.5 py-2.5 cursor-pointer text-xs transition-colors ${
+                        className={`flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs transition-colors ${
+                          isSchemeLocked ? 'cursor-default opacity-85' : 'cursor-pointer'
+                        } ${
                           checked ? 'bg-emerald-50/35 hover:bg-emerald-50/60' : 'hover:bg-slate-50'
                         }`}
                       >
@@ -988,8 +1092,9 @@ export function CollegeCurriculumConfigPanel({
                           <input
                             type="checkbox"
                             checked={checked}
+                            disabled={isSchemeLocked}
                             onChange={(e) => toggleClass(cls.class_id, e.target.checked)}
-                            className="h-4 w-4 accent-[#15803D] shrink-0"
+                            className="h-4 w-4 accent-[#15803D] shrink-0 disabled:cursor-not-allowed"
                           />
                           <span className="min-w-0">
                             <span className="font-medium text-slate-900 block truncate">
@@ -1024,7 +1129,7 @@ export function CollegeCurriculumConfigPanel({
       )}
 
       {/* Sticky Save Bar when dirty */}
-      {isDirty && !loading ? (
+      {isDirty && !loading && !isSchemeLocked ? (
         <div className="sticky bottom-4 z-30 mx-auto max-w-4xl rounded-xl border border-[#0F294A]/20 bg-[#0F294A] px-5 py-3.5 text-white shadow-lg flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div className="text-xs">
             <p className="font-semibold">You have unsaved college configuration changes</p>

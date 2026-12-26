@@ -1,6 +1,14 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
-import { BookOpen, Edit3, GraduationCap, Layers, Plus, Power, RotateCcw, X } from 'lucide-react';
+import { BookOpen, Edit3, GraduationCap, Layers, Lock, Plus, Power, RotateCcw, X } from 'lucide-react';
 import { apiClient } from '../../services/apiClient';
+import {
+  ACADEMIC_SCHEME_EVENT,
+  createEmptyAcademicScheme,
+  formatLockTimestamp,
+  isUnknownActionError,
+  readCachedAcademicScheme,
+  writeCachedAcademicScheme,
+} from '../../utils/academicScheme';
 import {
   analyzeClassDuplicates,
   buildClassMergeModel,
@@ -14,7 +22,8 @@ import {
   sortClassesGroupingDuplicates,
   type CollegeClassMergePrefs,
 } from '../../utils/collegeClassesFilter';
-import type { AuthUser, ClassRecord, SubjectRecord } from '../../types/domain';
+import { AcademicSchemeManager } from './AcademicSchemeManager';
+import type { AcademicSchemeState, AuthUser, ClassRecord, SubjectRecord } from '../../types/domain';
 
 interface SubjectsClassesPanelProps {
   currentUser?: AuthUser;
@@ -31,9 +40,17 @@ export function SubjectsClassesPanel({ currentUser }: SubjectsClassesPanelProps)
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<'CLASSES' | 'SUBJECTS'>(
-    currentUser?.role === 'COLLEGE_CONTROLLER' ? 'SUBJECTS' : 'CLASSES'
+  const [activeTab, setActiveTab] = useState<'SCHEME' | 'CLASSES' | 'SUBJECTS'>(
+    currentUser?.role === 'COLLEGE_CONTROLLER' ? 'SUBJECTS' : 'SCHEME'
   );
+  const [scheme, setScheme] = useState<AcademicSchemeState>(
+    () => readCachedAcademicScheme() || createEmptyAcademicScheme()
+  );
+  const [schemeLocalOnly, setSchemeLocalOnly] = useState(false);
+
+  const isSchemeLocked = Boolean(scheme.is_locked);
+  const isControllerLocked = currentUser?.role === 'COLLEGE_CONTROLLER' && isSchemeLocked;
+  const canEditCatalog = canManageDistrictCatalog && !isSchemeLocked;
 
   // Class create form
   const [showAddClass, setShowAddClass] = useState(false);
@@ -62,6 +79,18 @@ export function SubjectsClassesPanel({ currentUser }: SubjectsClassesPanelProps)
       const [cls, sub] = await Promise.all([apiClient.listClasses(), apiClient.listSubjects()]);
       setClasses(cls);
       setSubjects(sub);
+      try {
+        const fetchedScheme = await apiClient.getAcademicScheme();
+        setScheme(fetchedScheme);
+        setSchemeLocalOnly(false);
+        writeCachedAcademicScheme(fetchedScheme);
+      } catch (schemeErr) {
+        if (isUnknownActionError(schemeErr)) {
+          setSchemeLocalOnly(true);
+        }
+        const cached = readCachedAcademicScheme();
+        if (cached) setScheme(cached);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load classes and subjects.');
     } finally {
@@ -72,6 +101,15 @@ export function SubjectsClassesPanel({ currentUser }: SubjectsClassesPanelProps)
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  useEffect(() => {
+    const onSchemeEvent = (evt: Event) => {
+      const next = (evt as CustomEvent<AcademicSchemeState>).detail;
+      if (next && typeof next === 'object') setScheme(next);
+    };
+    window.addEventListener(ACADEMIC_SCHEME_EVENT, onSchemeEvent);
+    return () => window.removeEventListener(ACADEMIC_SCHEME_EVENT, onSchemeEvent);
+  }, []);
 
   const [mergePrefs, setMergePrefs] = useState<CollegeClassMergePrefs>(() =>
     readCollegeClassMergePrefs(DISTRICT_CLASS_MERGE_SCOPE)
@@ -263,7 +301,19 @@ export function SubjectsClassesPanel({ currentUser }: SubjectsClassesPanelProps)
                 : 'Add standardized subjects for your college and review active District First Year (HSSC-I) & Second Year (HSSC-II) classes.'}
             </p>
           </div>
-          <div className="inline-flex rounded-lg border border-slate-300 bg-slate-50 p-1 self-start">
+          <div className="inline-flex flex-wrap rounded-lg border border-slate-300 bg-slate-50 p-1 self-start gap-0.5">
+            {canManageDistrictCatalog ? (
+              <button
+                type="button"
+                onClick={() => setActiveTab('SCHEME')}
+                className={`min-h-[36px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-xs font-semibold transition-colors ${
+                  activeTab === 'SCHEME' ? 'bg-[#0F294A] text-white' : 'text-slate-700 hover:bg-white'
+                }`}
+              >
+                {isSchemeLocked ? <Lock className="h-3.5 w-3.5" /> : null}
+                Scheme Setup (Part-I / II)
+              </button>
+            ) : null}
             <button
               type="button"
               onClick={() => setActiveTab('CLASSES')}
@@ -285,6 +335,19 @@ export function SubjectsClassesPanel({ currentUser }: SubjectsClassesPanelProps)
           </div>
         </div>
 
+        {isControllerLocked ? (
+          <div className="mt-4 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-950 flex items-start gap-2.5">
+            <Lock className="h-4 w-4 mt-0.5 shrink-0 text-amber-800" />
+            <div>
+              <p className="font-semibold">Setup Locked by System Administrator</p>
+              <p className="text-xs text-amber-900 mt-0.5">
+                Classes and subjects are read-only while locked. All existing students, teacher assignments, marks, and historical records remain safe.
+                {scheme.locked_at ? ` Locked on ${formatLockTimestamp(scheme.locked_at)}.` : ''}
+              </p>
+            </div>
+          </div>
+        ) : null}
+
         {feedback ? (
           <div className="mt-4 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900">
             {feedback}
@@ -295,7 +358,18 @@ export function SubjectsClassesPanel({ currentUser }: SubjectsClassesPanelProps)
           <div className="mt-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">{error}</div>
         ) : null}
 
-        {activeTab === 'CLASSES' ? (
+        {activeTab === 'SCHEME' && canManageDistrictCatalog ? (
+          <AcademicSchemeManager
+            currentUser={currentUser}
+            classes={classes}
+            subjects={subjects}
+            scheme={scheme}
+            localOnlyFallback={schemeLocalOnly}
+            onSchemeChange={(next) => setScheme(next)}
+            onFeedback={(msg) => setFeedback(msg)}
+            onError={(msg) => setError(msg)}
+          />
+        ) : activeTab === 'CLASSES' ? (
           <div className="mt-5 space-y-5">
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
               <p className="text-xs text-slate-500">
@@ -315,7 +389,7 @@ export function SubjectsClassesPanel({ currentUser }: SubjectsClassesPanelProps)
                     {mergePrefs.enabled && viewMode === 'MERGED' ? 'Inspect Raw Records' : 'Merged View'}
                   </button>
                 ) : null}
-                {canManageDistrictCatalog ? (
+                {canEditCatalog ? (
                   <button
                     type="button"
                     onClick={() => {
@@ -561,7 +635,7 @@ export function SubjectsClassesPanel({ currentUser }: SubjectsClassesPanelProps)
                       <th className="py-2.5 pr-4 font-semibold">Year</th>
                       <th className="py-2.5 pr-4 font-semibold">Program Group</th>
                       <th className="py-2.5 pr-4 font-semibold">Status</th>
-                      {canManageDistrictCatalog ? (
+                      {canEditCatalog ? (
                         <th className="py-2.5 font-semibold text-right">Actions</th>
                       ) : null}
                     </tr>
@@ -600,7 +674,7 @@ export function SubjectsClassesPanel({ currentUser }: SubjectsClassesPanelProps)
                                   {anyActive ? 'Active' : 'Inactive'}
                                 </span>
                               </td>
-                              {canManageDistrictCatalog ? (
+                              {canEditCatalog ? (
                                 <td className="py-3 text-right whitespace-nowrap">
                                   <div className="inline-flex items-center gap-1.5">
                                     <button
@@ -658,7 +732,7 @@ export function SubjectsClassesPanel({ currentUser }: SubjectsClassesPanelProps)
                                   {c.is_active ? 'Active' : 'Inactive'}
                                 </span>
                               </td>
-                              {canManageDistrictCatalog ? (
+                              {canEditCatalog ? (
                                 <td className="py-3 text-right whitespace-nowrap">
                                   <div className="inline-flex items-center gap-1.5">
                                     <button
@@ -692,22 +766,24 @@ export function SubjectsClassesPanel({ currentUser }: SubjectsClassesPanelProps)
           <div className="mt-5 space-y-5">
             <div className="flex items-center justify-between">
               <p className="text-xs text-slate-500">Standardized subject catalog with default marking criteria.</p>
-              <button
-                type="button"
-                onClick={() => {
-                  setEditingSubject(null);
-                  setSubjectCode('');
-                  setSubjectName('');
-                  setShowAddSubject((v) => !v);
-                }}
-                className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg bg-[#0F294A] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#1a3d6b]"
-              >
-                {showAddSubject ? <X className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
-                {showAddSubject ? 'Cancel' : 'Add Subject'}
-              </button>
+              {!isControllerLocked ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingSubject(null);
+                    setSubjectCode('');
+                    setSubjectName('');
+                    setShowAddSubject((v) => !v);
+                  }}
+                  className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg bg-[#0F294A] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#1a3d6b]"
+                >
+                  {showAddSubject ? <X className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
+                  {showAddSubject ? 'Cancel' : 'Add Subject'}
+                </button>
+              ) : null}
             </div>
 
-            {showAddSubject ? (
+            {showAddSubject && !isControllerLocked ? (
               <form
                 onSubmit={handleSaveSubject}
                 className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 border border-slate-200 rounded-lg p-4 bg-slate-50"
@@ -808,7 +884,7 @@ export function SubjectsClassesPanel({ currentUser }: SubjectsClassesPanelProps)
                       <th className="py-2.5 pr-4 font-semibold">Max / Pass</th>
                       <th className="py-2.5 pr-4 font-semibold">Mode</th>
                       <th className="py-2.5 pr-4 font-semibold">Status</th>
-                      {canManageDistrictCatalog ? (
+                      {canEditCatalog ? (
                         <th className="py-2.5 font-semibold text-right">Actions</th>
                       ) : null}
                     </tr>
@@ -830,7 +906,7 @@ export function SubjectsClassesPanel({ currentUser }: SubjectsClassesPanelProps)
                             {s.is_active ? 'Active' : 'Inactive'}
                           </span>
                         </td>
-                        {canManageDistrictCatalog ? (
+                        {canEditCatalog ? (
                           <td className="py-3 text-right whitespace-nowrap">
                             <div className="inline-flex items-center gap-1.5">
                               <button

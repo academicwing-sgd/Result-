@@ -117,6 +117,15 @@ function doPost(e) {
       case 'settings.update':
         result = MasterDataService.updateSettings(token, payload, ipHash);
         break;
+      case 'academics.scheme.get':
+        result = MasterDataService.getAcademicScheme(token);
+        break;
+      case 'academics.scheme.save':
+        result = MasterDataService.saveAcademicScheme(token, payload, ipHash);
+        break;
+      case 'academics.scheme.setLock':
+        result = MasterDataService.setAcademicSchemeLock(token, payload, ipHash);
+        break;
       case 'backups.list':
         result = DriveService.listBackups(token);
         break;
