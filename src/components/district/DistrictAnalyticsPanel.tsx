@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   Award,
   Bell,
@@ -18,6 +18,15 @@ import {
   X,
 } from 'lucide-react';
 import { apiClient } from '../../services/apiClient';
+import {
+  buildClassMergeModel,
+  DISTRICT_CLASS_MERGE_SCOPE,
+  formatClassNameForPdf,
+  OFFERED_CLASSES_EVENT,
+  readCollegeClassMergePrefs,
+  saveCollegeClassMergePrefs,
+  type CollegeClassMergePrefs,
+} from '../../utils/collegeClassesFilter';
 import { VirtualTableBody } from '../common/VirtualTable';
 import {
   exportCollegeConsolidationPdf,
@@ -25,6 +34,8 @@ import {
   exportDistrictReportPdf,
 } from '../../services/reportExport';
 import type {
+  ClassRecord,
+  CollegeConsolidationReport,
   DistrictAnalyticsReport,
   DistrictSubmissionDetailResponse,
   ExaminationRecord,
@@ -67,8 +78,12 @@ function workflowBadgeClass(status: string): string {
 
 export function DistrictAnalyticsPanel({ onNavigate }: DistrictAnalyticsPanelProps) {
   const [exams, setExams] = useState<ExaminationRecord[]>([]);
+  const [classes, setClasses] = useState<ClassRecord[]>([]);
   const [selectedExamId, setSelectedExamId] = useState<string>('');
   const [report, setReport] = useState<DistrictAnalyticsReport | null>(null);
+  const [classMergePrefs, setClassMergePrefs] = useState<CollegeClassMergePrefs>(() =>
+    readCollegeClassMergePrefs(DISTRICT_CLASS_MERGE_SCOPE)
+  );
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -100,11 +115,13 @@ export function DistrictAnalyticsPanel({ onNavigate }: DistrictAnalyticsPanelPro
     setLoading(true);
     setError(null);
     try {
-      const [examList, analytics] = await Promise.all([
+      const [examList, analytics, classList] = await Promise.all([
         apiClient.listExaminations(),
         apiClient.getDistrictAnalytics(examIdParam || undefined),
+        apiClient.listClasses().catch(() => [] as ClassRecord[]),
       ]);
       setExams(examList);
+      setClasses(classList);
       setReport(analytics);
       if (!examIdParam && analytics.selected_exam_id) {
         setSelectedExamId(analytics.selected_exam_id);
@@ -119,6 +136,65 @@ export function DistrictAnalyticsPanel({ onNavigate }: DistrictAnalyticsPanelPro
   useEffect(() => {
     loadAnalytics();
   }, [loadAnalytics]);
+
+  useEffect(() => {
+    setClassMergePrefs(readCollegeClassMergePrefs(DISTRICT_CLASS_MERGE_SCOPE));
+    const onClassChange = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ collegeId?: string }>).detail;
+      if (!detail?.collegeId || detail.collegeId === DISTRICT_CLASS_MERGE_SCOPE) {
+        setClassMergePrefs(readCollegeClassMergePrefs(DISTRICT_CLASS_MERGE_SCOPE));
+      }
+    };
+    window.addEventListener(OFFERED_CLASSES_EVENT, onClassChange);
+    return () => window.removeEventListener(OFFERED_CLASSES_EVENT, onClassChange);
+  }, []);
+
+  const classMergeModel = useMemo(
+    () => buildClassMergeModel(classes, classMergePrefs, new Map()),
+    [classes, classMergePrefs]
+  );
+
+  const getDisplayNameByText = useCallback(
+    (rawClassName: string) => {
+      if (!classMergeModel.enabled) return rawClassName;
+      const resolvedId = classMergeModel.resolveClassIdFromText(rawClassName);
+      if (!resolvedId) return rawClassName;
+      return classMergeModel.getDisplayName(resolvedId, rawClassName);
+    },
+    [classMergeModel]
+  );
+
+  const mapDistrictReportForPdf = (src: DistrictAnalyticsReport): DistrictAnalyticsReport => {
+    if (!(classMergePrefs.enabled && classMergePrefs.applyToPdfs)) return src;
+    return {
+      ...src,
+      subject_performance: src.subject_performance.map((sub) => ({
+        ...sub,
+        class_name: getDisplayNameByText(sub.class_name),
+      })),
+    };
+  };
+
+  const mapConsolidationReportForPdf = (
+    src: CollegeConsolidationReport
+  ): CollegeConsolidationReport => {
+    if (!(classMergePrefs.enabled && classMergePrefs.applyToPdfs)) return src;
+    return {
+      ...src,
+      first_year_subjects: src.first_year_subjects.map((r) => ({
+        ...r,
+        class_name: formatClassNameForPdf(classMergeModel, classMergePrefs, r.class_id, r.class_name),
+      })),
+      second_year_subjects: src.second_year_subjects.map((r) => ({
+        ...r,
+        class_name: formatClassNameForPdf(classMergeModel, classMergePrefs, r.class_id, r.class_name),
+      })),
+      subject_statuses: src.subject_statuses?.map((r) => ({
+        ...r,
+        class_name: formatClassNameForPdf(classMergeModel, classMergePrefs, r.class_id, r.class_name),
+      })),
+    };
+  };
 
   const handleExamChange = (nextExamId: string) => {
     setSelectedExamId(nextExamId);
@@ -316,12 +392,31 @@ export function DistrictAnalyticsPanel({ onNavigate }: DistrictAnalyticsPanelPro
             <button
               type="button"
               disabled={!report}
-              onClick={() => report && void exportDistrictReportPdf(report)}
+              onClick={() => report && void exportDistrictReportPdf(mapDistrictReportForPdf(report))}
               className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg bg-[#0F294A] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#1a3d6b] disabled:opacity-50 whitespace-nowrap"
             >
               <Download className="h-4 w-4" />
               Export PDF
             </button>
+
+            {classMergeModel.enabled && classMergeModel.duplicateGroups.length > 0 ? (
+              <label className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 cursor-pointer whitespace-nowrap px-2.5 py-2 rounded-lg border border-slate-200 bg-slate-50 min-h-[40px]">
+                <input
+                  type="checkbox"
+                  checked={Boolean(classMergePrefs.applyToPdfs)}
+                  onChange={(e) => {
+                    const next: CollegeClassMergePrefs = {
+                      ...classMergePrefs,
+                      applyToPdfs: e.target.checked,
+                    };
+                    saveCollegeClassMergePrefs(DISTRICT_CLASS_MERGE_SCOPE, next);
+                    setClassMergePrefs(next);
+                  }}
+                  className="h-3.5 w-3.5 accent-[#15803D]"
+                />
+                Normalized PDF labels
+              </label>
+            ) : null}
 
             {onNavigate ? (
               <button
@@ -748,12 +843,19 @@ export function DistrictAnalyticsPanel({ onNavigate }: DistrictAnalyticsPanelPro
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {report.subject_performance.map((sub) => (
+                  {report.subject_performance.map((sub) => {
+                    const displayClass = getDisplayNameByText(sub.class_name);
+                    return (
                     <tr key={`${sub.subject_id}-${sub.class_name}`}>
                       <td className="py-2.5 pr-3 font-medium text-slate-800">
                         {sub.subject_name} <span className="font-mono text-slate-400">({sub.subject_code})</span>
                       </td>
-                      <td className="py-2.5 pr-3 text-slate-600">{sub.class_name}</td>
+                      <td
+                        className="py-2.5 pr-3 text-slate-600"
+                        title={displayClass !== sub.class_name ? `Original record: ${sub.class_name}` : undefined}
+                      >
+                        {displayClass}
+                      </td>
                       <td className="py-2.5 pr-3 font-mono tabular-nums">{sub.colleges_reported}</td>
                       <td className="py-2.5 pr-3 font-mono tabular-nums">{sub.appeared}</td>
                       <td className="py-2.5 pr-3 font-mono tabular-nums">{sub.passed}</td>
@@ -761,7 +863,8 @@ export function DistrictAnalyticsPanel({ onNavigate }: DistrictAnalyticsPanelPro
                         {sub.pass_percentage.toFixed(1)}%
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -831,7 +934,10 @@ export function DistrictAnalyticsPanel({ onNavigate }: DistrictAnalyticsPanelPro
                   <button
                     type="button"
                     onClick={() =>
-                      exportCollegeConsolidationPdf(detailData.report, detailData.submission.report_date)
+                      exportCollegeConsolidationPdf(
+                        mapConsolidationReportForPdf(detailData.report),
+                        detailData.submission.report_date
+                      )
                     }
                     className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50"
                   >
@@ -905,10 +1011,17 @@ export function DistrictAnalyticsPanel({ onNavigate }: DistrictAnalyticsPanelPro
                               </tr>
                             </thead>
                             <tbody className="divide-y divide-slate-100">
-                              {sec.rows.map((r) => (
+                              {sec.rows.map((r) => {
+                                const displayClass = classMergeModel.getDisplayName(r.class_id, r.class_name);
+                                return (
                                 <tr key={r.subject_summary_id}>
                                   <td className="py-2 px-3">
-                                    <span className="font-semibold text-slate-900">{r.class_name}</span> · {r.subject_code}{' '}
+                                    <span
+                                      className="font-semibold text-slate-900"
+                                      title={displayClass !== r.class_name ? `Original record: ${r.class_name}` : undefined}
+                                    >
+                                      {displayClass}
+                                    </span> · {r.subject_code}{' '}
                                     {r.subject_name}
                                   </td>
                                   <td className="py-2 px-3 text-slate-600">{r.teacher_name}</td>
@@ -929,7 +1042,7 @@ export function DistrictAnalyticsPanel({ onNavigate }: DistrictAnalyticsPanelPro
                                         onClick={() =>
                                           void handleInspectSubjectMarks(
                                             r.teacher_submission_id!,
-                                            `${r.class_name} · ${r.subject_name} (${r.teacher_name})`
+                                            `${displayClass} · ${r.subject_name} (${r.teacher_name})`
                                           )
                                         }
                                         className="px-2 py-1 rounded border border-slate-300 text-[11px] font-medium text-[#0F294A] hover:bg-slate-100"
@@ -941,7 +1054,8 @@ export function DistrictAnalyticsPanel({ onNavigate }: DistrictAnalyticsPanelPro
                                     )}
                                   </td>
                                 </tr>
-                              ))}
+                                );
+                              })}
                             </tbody>
                           </table>
                         </div>

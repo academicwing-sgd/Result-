@@ -7,12 +7,14 @@ export const DISTRICT_CLASS_MERGE_SCOPE = '__DISTRICT_ADMIN__';
 
 export interface CollegeClassMergePrefs {
   enabled: boolean;
+  applyToPdfs?: boolean;
   primaryByKey: Record<string, string>;
   labelByKey: Record<string, string>;
 }
 
 const DEFAULT_MERGE_PREFS: CollegeClassMergePrefs = {
   enabled: false,
+  applyToPdfs: false,
   primaryByKey: {},
   labelByKey: {},
 };
@@ -75,6 +77,7 @@ export function readCollegeClassMergePrefs(collegeId?: string | null): CollegeCl
     const parsed = JSON.parse(raw) as Partial<CollegeClassMergePrefs>;
     return {
       enabled: Boolean(parsed.enabled),
+      applyToPdfs: Boolean(parsed.applyToPdfs),
       primaryByKey:
         parsed.primaryByKey && typeof parsed.primaryByKey === 'object' ? parsed.primaryByKey : {},
       labelByKey:
@@ -93,6 +96,7 @@ export function saveCollegeClassMergePrefs(
   try {
     const clean: CollegeClassMergePrefs = {
       enabled: Boolean(prefs.enabled),
+      applyToPdfs: Boolean(prefs.applyToPdfs),
       primaryByKey: { ...prefs.primaryByKey },
       labelByKey: { ...prefs.labelByKey },
     };
@@ -828,3 +832,36 @@ export function findMatchingClassDuplicates(
     return fp === probeFp || areFingerprintsTypoEquivalent(probeFp, fp);
   });
 }
+
+/**
+ * Resolves the localStorage scope key for class merge preferences based on user role.
+ */
+export function getClassMergeScopeForUser(
+  user?: { role?: string; college_id?: string | null } | null
+): string {
+  if (
+    user &&
+    (user.role === 'COLLEGE_CONTROLLER' || user.role === 'TEACHER') &&
+    user.college_id
+  ) {
+    return user.college_id;
+  }
+  return DISTRICT_CLASS_MERGE_SCOPE;
+}
+
+/**
+ * Returns the class display label to print on official PDFs (DMCs, Gazettes, Slips, Award Lists).
+ * Uses normalized label only when both virtual merge and applyToPdfs are explicitly enabled.
+ */
+export function formatClassNameForPdf(
+  model: ClassMergeModel,
+  prefs: CollegeClassMergePrefs,
+  classId: string | undefined | null,
+  fallbackName?: string
+): string {
+  if (prefs.enabled && prefs.applyToPdfs && classId) {
+    return model.getDisplayName(classId, fallbackName);
+  }
+  return fallbackName || classId || 'Class';
+}
+

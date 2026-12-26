@@ -22,9 +22,11 @@ import {
 import {
   buildClassMergeModel,
   filterClassesForCollege,
+  formatClassNameForPdf,
   OFFERED_CLASSES_EVENT,
   readCollegeClassMergePrefs,
   readCollegeOfferedClassIds,
+  saveCollegeClassMergePrefs,
   type CollegeClassMergePrefs,
 } from '../../utils/collegeClassesFilter';
 import { VirtualTableBody } from '../common/VirtualTable';
@@ -255,9 +257,15 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
   }, [students, search, classFilter, classMergeModel]);
 
   const classById = useMemo(() => new Map(classes.map((c) => [c.class_id, c])), [classes]);
-  const classNameById = useMemo(
-    () => new Map(classes.map((c) => [c.class_id, c.class_name])),
-    [classes]
+  const pdfClassNameById = useMemo(
+    () =>
+      new Map(
+        classes.map((c) => [
+          c.class_id,
+          formatClassNameForPdf(classMergeModel, classMergePrefs, c.class_id, c.class_name),
+        ])
+      ),
+    [classes, classMergeModel, classMergePrefs]
   );
   const subjectById = useMemo(() => new Map(subjects.map((s) => [s.subject_id, s])), [subjects]);
 
@@ -524,7 +532,12 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
           registration_no: st.registration_no,
           student_name: st.student_name,
           father_name: st.father_name,
-          class_name: st.class_name || classById.get(st.class_id)?.class_name || 'Class',
+          class_name: formatClassNameForPdf(
+            classMergeModel,
+            classMergePrefs,
+            st.class_id,
+            st.class_name || classById.get(st.class_id)?.class_name || 'Class'
+          ),
           year_level: st.year_level,
           section_name: st.section_name,
           subjects: resolvedSubjects,
@@ -532,7 +545,12 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
       });
 
       const classLabel = classFilter
-        ? classById.get(classFilter)?.class_code || classById.get(classFilter)?.class_name || 'Class'
+        ? classMergePrefs.enabled && classMergePrefs.applyToPdfs
+          ? classMergeModel.getDisplayName(
+              classFilter,
+              classById.get(classFilter)?.class_name || classById.get(classFilter)?.class_code || 'Class'
+            )
+          : classById.get(classFilter)?.class_code || classById.get(classFilter)?.class_name || 'Class'
         : 'All_Classes';
 
       const pdfResult = await exportRollNumberSlipsPdf({
@@ -885,6 +903,24 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
               <Printer className="h-3.5 w-3.5" />
               {exportingSlips ? 'Generating Slips...' : 'Roll No Slips PDF'}
             </button>
+            {classMergeModel.enabled && classMergeModel.duplicateGroups.length > 0 ? (
+              <label className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 cursor-pointer whitespace-nowrap px-2 py-1.5 rounded-lg border border-slate-200 bg-slate-50 min-h-[34px]">
+                <input
+                  type="checkbox"
+                  checked={Boolean(classMergePrefs.applyToPdfs)}
+                  onChange={(e) => {
+                    const next: CollegeClassMergePrefs = {
+                      ...classMergePrefs,
+                      applyToPdfs: e.target.checked,
+                    };
+                    saveCollegeClassMergePrefs(currentUser.college_id, next);
+                    setClassMergePrefs(next);
+                  }}
+                  className="h-3.5 w-3.5 accent-[#15803D]"
+                />
+                Normalized PDF labels
+              </label>
+            ) : null}
             <button
               type="button"
               onClick={() => setShowImportHistory((v) => !v)}
@@ -1222,7 +1258,7 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
         students={filteredStudents}
         examinations={exams}
         defaultExamId={selectedSlipExamId}
-        classById={classNameById}
+        classById={pdfClassNameById}
       />
     </div>
   );

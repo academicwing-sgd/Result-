@@ -474,6 +474,7 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
     setOfferedClassDraftIds(initial);
     setDraftMergePrefs({
       enabled: classMergePrefs.enabled,
+      applyToPdfs: Boolean(classMergePrefs.applyToPdfs),
       primaryByKey: { ...classMergePrefs.primaryByKey },
       labelByKey: { ...classMergePrefs.labelByKey },
     });
@@ -1218,6 +1219,7 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
                 onClick={() => {
                   const nextPrefs: CollegeClassMergePrefs = {
                     enabled: true,
+                    applyToPdfs: Boolean(classMergePrefs.applyToPdfs),
                     primaryByKey: { ...classMergePrefs.primaryByKey },
                     labelByKey: { ...classMergePrefs.labelByKey },
                   };
@@ -1233,8 +1235,26 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
               </button>
             </div>
           ) : classMergeModel.enabled && classMergeModel.duplicateGroups.length > 0 ? (
-            <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-900">
-              Virtual spelling merge is active for {classMergeModel.duplicateGroups.length} duplicate group(s). Historical submitted records keep their original class IDs safely.
+            <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-900 flex flex-wrap items-center justify-between gap-2">
+              <span>
+                Virtual spelling merge is active for {classMergeModel.duplicateGroups.length} duplicate group(s). Historical submitted records keep their original class IDs safely.
+              </span>
+              <label className="inline-flex items-center gap-1.5 font-semibold text-emerald-950 cursor-pointer shrink-0">
+                <input
+                  type="checkbox"
+                  checked={Boolean(classMergePrefs.applyToPdfs)}
+                  onChange={(e) => {
+                    const nextPrefs: CollegeClassMergePrefs = {
+                      ...classMergePrefs,
+                      applyToPdfs: e.target.checked,
+                    };
+                    saveCollegeClassMergePrefs(currentUser.college_id, nextPrefs);
+                    setClassMergePrefs(nextPrefs);
+                  }}
+                  className="h-3.5 w-3.5 accent-[#15803D]"
+                />
+                Normalized PDF labels
+              </label>
             </div>
           ) : null}
 

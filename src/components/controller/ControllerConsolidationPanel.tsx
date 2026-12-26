@@ -16,9 +16,19 @@ import {
   Trophy,
   X,
 } from 'lucide-react';
+import { useAuth } from '../../hooks/useAuth';
 import { apiClient } from '../../services/apiClient';
 import type { CollegeBrandingAssets } from '../../types/domain';
 import { readCachedCollegeBranding } from '../../utils/brandingImages';
+import {
+  buildClassMergeModel,
+  formatClassNameForPdf,
+  getClassMergeScopeForUser,
+  OFFERED_CLASSES_EVENT,
+  readCollegeClassMergePrefs,
+  saveCollegeClassMergePrefs,
+  type CollegeClassMergePrefs,
+} from '../../utils/collegeClassesFilter';
 import { VirtualTableBody } from '../common/VirtualTable';
 import {
   buildCollegeConsolidationPdfBlobUrl,
@@ -36,6 +46,7 @@ import {
   exportPositionCertificatesPdf,
 } from '../../services/certificateHallExport';
 import type {
+  ClassRecord,
   CollegeConsolidationReport,
   CollegeSubmissionRecord,
   ConsolidationSubjectRow,
@@ -68,11 +79,13 @@ function SubjectBreakdownTable({
   accentClass,
   rows,
   uniqueStudents,
+  getClassDisplayName,
 }: {
   title: string;
   accentClass: string;
   rows: ConsolidationSubjectRow[];
   uniqueStudents: number;
+  getClassDisplayName: (classId: string, fallback: string) => string;
 }) {
   return (
     <section className="bg-white border border-slate-200 rounded-xl p-6">
@@ -110,9 +123,15 @@ function SubjectBreakdownTable({
             <tbody className="divide-y divide-slate-100">
               {rows.map((r) => {
                 const tStatus = r.teacher_submission_status || 'CONTROLLER_APPROVED';
+                const displayClass = getClassDisplayName(r.class_id, r.class_name);
                 return (
                   <tr key={r.subject_summary_id} className="hover:bg-slate-50/70">
-                    <td className="py-2.5 pr-4 font-medium text-slate-900">{r.class_name}</td>
+                    <td
+                      className="py-2.5 pr-4 font-medium text-slate-900"
+                      title={displayClass !== r.class_name ? `Original record: ${r.class_name}` : undefined}
+                    >
+                      {displayClass}
+                    </td>
                     <td className="py-2.5 px-3">
                       <span className="font-mono text-xs text-slate-500 mr-1.5">{r.subject_code}</span>
                       <span className="text-slate-900">{r.subject_name}</span>
@@ -149,11 +168,17 @@ function SubjectBreakdownTable({
 type SubmissionStep = 1 | 2 | 3 | 4;
 
 export function ControllerConsolidationPanel() {
+  const { user } = useAuth();
+  const mergeScope = getClassMergeScopeForUser(user);
   const [exams, setExams] = useState<ExaminationRecord[]>([]);
+  const [classes, setClasses] = useState<ClassRecord[]>([]);
   const [selectedExamId, setSelectedExamId] = useState('');
   const [report, setReport] = useState<CollegeConsolidationReport | null>(null);
   const [reportDate, setReportDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [controllerNote, setControllerNote] = useState('');
+  const [classMergePrefs, setClassMergePrefs] = useState<CollegeClassMergePrefs>(() =>
+    readCollegeClassMergePrefs(mergeScope)
+  );
 
   // 4-step District Submission Modal state
   const [wizardOpen, setWizardOpen] = useState(false);
@@ -179,11 +204,13 @@ export function ControllerConsolidationPanel() {
   async function loadConsolidation(examId?: string) {
     setLoading(true);
     try {
-      const [examList, data] = await Promise.all([
+      const [examList, data, classList] = await Promise.all([
         apiClient.listExaminations(),
         apiClient.getCollegeConsolidation(examId),
+        apiClient.listClasses().catch(() => [] as ClassRecord[]),
       ]);
       setExams(examList);
+      setClasses(classList);
       setReport(data);
       if (data.exam) setSelectedExamId(data.exam.exam_id);
       setError(null);
@@ -197,6 +224,50 @@ export function ControllerConsolidationPanel() {
   useEffect(() => {
     void loadConsolidation();
   }, []);
+
+  useEffect(() => {
+    setClassMergePrefs(readCollegeClassMergePrefs(mergeScope));
+    const onClassChange = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ collegeId?: string }>).detail;
+      if (!detail?.collegeId || detail.collegeId === mergeScope) {
+        setClassMergePrefs(readCollegeClassMergePrefs(mergeScope));
+      }
+    };
+    window.addEventListener(OFFERED_CLASSES_EVENT, onClassChange);
+    return () => window.removeEventListener(OFFERED_CLASSES_EVENT, onClassChange);
+  }, [mergeScope]);
+
+  const classMergeModel = useMemo(
+    () => buildClassMergeModel(classes, classMergePrefs, new Map()),
+    [classes, classMergePrefs]
+  );
+
+  const mapReportForPdf = (src: CollegeConsolidationReport): CollegeConsolidationReport => {
+    if (!(classMergePrefs.enabled && classMergePrefs.applyToPdfs)) return src;
+    return {
+      ...src,
+      first_year_subjects: src.first_year_subjects.map((r) => ({
+        ...r,
+        class_name: formatClassNameForPdf(classMergeModel, classMergePrefs, r.class_id, r.class_name),
+      })),
+      second_year_subjects: src.second_year_subjects.map((r) => ({
+        ...r,
+        class_name: formatClassNameForPdf(classMergeModel, classMergePrefs, r.class_id, r.class_name),
+      })),
+      subject_statuses: src.subject_statuses?.map((r) => ({
+        ...r,
+        class_name: formatClassNameForPdf(classMergeModel, classMergePrefs, r.class_id, r.class_name),
+      })),
+    };
+  };
+
+  const mapCardsForPdf = (cards: StudentDmcCard[]): StudentDmcCard[] => {
+    if (!(classMergePrefs.enabled && classMergePrefs.applyToPdfs)) return cards;
+    return cards.map((card) => ({
+      ...card,
+      class_name: formatClassNameForPdf(classMergeModel, classMergePrefs, card.class_id, card.class_name),
+    }));
+  };
 
   useEffect(() => {
     if (!dmcModalOpen) return;
@@ -224,7 +295,8 @@ export function ControllerConsolidationPanel() {
     let cancelled = false;
     let activeUrl: string | null = null;
     setPdfPreviewUrl(null);
-    void buildCollegeConsolidationPdfBlobUrl(report, reportDate)
+    const pdfReport = mapReportForPdf(report);
+    void buildCollegeConsolidationPdfBlobUrl(pdfReport, reportDate)
       .then((url) => {
         if (cancelled) {
           URL.revokeObjectURL(url);
@@ -245,7 +317,8 @@ export function ControllerConsolidationPanel() {
       }
       setPdfPreviewUrl(null);
     };
-  }, [wizardOpen, wizardStep, report, reportDate]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wizardOpen, wizardStep, report, reportDate, classMergePrefs, classMergeModel]);
 
   function openWizard(initialStep: SubmissionStep = 1) {
     setWizardStep(initialStep);
@@ -306,24 +379,27 @@ export function ControllerConsolidationPanel() {
   const dmcClassOptions = useMemo(() => {
     const names = new Set<string>();
     dmcCards.forEach((c) => {
-      if (c.class_name) names.add(c.class_name);
+      const display = classMergeModel.getDisplayName(c.class_id, c.class_name);
+      if (display) names.add(display);
     });
     return Array.from(names).sort((a, b) => a.localeCompare(b));
-  }, [dmcCards]);
+  }, [dmcCards, classMergeModel]);
 
   const filteredDmcCards = useMemo(() => {
     const q = dmcSearch.trim().toLowerCase();
     return dmcCards.filter((card) => {
-      if (dmcClassFilter && card.class_name !== dmcClassFilter) return false;
+      const displayClass = classMergeModel.getDisplayName(card.class_id, card.class_name);
+      if (dmcClassFilter && displayClass !== dmcClassFilter) return false;
       if (!q) return true;
       return (
         card.roll_no.toLowerCase().includes(q) ||
         card.student_name.toLowerCase().includes(q) ||
         card.father_name.toLowerCase().includes(q) ||
-        card.class_name.toLowerCase().includes(q)
+        card.class_name.toLowerCase().includes(q) ||
+        displayClass.toLowerCase().includes(q)
       );
     });
-  }, [dmcCards, dmcClassFilter, dmcSearch]);
+  }, [dmcCards, dmcClassFilter, dmcSearch, classMergeModel]);
 
   async function loadCollegeBrandingMap(cards: StudentDmcCard[]) {
     const brandingByCollege: Record<string, CollegeBrandingAssets> = {};
@@ -344,7 +420,7 @@ export function ControllerConsolidationPanel() {
     setDmcExporting(true);
     try {
       const brandingByCollege = await loadCollegeBrandingMap(cards);
-      await exportStudentDmcsPdf(cards, {
+      await exportStudentDmcsPdf(mapCardsForPdf(cards), {
         issuedDate: reportDate,
         batchLabel: dmcClassFilter || report.exam.exam_code || 'College',
         brandingByCollege,
@@ -381,7 +457,7 @@ export function ControllerConsolidationPanel() {
         return;
       }
       const brandingByCollege = await loadCollegeBrandingMap(cards);
-      await exportCollegeGazettePdf(cards, {
+      await exportCollegeGazettePdf(mapCardsForPdf(cards), {
         collegeName: report.college.college_name,
         examTitle: report.exam.exam_title,
         examCode: report.exam.exam_code,
@@ -409,7 +485,7 @@ export function ControllerConsolidationPanel() {
     setDmcExporting(true);
     setError(null);
     try {
-      await exportMeritListExcel(cards, {
+      await exportMeritListExcel(mapCardsForPdf(cards), {
         title: `MERIT LIST — ${report.college.college_name.toUpperCase()}`,
         examTitle: report.exam.exam_title,
         scopeName: dmcClassFilter || report.college.college_name,
@@ -439,7 +515,7 @@ export function ControllerConsolidationPanel() {
           scopeLabel: dmcClassFilter ? `${dmcClassFilter}` : report.college.college_name,
         });
       });
-      const topCards = top.map((e) => e.card);
+      const topCards = mapCardsForPdf(top.map((e) => e.card));
       const brandingByCollege = await loadCollegeBrandingMap(topCards);
       await exportPositionCertificatesPdf(topCards, {
         issuedDate: reportDate,
@@ -530,7 +606,7 @@ export function ControllerConsolidationPanel() {
             <button
               type="button"
               disabled={!report}
-              onClick={() => report && void exportCollegeConsolidationPdf(report, reportDate)}
+              onClick={() => report && void exportCollegeConsolidationPdf(mapReportForPdf(report), reportDate)}
               className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
             >
               <FileText className="h-4 w-4" />
@@ -554,6 +630,24 @@ export function ControllerConsolidationPanel() {
               <Trophy className="h-4 w-4" />
               {dmcExporting ? 'Generating...' : 'Gazette & Merit PDF'}
             </button>
+            {classMergeModel.enabled && classMergeModel.duplicateGroups.length > 0 ? (
+              <label className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 cursor-pointer whitespace-nowrap px-2.5 py-2 rounded-lg border border-slate-200 bg-slate-50 min-h-[40px]">
+                <input
+                  type="checkbox"
+                  checked={Boolean(classMergePrefs.applyToPdfs)}
+                  onChange={(e) => {
+                    const next: CollegeClassMergePrefs = {
+                      ...classMergePrefs,
+                      applyToPdfs: e.target.checked,
+                    };
+                    saveCollegeClassMergePrefs(mergeScope, next);
+                    setClassMergePrefs(next);
+                  }}
+                  className="h-3.5 w-3.5 accent-[#15803D]"
+                />
+                Normalized PDF labels
+              </label>
+            ) : null}
           </div>
         </div>
       </section>
@@ -669,7 +763,16 @@ export function ControllerConsolidationPanel() {
                     {subjectStatuses.map((st) => (
                       <tr key={st.assignment_id} className="hover:bg-slate-50/70">
                         <td className="py-2.5 pr-3">
-                          <span className="font-semibold text-slate-900">{st.class_name}</span>
+                          <span
+                            className="font-semibold text-slate-900"
+                            title={
+                              classMergeModel.getDisplayName(st.class_id, st.class_name) !== st.class_name
+                                ? `Original record: ${st.class_name}`
+                                : undefined
+                            }
+                          >
+                            {classMergeModel.getDisplayName(st.class_id, st.class_name)}
+                          </span>
                           <span className="text-slate-400 mx-1">·</span>
                           <span className="font-mono text-slate-500 mr-1">{st.subject_code}</span>
                           <span className="text-slate-800">{st.subject_name}</span>
@@ -706,12 +809,14 @@ export function ControllerConsolidationPanel() {
             accentClass="text-[#15803D]"
             rows={report.first_year_subjects}
             uniqueStudents={firstYearUnique}
+            getClassDisplayName={classMergeModel.getDisplayName}
           />
           <SubjectBreakdownTable
             title="Second Year (HSSC-II) Subject-Wise Consolidated Report"
             accentClass="text-[#0F294A]"
             rows={report.second_year_subjects}
             uniqueStudents={secondYearUnique}
+            getClassDisplayName={classMergeModel.getDisplayName}
           />
 
           {/* District Submission Card & Receipt */}
@@ -1031,8 +1136,14 @@ export function ControllerConsolidationPanel() {
                     <div className="border border-slate-200 rounded-lg divide-y divide-slate-100 text-xs">
                       {[...report.first_year_subjects, ...report.second_year_subjects].map((s) => (
                         <div key={s.subject_summary_id} className="px-3 py-2 flex items-center justify-between">
-                          <span>
-                            <strong>{s.class_name}</strong> · {s.subject_code} {s.subject_name} ({s.teacher_name})
+                          <span
+                            title={
+                              classMergeModel.getDisplayName(s.class_id, s.class_name) !== s.class_name
+                                ? `Original record: ${s.class_name}`
+                                : undefined
+                            }
+                          >
+                            <strong>{classMergeModel.getDisplayName(s.class_id, s.class_name)}</strong> · {s.subject_code} {s.subject_name} ({s.teacher_name})
                           </span>
                           <span className="font-mono tabular-nums">
                             {s.passed}/{s.appeared} ({s.pass_percentage.toFixed(1)}%)
@@ -1066,7 +1177,7 @@ export function ControllerConsolidationPanel() {
                     </p>
                     <button
                       type="button"
-                      onClick={() => void exportCollegeConsolidationPdf(report, reportDate)}
+                      onClick={() => void exportCollegeConsolidationPdf(mapReportForPdf(report), reportDate)}
                       className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50"
                     >
                       <Download className="h-3.5 w-3.5" />
@@ -1287,6 +1398,24 @@ export function ControllerConsolidationPanel() {
                     </option>
                   ))}
                 </select>
+                {classMergeModel.enabled && classMergeModel.duplicateGroups.length > 0 ? (
+                  <label className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 cursor-pointer whitespace-nowrap px-2.5 py-2 rounded-lg border border-slate-200 bg-white min-h-[40px]">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(classMergePrefs.applyToPdfs)}
+                      onChange={(e) => {
+                        const next: CollegeClassMergePrefs = {
+                          ...classMergePrefs,
+                          applyToPdfs: e.target.checked,
+                        };
+                        saveCollegeClassMergePrefs(mergeScope, next);
+                        setClassMergePrefs(next);
+                      }}
+                      className="h-3.5 w-3.5 accent-[#15803D]"
+                    />
+                    Normalized PDF labels
+                  </label>
+                ) : null}
               </div>
 
               <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -1377,7 +1506,16 @@ export function ControllerConsolidationPanel() {
                               <span className="block text-[11px] text-slate-500">S/O {card.father_name}</span>
                             ) : null}
                           </td>
-                          <td className="py-2.5 px-3 text-slate-700">{card.class_name}</td>
+                          <td
+                            className="py-2.5 px-3 text-slate-700"
+                            title={
+                              classMergeModel.getDisplayName(card.class_id, card.class_name) !== card.class_name
+                                ? `Original record: ${card.class_name}`
+                                : undefined
+                            }
+                          >
+                            {classMergeModel.getDisplayName(card.class_id, card.class_name)}
+                          </td>
                           <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700">
                             {card.subjects.length}
                           </td>

@@ -57,6 +57,7 @@ function areIdSetsEqual(a: string[], b: string[]): boolean {
 
 function areMergePrefsEqual(a: CollegeClassMergePrefs, b: CollegeClassMergePrefs): boolean {
   if (a.enabled !== b.enabled) return false;
+  if (Boolean(a.applyToPdfs) !== Boolean(b.applyToPdfs)) return false;
   const aPrimaryKeys = Object.keys(a.primaryByKey);
   const bPrimaryKeys = Object.keys(b.primaryByKey);
   if (aPrimaryKeys.length !== bPrimaryKeys.length) return false;
@@ -126,6 +127,7 @@ export function CollegeCurriculumConfigPanel({
       setDraftClassIds(clsSaved ?? cList.map((c) => c.class_id));
       setDraftMergePrefs({
         enabled: mergeSaved.enabled,
+        applyToPdfs: Boolean(mergeSaved.applyToPdfs),
         primaryByKey: { ...mergeSaved.primaryByKey },
         labelByKey: { ...mergeSaved.labelByKey },
       });
@@ -188,6 +190,7 @@ export function CollegeCurriculumConfigPanel({
           setDraftClassIds(latestCls ?? classes.map((c) => c.class_id));
           setDraftMergePrefs({
             enabled: latestMerge.enabled,
+            applyToPdfs: Boolean(latestMerge.applyToPdfs),
             primaryByKey: { ...latestMerge.primaryByKey },
             labelByKey: { ...latestMerge.labelByKey },
           });
@@ -385,6 +388,7 @@ export function CollegeCurriculumConfigPanel({
     saveCollegeClassMergePrefs(collegeId, draftMergePrefs);
     setSavedMergePrefs({
       enabled: draftMergePrefs.enabled,
+      applyToPdfs: Boolean(draftMergePrefs.applyToPdfs),
       primaryByKey: { ...draftMergePrefs.primaryByKey },
       labelByKey: { ...draftMergePrefs.labelByKey },
     });
@@ -789,7 +793,29 @@ export function CollegeCurriculumConfigPanel({
                   </div>
 
                   {draftMergePrefs.enabled ? (
-                    <div className="max-h-48 overflow-y-auto space-y-2 pr-1">
+                    <>
+                      <label className="flex items-start gap-2.5 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2 cursor-pointer text-xs">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(draftMergePrefs.applyToPdfs)}
+                          onChange={(e) =>
+                            setDraftMergePrefs((prev) => ({
+                              ...prev,
+                              applyToPdfs: e.target.checked,
+                            }))
+                          }
+                          className="h-4 w-4 mt-0.5 accent-[#15803D] shrink-0"
+                        />
+                        <span>
+                          <span className="font-semibold text-slate-900 block">
+                            Use normalized class names on printed PDFs
+                          </span>
+                          <span className="text-[11px] text-slate-600">
+                            Applies clean labels to DMCs, Gazettes, Roll Number Slips, Award Lists, and Consolidated PDFs. Leave unchecked to keep original record spellings on official prints.
+                          </span>
+                        </span>
+                      </label>
+                      <div className="max-h-48 overflow-y-auto space-y-2 pr-1">
                       {draftMergeModel.duplicateGroups.map((grp) => (
                         <div
                           key={grp.canonical_key}
@@ -855,7 +881,8 @@ export function CollegeCurriculumConfigPanel({
                           </div>
                         </div>
                       ))}
-                    </div>
+                      </div>
+                    </>
                   ) : null}
                 </div>
               ) : null}

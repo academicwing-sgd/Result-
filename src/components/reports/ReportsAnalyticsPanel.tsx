@@ -30,10 +30,20 @@ import type {
   AnalyticsReportFilterInput,
   AnalyticsSubjectPerformanceRow,
   AuthUser,
+  ClassRecord,
   CollegeBrandingAssets,
   ComprehensiveAnalyticsReport,
 } from '../../types/domain';
 import { readCachedCollegeBranding } from '../../utils/brandingImages';
+import {
+  buildClassMergeModel,
+  formatClassNameForPdf,
+  getClassMergeScopeForUser,
+  OFFERED_CLASSES_EVENT,
+  readCollegeClassMergePrefs,
+  saveCollegeClassMergePrefs,
+  type CollegeClassMergePrefs,
+} from '../../utils/collegeClassesFilter';
 import { DonutPieChart, HorizontalBarChart, YearComparisonChart } from './ReportCharts';
 import { StudentProgressPanel } from './StudentProgressPanel';
 
@@ -55,7 +65,12 @@ type ReportTabId =
   | 'progress';
 
 export function ReportsAnalyticsPanel({ user }: ReportsAnalyticsPanelProps) {
+  const mergeScope = getClassMergeScopeForUser(user);
   const [filters, setFilters] = useState<AnalyticsReportFilterInput>({});
+  const [selectedClassFilter, setSelectedClassFilter] = useState('');
+  const [classMergePrefs, setClassMergePrefs] = useState<CollegeClassMergePrefs>(() =>
+    readCollegeClassMergePrefs(mergeScope)
+  );
   const [report, setReport] = useState<ComprehensiveAnalyticsReport | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -64,6 +79,48 @@ export function ReportsAnalyticsPanel({ user }: ReportsAnalyticsPanelProps) {
   const [dmcExporting, setDmcExporting] = useState(false);
   const [dmcPage, setDmcPage] = useState(1);
   const DMC_PAGE_SIZE = 24;
+
+  useEffect(() => {
+    setClassMergePrefs(readCollegeClassMergePrefs(mergeScope));
+    const onClassChange = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ collegeId?: string }>).detail;
+      if (!detail?.collegeId || detail.collegeId === mergeScope) {
+        setClassMergePrefs(readCollegeClassMergePrefs(mergeScope));
+      }
+    };
+    window.addEventListener(OFFERED_CLASSES_EVENT, onClassChange);
+    return () => window.removeEventListener(OFFERED_CLASSES_EVENT, onClassChange);
+  }, [mergeScope]);
+
+  const filterClassesAsRecords: ClassRecord[] = useMemo(
+    () =>
+      (report?.filter_options.classes || []).map((cl) => ({
+        class_id: cl.class_id,
+        class_code: cl.class_code,
+        class_name: cl.class_name,
+        year_level: cl.year_level,
+        program_group: 'General',
+        is_active: true,
+        created_at: '',
+      })),
+    [report?.filter_options.classes]
+  );
+
+  const classMergeModel = useMemo(
+    () => buildClassMergeModel(filterClassesAsRecords, classMergePrefs, new Map()),
+    [filterClassesAsRecords, classMergePrefs]
+  );
+
+  const classFilterOptions = useMemo(
+    () => classMergeModel.deduplicateClasses(filterClassesAsRecords),
+    [classMergeModel, filterClassesAsRecords]
+  );
+
+  const activeMergedMemberIds = useMemo(() => {
+    if (!selectedClassFilter || !classMergeModel.enabled) return null;
+    const ids = classMergeModel.getMemberIdsForClassId(selectedClassFilter);
+    return ids.length > 1 ? new Set(ids) : null;
+  }, [selectedClassFilter, classMergeModel]);
 
   const defaultTab: ReportTabId =
     user.role === 'TEACHER'
@@ -90,6 +147,76 @@ export function ReportsAnalyticsPanel({ user }: ReportsAnalyticsPanelProps) {
   useEffect(() => {
     loadReport(filters);
   }, [filters, loadReport]);
+
+  const effectiveReport = useMemo(() => {
+    if (!report || !activeMergedMemberIds) return report;
+    const keepClass = (cid: string) => activeMergedMemberIds.has(cid);
+    const subjectPerformance = report.subject_performance.filter((r) => keepClass(r.class_id));
+    const firstYearSubjects = report.first_year_subjects.filter((r) => keepClass(r.class_id));
+    const secondYearSubjects = report.second_year_subjects.filter((r) => keepClass(r.class_id));
+    const studentResults = report.student_results.filter((r) => keepClass(r.class_id));
+    const teacherProgress = report.teacher_progress.filter((r) => keepClass(r.class_id));
+
+    const uniqueStudents = new Set(studentResults.map((r) => r.student_id || r.roll_no)).size;
+    const totalAbsent = studentResults.filter((r) => r.computed_status === 'ABSENT' || r.is_absent).length;
+    const totalPassed = studentResults.filter((r) => r.computed_status === 'PASS').length;
+    const totalFailed = studentResults.filter((r) => r.computed_status === 'FAIL').length;
+    const totalAppeared = studentResults.length - totalAbsent;
+    const passPct = totalAppeared > 0 ? (totalPassed / totalAppeared) * 100 : 0;
+
+    return {
+      ...report,
+      subject_performance: subjectPerformance,
+      first_year_subjects: firstYearSubjects,
+      second_year_subjects: secondYearSubjects,
+      student_results: studentResults,
+      teacher_progress: teacherProgress,
+      kpis: {
+        ...report.kpis,
+        unique_students: uniqueStudents,
+        total_appeared: totalAppeared,
+        total_absent: totalAbsent,
+        total_passed: totalPassed,
+        total_failed: totalFailed,
+        pass_percentage: passPct,
+      },
+    };
+  }, [report, activeMergedMemberIds]);
+
+  const mapCardsForPdf = (cards: StudentDmcCard[]): StudentDmcCard[] => {
+    if (!(classMergePrefs.enabled && classMergePrefs.applyToPdfs)) return cards;
+    return cards.map((card) => ({
+      ...card,
+      class_name: formatClassNameForPdf(classMergeModel, classMergePrefs, card.class_id, card.class_name),
+    }));
+  };
+
+  const mapReportForPdf = (src: ComprehensiveAnalyticsReport): ComprehensiveAnalyticsReport => {
+    if (!(classMergePrefs.enabled && classMergePrefs.applyToPdfs)) return src;
+    return {
+      ...src,
+      subject_performance: src.subject_performance.map((s) => ({
+        ...s,
+        class_name: formatClassNameForPdf(classMergeModel, classMergePrefs, s.class_id, s.class_name),
+      })),
+      first_year_subjects: src.first_year_subjects.map((s) => ({
+        ...s,
+        class_name: formatClassNameForPdf(classMergeModel, classMergePrefs, s.class_id, s.class_name),
+      })),
+      second_year_subjects: src.second_year_subjects.map((s) => ({
+        ...s,
+        class_name: formatClassNameForPdf(classMergeModel, classMergePrefs, s.class_id, s.class_name),
+      })),
+      student_results: src.student_results.map((r) => ({
+        ...r,
+        class_name: formatClassNameForPdf(classMergeModel, classMergePrefs, r.class_id, r.class_name),
+      })),
+      teacher_progress: src.teacher_progress.map((tp) => ({
+        ...tp,
+        class_name: formatClassNameForPdf(classMergeModel, classMergePrefs, tp.class_id, tp.class_name),
+      })),
+    };
+  };
 
   const roleTabs: Array<{ id: ReportTabId; label: string }> = useMemo(() => {
     if (user.role === 'TEACHER') {
@@ -124,17 +251,20 @@ export function ReportsAnalyticsPanel({ user }: ReportsAnalyticsPanelProps) {
   }, [user.role]);
 
   const filteredStudents = useMemo(() => {
-    if (!report || activeTab !== 'students') return [];
+    if (!effectiveReport || activeTab !== 'students') return [];
     const q = studentSearch.trim().toLowerCase();
-    if (!q) return report.student_results;
-    return report.student_results.filter(
-      (s) =>
+    if (!q) return effectiveReport.student_results;
+    return effectiveReport.student_results.filter((s) => {
+      const displayClass = classMergeModel.getDisplayName(s.class_id, s.class_name);
+      return (
         s.roll_no.toLowerCase().includes(q) ||
         s.student_name.toLowerCase().includes(q) ||
         s.subject_name.toLowerCase().includes(q) ||
-        s.class_name.toLowerCase().includes(q)
-    );
-  }, [report, studentSearch, activeTab]);
+        s.class_name.toLowerCase().includes(q) ||
+        displayClass.toLowerCase().includes(q)
+      );
+    });
+  }, [effectiveReport, studentSearch, activeTab, classMergeModel]);
 
   const dmcCards = useMemo(
     () => (activeTab === 'students' ? groupStudentDmcCards(filteredStudents) : []),
@@ -197,7 +327,7 @@ export function ReportsAnalyticsPanel({ user }: ReportsAnalyticsPanelProps) {
     setDmcExporting(true);
     try {
       const brandingByCollege = await loadCollegeBrandingMap(cards);
-      await exportStudentDmcsPdf(cards, {
+      await exportStudentDmcsPdf(mapCardsForPdf(cards), {
         preparedBy: user.full_name,
         batchLabel: report.selected_exam?.exam_code || 'Filtered',
         brandingByCollege,
@@ -226,7 +356,7 @@ export function ReportsAnalyticsPanel({ user }: ReportsAnalyticsPanelProps) {
       const uniqueCollegeIds = Array.from(new Set(dmcCards.map((c) => c.college_id).filter(Boolean)));
       const brandingByCollege =
         uniqueCollegeIds.length === 1 ? await loadCollegeBrandingMap(dmcCards) : undefined;
-      await exportCollegeGazettePdf(dmcCards, {
+      await exportCollegeGazettePdf(mapCardsForPdf(dmcCards), {
         collegeName: user.college_name || report.viewer.college_name || undefined,
         examTitle: report.selected_exam?.exam_title,
         examCode: report.selected_exam?.exam_code,
@@ -253,7 +383,7 @@ export function ReportsAnalyticsPanel({ user }: ReportsAnalyticsPanelProps) {
     if (dmcCards.length === 0 || !report) return;
     setDmcExporting(true);
     try {
-      await exportMeritListExcel(dmcCards, {
+      await exportMeritListExcel(mapCardsForPdf(dmcCards), {
         title: `${report.scope} MERIT LIST & POSITION HOLDERS`,
         examTitle: report.selected_exam?.exam_title,
         scopeName: user.college_name || report.viewer.college_name || 'District_Sargodha',
@@ -280,7 +410,7 @@ export function ReportsAnalyticsPanel({ user }: ReportsAnalyticsPanelProps) {
       top.forEach((e) => {
         rankMap.set(e.card.key, { rank: e.rank, scopeLabel });
       });
-      const topCards = top.map((e) => e.card);
+      const topCards = mapCardsForPdf(top.map((e) => e.card));
       const brandingByCollege = await loadCollegeBrandingMap(topCards);
       await exportPositionCertificatesPdf(topCards, {
         certificateKind: 'MERIT',
@@ -296,9 +426,9 @@ export function ReportsAnalyticsPanel({ user }: ReportsAnalyticsPanelProps) {
   };
 
   const barChartItems = useMemo(() => {
-    if (!report) return [];
-    if (report.scope === 'DISTRICT' && report.college_performance.length > 0 && activeTab === 'colleges') {
-      return report.college_performance.slice(0, 10).map((c) => ({
+    if (!effectiveReport) return [];
+    if (effectiveReport.scope === 'DISTRICT' && effectiveReport.college_performance.length > 0 && activeTab === 'colleges') {
+      return effectiveReport.college_performance.slice(0, 10).map((c) => ({
         id: c.college_id,
         label: c.college_name,
         sublabel: `Tehsil ${c.tehsil}`,
@@ -312,10 +442,10 @@ export function ReportsAnalyticsPanel({ user }: ReportsAnalyticsPanelProps) {
       }));
     }
 
-    return report.subject_performance.slice(0, 10).map((s) => ({
+    return effectiveReport.subject_performance.slice(0, 10).map((s) => ({
       id: `${s.college_id}-${s.class_id}-${s.subject_id}-${s.teacher_id}`,
-      label: `${s.subject_name} (${s.class_name})`,
-      sublabel: report.scope === 'DISTRICT' ? s.college_name : s.teacher_name,
+      label: `${s.subject_name} (${classMergeModel.getDisplayName(s.class_id, s.class_name)})`,
+      sublabel: effectiveReport.scope === 'DISTRICT' ? s.college_name : s.teacher_name,
       value: s.pass_percentage,
       displayValue: `${s.pass_percentage.toFixed(1)}%`,
       detailText: `Appeared: ${s.appeared} · Passed: ${s.passed} · Failed: ${s.failed}${
@@ -326,19 +456,20 @@ export function ReportsAnalyticsPanel({ user }: ReportsAnalyticsPanelProps) {
         | 'navy'
         | 'amber',
     }));
-  }, [report, activeTab]);
+  }, [effectiveReport, activeTab, classMergeModel]);
 
   const pieChartSlices = useMemo(() => {
-    if (!report) return [];
+    if (!effectiveReport) return [];
     return [
-      { id: 'passed', label: 'Passed', value: report.kpis.total_passed, color: '#15803D' },
-      { id: 'failed', label: 'Failed', value: report.kpis.total_failed, color: '#DC2626' },
-      { id: 'absent', label: 'Absent', value: report.kpis.total_absent, color: '#D97706' },
+      { id: 'passed', label: 'Passed', value: effectiveReport.kpis.total_passed, color: '#15803D' },
+      { id: 'failed', label: 'Failed', value: effectiveReport.kpis.total_failed, color: '#DC2626' },
+      { id: 'absent', label: 'Absent', value: effectiveReport.kpis.total_absent, color: '#D97706' },
     ];
-  }, [report]);
+  }, [effectiveReport]);
 
   const handleResetFilters = () => {
     setFilters({});
+    setSelectedClassFilter('');
     setStudentSearch('');
   };
 
@@ -385,7 +516,16 @@ export function ReportsAnalyticsPanel({ user }: ReportsAnalyticsPanelProps) {
                   {s.subject_code ? `${s.subject_code} · ` : ''}
                   {s.subject_name}
                 </td>
-                <td className="py-2.5 px-3 text-slate-600">{s.class_name}</td>
+                <td
+                  className="py-2.5 px-3 text-slate-600"
+                  title={
+                    classMergeModel.getDisplayName(s.class_id, s.class_name) !== s.class_name
+                      ? `Original record: ${s.class_name}`
+                      : undefined
+                  }
+                >
+                  {classMergeModel.getDisplayName(s.class_id, s.class_name)}
+                </td>
                 {user.role !== 'TEACHER' ? (
                   <td className="py-2.5 px-3 text-slate-700">{s.teacher_name}</td>
                 ) : null}
@@ -483,13 +623,13 @@ export function ReportsAnalyticsPanel({ user }: ReportsAnalyticsPanelProps) {
               type="button"
               disabled={!report || loading}
               onClick={() => {
-                if (!report) return;
-                void exportComprehensiveReportPdf(report);
+                if (!effectiveReport) return;
+                void exportComprehensiveReportPdf(mapReportForPdf(effectiveReport));
                 apiClient
                   .logReportExport({
                     format: 'PDF',
-                    report_title: `${report.scope} Analytics Report`,
-                    exam_id: report.selected_exam?.exam_id || 'ALL',
+                    report_title: `${effectiveReport.scope} Analytics Report`,
+                    exam_id: effectiveReport.selected_exam?.exam_id || 'ALL',
                   })
                   .catch(() => {});
               }}
@@ -503,19 +643,39 @@ export function ReportsAnalyticsPanel({ user }: ReportsAnalyticsPanelProps) {
 
         {/* 8-Filter Control Grid */}
         <div className="mt-5 pt-5 border-t border-slate-200">
-          <div className="flex items-center justify-between gap-2 mb-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
             <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700">
               <Filter className="h-3.5 w-3.5 text-[#0F294A]" />
               Report Filters
             </span>
-            <button
-              type="button"
-              onClick={handleResetFilters}
-              className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-slate-900"
-            >
-              <RotateCcw className="h-3 w-3" />
-              Reset Filters
-            </button>
+            <div className="flex flex-wrap items-center gap-3">
+              {classMergeModel.enabled && classMergeModel.duplicateGroups.length > 0 ? (
+                <label className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 cursor-pointer whitespace-nowrap px-2.5 py-1 rounded-lg border border-slate-200 bg-slate-50">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(classMergePrefs.applyToPdfs)}
+                    onChange={(e) => {
+                      const next: CollegeClassMergePrefs = {
+                        ...classMergePrefs,
+                        applyToPdfs: e.target.checked,
+                      };
+                      saveCollegeClassMergePrefs(mergeScope, next);
+                      setClassMergePrefs(next);
+                    }}
+                    className="h-3.5 w-3.5 accent-[#15803D]"
+                  />
+                  Normalized PDF labels
+                </label>
+              ) : null}
+              <button
+                type="button"
+                onClick={handleResetFilters}
+                className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-slate-900"
+              >
+                <RotateCcw className="h-3 w-3" />
+                Reset Filters
+              </button>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
@@ -592,14 +752,33 @@ export function ReportsAnalyticsPanel({ user }: ReportsAnalyticsPanelProps) {
               </label>
               <select
                 aria-label="Filter by Class"
-                value={filters.class_id || ''}
-                onChange={(e) => setFilters((f) => ({ ...f, class_id: e.target.value || undefined }))}
+                value={
+                  selectedClassFilter
+                    ? classMergeModel.primaryClassIdByClassId.get(selectedClassFilter) || selectedClassFilter
+                    : ''
+                }
+                onChange={(e) => {
+                  const nextId = e.target.value;
+                  setSelectedClassFilter(nextId);
+                  if (!nextId) {
+                    setFilters((f) => ({ ...f, class_id: undefined }));
+                    return;
+                  }
+                  const memberIds = classMergeModel.getMemberIdsForClassId(nextId);
+                  if (classMergeModel.enabled && memberIds.length > 1) {
+                    // Fetch all spelling variants from backend and filter client-side
+                    setFilters((f) => ({ ...f, class_id: undefined }));
+                  } else {
+                    setFilters((f) => ({ ...f, class_id: nextId }));
+                  }
+                }}
                 className="w-full min-h-[44px] rounded-lg border border-slate-300 bg-white px-3 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-[#0F294A]"
               >
                 <option value="">All Classes</option>
-                {(report?.filter_options.classes || []).map((cl) => (
+                {classFilterOptions.map((cl) => (
                   <option key={cl.class_id} value={cl.class_id}>
-                    {cl.class_name} ({cl.year_level === 2 ? '2nd Year' : '1st Year'})
+                    {cl.display_name} ({cl.year_level === 2 ? '2nd Year' : '1st Year'})
+                    {cl.is_merged ? ` · ${cl.merged_count} merged` : ''}
                   </option>
                 ))}
               </select>
@@ -712,32 +891,32 @@ export function ReportsAnalyticsPanel({ user }: ReportsAnalyticsPanelProps) {
             {user.role === 'TEACHER' ? 'Evaluated Students' : 'Unique Registered Students'}
           </p>
           <p className="mt-2 text-2xl font-semibold text-slate-900 font-mono tabular-nums">
-            {loading || !report ? '—' : report.kpis.unique_students}
+            {loading || !effectiveReport ? '—' : effectiveReport.kpis.unique_students}
           </p>
           <p className="mt-1 text-[11px] text-slate-500 font-mono tabular-nums">
-            Appeared: {report?.kpis.total_appeared ?? 0} · Absent: {report?.kpis.total_absent ?? 0}
+            Appeared: {effectiveReport?.kpis.total_appeared ?? 0} · Absent: {effectiveReport?.kpis.total_absent ?? 0}
           </p>
         </div>
 
         <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5">
           <p className="text-xs font-medium text-slate-500">Overall Pass Percentage</p>
           <p className="mt-2 text-2xl font-semibold text-[#15803D] font-mono tabular-nums">
-            {loading || !report ? '—' : `${report.kpis.pass_percentage.toFixed(1)}%`}
+            {loading || !effectiveReport ? '—' : `${effectiveReport.kpis.pass_percentage.toFixed(1)}%`}
           </p>
           <p className="mt-1 text-[11px] text-slate-500 font-mono tabular-nums">
-            Passed: {report?.kpis.total_passed ?? 0} · Failed: {report?.kpis.total_failed ?? 0}
+            Passed: {effectiveReport?.kpis.total_passed ?? 0} · Failed: {effectiveReport?.kpis.total_failed ?? 0}
           </p>
         </div>
 
         <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5">
           <p className="text-xs font-medium text-slate-500">
-            {report?.scope === 'DISTRICT' ? 'College Submissions' : 'Result Submissions'}
+            {effectiveReport?.scope === 'DISTRICT' ? 'College Submissions' : 'Result Submissions'}
           </p>
           <p className="mt-2 text-2xl font-semibold text-[#0F294A] font-mono tabular-nums">
-            {loading || !report ? '—' : report.kpis.total_submissions}
+            {loading || !effectiveReport ? '—' : effectiveReport.kpis.total_submissions}
           </p>
           <p className="mt-1 text-[11px] text-slate-500 font-mono tabular-nums">
-            Approved / Accepted: {report?.kpis.approved_or_accepted ?? 0}
+            Approved / Accepted: {effectiveReport?.kpis.approved_or_accepted ?? 0}
           </p>
         </div>
 
@@ -746,26 +925,26 @@ export function ReportsAnalyticsPanel({ user }: ReportsAnalyticsPanelProps) {
             {user.role === 'TEACHER' ? 'Subject Sheets Listed' : 'Pending Actions & Forms'}
           </p>
           <p className="mt-2 text-2xl font-semibold text-slate-900 font-mono tabular-nums">
-            {loading || !report
+            {loading || !effectiveReport
               ? '—'
               : user.role === 'TEACHER'
-                ? report.subject_performance.length
-                : report.kpis.pending_count}
+                ? effectiveReport.subject_performance.length
+                : effectiveReport.kpis.pending_count}
           </p>
           <p className="mt-1 text-[11px] text-slate-500 font-mono tabular-nums">
             {user.role === 'TEACHER'
-              ? `Student Rows: ${report?.student_results.length ?? 0}`
-              : `Forms Completion: ${report?.kpis.forms_completion_percentage ?? 0}%`}
+              ? `Student Rows: ${effectiveReport?.student_results.length ?? 0}`
+              : `Forms Completion: ${effectiveReport?.kpis.forms_completion_percentage ?? 0}%`}
           </p>
         </div>
       </section>
 
       {/* Interactive Database-Backed Charts */}
-      {report ? (
+      {effectiveReport ? (
         <section className="grid grid-cols-1 lg:grid-cols-3 gap-5">
           <HorizontalBarChart
             title={
-              report.scope === 'DISTRICT' && activeTab === 'colleges'
+              effectiveReport.scope === 'DISTRICT' && activeTab === 'colleges'
                 ? 'Top College Pass Percentages'
                 : 'Subject-Wise Pass Percentage'
             }
@@ -776,10 +955,10 @@ export function ReportsAnalyticsPanel({ user }: ReportsAnalyticsPanelProps) {
             title="Candidate Pass / Fail / Absent Split"
             subtitle="Across filtered examination subject entries"
             slices={pieChartSlices}
-            centerValue={`${report.kpis.pass_percentage.toFixed(1)}%`}
+            centerValue={`${effectiveReport.kpis.pass_percentage.toFixed(1)}%`}
             centerLabel="Pass Rate"
           />
-          <YearComparisonChart comparison={report.year_comparison} />
+          <YearComparisonChart comparison={effectiveReport.year_comparison} />
         </section>
       ) : null}
 
@@ -941,7 +1120,7 @@ export function ReportsAnalyticsPanel({ user }: ReportsAnalyticsPanelProps) {
                       Subject-Wise Result Summary
                     </h3>
                     {renderSubjectRowsTable(
-                      report.subject_performance,
+                      (effectiveReport || report).subject_performance,
                       'No subject result submissions match the selected filters.'
                     )}
                   </div>
@@ -951,7 +1130,7 @@ export function ReportsAnalyticsPanel({ user }: ReportsAnalyticsPanelProps) {
               {/* CONTROLLER: First Year Report */}
               {activeTab === 'first-year' ? (
                 renderSubjectRowsTable(
-                  report.first_year_subjects,
+                  (effectiveReport || report).first_year_subjects,
                   'No First Year (HSSC-I) subject results found for the selected filters.'
                 )
               ) : null}
@@ -959,7 +1138,7 @@ export function ReportsAnalyticsPanel({ user }: ReportsAnalyticsPanelProps) {
               {/* CONTROLLER: Second Year Report */}
               {activeTab === 'second-year' ? (
                 renderSubjectRowsTable(
-                  report.second_year_subjects,
+                  (effectiveReport || report).second_year_subjects,
                   'No Second Year (HSSC-II) subject results found for the selected filters.'
                 )
               ) : null}
@@ -967,7 +1146,7 @@ export function ReportsAnalyticsPanel({ user }: ReportsAnalyticsPanelProps) {
               {/* DISTRICT: Subject Performance */}
               {activeTab === 'subjects' ? (
                 renderSubjectRowsTable(
-                  report.subject_performance,
+                  (effectiveReport || report).subject_performance,
                   'No subject performance rows found for the selected filters.'
                 )
               ) : null}
@@ -1094,7 +1273,17 @@ export function ReportsAnalyticsPanel({ user }: ReportsAnalyticsPanelProps) {
                                   ) : null}
                                 </td>
                                 <td className="py-2.5 px-3 text-slate-700">
-                                  <span className="font-medium">{card.class_name}</span>
+                                  <span
+                                    className="font-medium"
+                                    title={
+                                      classMergeModel.getDisplayName(card.class_id, card.class_name) !==
+                                      card.class_name
+                                        ? `Original record: ${card.class_name}`
+                                        : undefined
+                                    }
+                                  >
+                                    {classMergeModel.getDisplayName(card.class_id, card.class_name)}
+                                  </span>
                                   <span className="block text-[11px] text-slate-500">
                                     {card.exam_title}
                                   </span>
@@ -1201,7 +1390,16 @@ export function ReportsAnalyticsPanel({ user }: ReportsAnalyticsPanelProps) {
                                     <span className="block text-[11px] text-slate-500">S/O {r.father_name}</span>
                                   ) : null}
                                 </td>
-                                <td className="py-2.5 px-3 text-slate-600">{r.class_name}</td>
+                                <td
+                                  className="py-2.5 px-3 text-slate-600"
+                                  title={
+                                    classMergeModel.getDisplayName(r.class_id, r.class_name) !== r.class_name
+                                      ? `Original record: ${r.class_name}`
+                                      : undefined
+                                  }
+                                >
+                                  {classMergeModel.getDisplayName(r.class_id, r.class_name)}
+                                </td>
                                 <td className="py-2.5 px-3 text-slate-700">{r.subject_name}</td>
                                 <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold">
                                   {r.is_absent ? 'ABSENT' : r.marks_obtained ?? '—'}
@@ -1252,14 +1450,14 @@ export function ReportsAnalyticsPanel({ user }: ReportsAnalyticsPanelProps) {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {report.teacher_progress.length === 0 ? (
+                      {(effectiveReport || report).teacher_progress.length === 0 ? (
                         <tr>
                           <td colSpan={9} className="py-8 text-center text-slate-500">
                             No teacher assignment progress rows match the selected filters.
                           </td>
                         </tr>
                       ) : (
-                        report.teacher_progress.map((tp) => (
+                        (effectiveReport || report).teacher_progress.map((tp) => (
                           <tr
                             key={`${tp.exam_id}-${tp.assignment_id}`}
                             className="hover:bg-slate-50"
@@ -1268,7 +1466,16 @@ export function ReportsAnalyticsPanel({ user }: ReportsAnalyticsPanelProps) {
                               {tp.teacher_name}
                               <span className="block text-[11px] text-slate-500">{tp.designation}</span>
                             </td>
-                            <td className="py-2.5 px-3 text-slate-600">{tp.class_name}</td>
+                            <td
+                              className="py-2.5 px-3 text-slate-600"
+                              title={
+                                classMergeModel.getDisplayName(tp.class_id, tp.class_name) !== tp.class_name
+                                  ? `Original record: ${tp.class_name}`
+                                  : undefined
+                              }
+                            >
+                              {classMergeModel.getDisplayName(tp.class_id, tp.class_name)}
+                            </td>
                             <td className="py-2.5 px-3 text-slate-800">{tp.subject_name}</td>
                             <td className="py-2.5 px-3 text-slate-600">{tp.exam_title}</td>
                             <td className="py-2.5 px-3 font-mono text-[11px] font-semibold text-slate-800">
@@ -1309,17 +1516,26 @@ export function ReportsAnalyticsPanel({ user }: ReportsAnalyticsPanelProps) {
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {report.teacher_progress.length === 0 ? (
+                        {(effectiveReport || report).teacher_progress.length === 0 ? (
                           <tr>
                             <td colSpan={8} className="py-8 text-center text-slate-500">
                               No submission history records found.
                             </td>
                           </tr>
                         ) : (
-                          report.teacher_progress.map((tp) => (
+                          (effectiveReport || report).teacher_progress.map((tp) => (
                             <tr key={`${tp.exam_id}-${tp.assignment_id}`} className="hover:bg-slate-50">
                               <td className="py-2.5 px-3 font-medium text-slate-900">{tp.exam_title}</td>
-                              <td className="py-2.5 px-3 text-slate-600">{tp.class_name}</td>
+                              <td
+                                className="py-2.5 px-3 text-slate-600"
+                                title={
+                                  classMergeModel.getDisplayName(tp.class_id, tp.class_name) !== tp.class_name
+                                    ? `Original record: ${tp.class_name}`
+                                    : undefined
+                                }
+                              >
+                                {classMergeModel.getDisplayName(tp.class_id, tp.class_name)}
+                              </td>
                               <td className="py-2.5 px-3 text-slate-800">{tp.subject_name}</td>
                               <td className="py-2.5 px-3 font-mono font-semibold text-slate-800">
                                 {tp.workflow_status}

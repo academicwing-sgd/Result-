@@ -1,8 +1,20 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDownRight, ArrowUpRight, Minus, RefreshCw, Search } from 'lucide-react';
+import { useAuth } from '../../hooks/useAuth';
 import { apiClient } from '../../services/apiClient';
+import {
+  buildClassMergeModel,
+  getClassMergeScopeForUser,
+  OFFERED_CLASSES_EVENT,
+  readCollegeClassMergePrefs,
+  type CollegeClassMergePrefs,
+} from '../../utils/collegeClassesFilter';
 import { VirtualTableBody } from '../common/VirtualTable';
-import type { StudentProgressComparisonResponse, StudentProgressRow } from '../../types/domain';
+import type {
+  ClassRecord,
+  StudentProgressComparisonResponse,
+  StudentProgressRow,
+} from '../../types/domain';
 
 interface StudentProgressPanelProps {
   collegeId?: string;
@@ -78,6 +90,11 @@ function TrendDelta({ row }: { row: StudentProgressRow }) {
 }
 
 export function StudentProgressPanel({ collegeId, showCollegeColumn = false }: StudentProgressPanelProps) {
+  const { user } = useAuth();
+  const mergeScope = getClassMergeScopeForUser(user);
+  const [classMergePrefs, setClassMergePrefs] = useState<CollegeClassMergePrefs>(() =>
+    readCollegeClassMergePrefs(mergeScope)
+  );
   const [data, setData] = useState<StudentProgressComparisonResponse | null>(null);
   const [classId, setClassId] = useState('');
   const [search, setSearch] = useState('');
@@ -85,13 +102,59 @@ export function StudentProgressPanel({ collegeId, showCollegeColumn = false }: S
   const [error, setError] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
+  useEffect(() => {
+    setClassMergePrefs(readCollegeClassMergePrefs(mergeScope));
+    const onClassChange = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ collegeId?: string }>).detail;
+      if (!detail?.collegeId || detail.collegeId === mergeScope) {
+        setClassMergePrefs(readCollegeClassMergePrefs(mergeScope));
+      }
+    };
+    window.addEventListener(OFFERED_CLASSES_EVENT, onClassChange);
+    return () => window.removeEventListener(OFFERED_CLASSES_EVENT, onClassChange);
+  }, [mergeScope]);
+
+  const progressClassesAsRecords: ClassRecord[] = useMemo(
+    () =>
+      (data?.classes || []).map((c) => ({
+        class_id: c.class_id,
+        class_code: c.class_id,
+        class_name: c.class_name,
+        year_level: c.year_level,
+        program_group: 'General',
+        is_active: true,
+        created_at: '',
+      })),
+    [data?.classes]
+  );
+
+  const classMergeModel = useMemo(
+    () => buildClassMergeModel(progressClassesAsRecords, classMergePrefs, new Map()),
+    [progressClassesAsRecords, classMergePrefs]
+  );
+
+  const classFilterOptions = useMemo(
+    () => classMergeModel.deduplicateClasses(progressClassesAsRecords),
+    [classMergeModel, progressClassesAsRecords]
+  );
+
+  const activeMergedMemberIds = useMemo(() => {
+    if (!classId || !classMergeModel.enabled) return null;
+    const ids = classMergeModel.getMemberIdsForClassId(classId);
+    return ids.length > 1 ? new Set(ids) : null;
+  }, [classId, classMergeModel]);
+
   async function loadProgress(selectedClassId: string) {
     setLoading(true);
     setError(null);
     try {
+      const isMerged =
+        Boolean(selectedClassId) &&
+        classMergeModel.enabled &&
+        classMergeModel.getMemberIdsForClassId(selectedClassId).length > 1;
       const res = await apiClient.getStudentProgressComparison({
         college_id: collegeId || undefined,
-        class_id: selectedClassId || undefined,
+        class_id: isMerged ? undefined : selectedClassId || undefined,
       });
       setData(res);
     } catch (err) {
@@ -109,16 +172,20 @@ export function StudentProgressPanel({ collegeId, showCollegeColumn = false }: S
   const filteredStudents = useMemo(() => {
     if (!data) return [];
     const q = search.trim().toLowerCase();
-    if (!q) return data.students;
-    return data.students.filter(
-      (s) =>
+    return data.students.filter((s) => {
+      if (activeMergedMemberIds && !activeMergedMemberIds.has(s.class_id)) return false;
+      if (!q) return true;
+      const displayClass = classMergeModel.getDisplayName(s.class_id, s.class_name);
+      return (
         s.roll_no.toLowerCase().includes(q) ||
         s.student_name.toLowerCase().includes(q) ||
         s.father_name.toLowerCase().includes(q) ||
         s.class_name.toLowerCase().includes(q) ||
+        displayClass.toLowerCase().includes(q) ||
         s.college_name.toLowerCase().includes(q)
-    );
-  }, [data, search]);
+      );
+    });
+  }, [data, search, activeMergedMemberIds, classMergeModel]);
 
   const examColumns = data?.exams || [];
 
@@ -151,14 +218,19 @@ export function StudentProgressPanel({ collegeId, showCollegeColumn = false }: S
           </div>
           <select
             aria-label="Filter progress by class"
-            value={classId}
+            value={
+              classId
+                ? classMergeModel.primaryClassIdByClassId.get(classId) || classId
+                : ''
+            }
             onChange={(e) => setClassId(e.target.value)}
             className="min-h-[40px] px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
           >
             <option value="">All Classes</option>
-            {(data?.classes || []).map((c) => (
+            {classFilterOptions.map((c) => (
               <option key={c.class_id} value={c.class_id}>
-                {c.class_name} (Year {c.year_level})
+                {c.display_name} (Year {c.year_level})
+                {c.is_merged ? ` · ${c.merged_count} merged` : ''}
               </option>
             ))}
           </select>
@@ -260,7 +332,16 @@ export function StudentProgressPanel({ collegeId, showCollegeColumn = false }: S
                         {s.college_name}
                       </td>
                     ) : null}
-                    <td className="py-2.5 px-3 text-slate-700 whitespace-nowrap">{s.class_name}</td>
+                    <td
+                      className="py-2.5 px-3 text-slate-700 whitespace-nowrap"
+                      title={
+                        classMergeModel.getDisplayName(s.class_id, s.class_name) !== s.class_name
+                          ? `Original record: ${s.class_name}`
+                          : undefined
+                      }
+                    >
+                      {classMergeModel.getDisplayName(s.class_id, s.class_name)}
+                    </td>
                     {examColumns.map((ex) => {
                       const cell = s.exams[ex.exam_id];
                       if (!cell) {

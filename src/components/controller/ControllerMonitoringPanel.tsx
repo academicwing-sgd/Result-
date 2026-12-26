@@ -19,7 +19,17 @@ import {
   preloadPdfDeps,
   type GeneratedPdfDownload,
 } from '../../services/reportExport';
+import {
+  buildClassMergeModel,
+  formatClassNameForPdf,
+  getClassMergeScopeForUser,
+  OFFERED_CLASSES_EVENT,
+  readCollegeClassMergePrefs,
+  saveCollegeClassMergePrefs,
+  type CollegeClassMergePrefs,
+} from '../../utils/collegeClassesFilter';
 import type {
+  ClassRecord,
   ControllerMonitoringRow,
   ExaminationRecord,
   ResultEntryDetailRow,
@@ -48,8 +58,14 @@ export function ControllerMonitoringPanel({ onNavigate }: ControllerMonitoringPa
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
 
+  const [classes, setClasses] = useState<ClassRecord[]>([]);
   const [search, setSearch] = useState('');
+  const [classFilter, setClassFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'PENDING_GROUP' | TeacherSubmissionStatus>('ALL');
+  const mergeScope = getClassMergeScopeForUser(user);
+  const [classMergePrefs, setClassMergePrefs] = useState<CollegeClassMergePrefs>(() =>
+    readCollegeClassMergePrefs(mergeScope)
+  );
   const [selectedSubIds, setSelectedSubIds] = useState<string[]>([]);
   const [bulkApproving, setBulkApproving] = useState(false);
   const [remindingKey, setRemindingKey] = useState<string | null>(null);
@@ -75,11 +91,13 @@ export function ControllerMonitoringPanel({ onNavigate }: ControllerMonitoringPa
   async function loadMonitoring(examId?: string) {
     setLoading(true);
     try {
-      const [examList, mon] = await Promise.all([
+      const [examList, mon, classList] = await Promise.all([
         apiClient.listExaminations(),
         apiClient.getControllerMonitoring(examId),
+        apiClient.listClasses().catch(() => [] as ClassRecord[]),
       ]);
       setExams(examList);
+      setClasses(classList);
       if (mon.exam) {
         setSelectedExamId(mon.exam.exam_id);
         setExamStatus(mon.exam.status);
@@ -99,6 +117,51 @@ export function ControllerMonitoringPanel({ onNavigate }: ControllerMonitoringPa
     void preloadPdfDeps();
   }, []);
 
+  useEffect(() => {
+    setClassMergePrefs(readCollegeClassMergePrefs(mergeScope));
+    const onClassChange = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ collegeId?: string }>).detail;
+      if (!detail?.collegeId || detail.collegeId === mergeScope) {
+        setClassMergePrefs(readCollegeClassMergePrefs(mergeScope));
+      }
+    };
+    window.addEventListener(OFFERED_CLASSES_EVENT, onClassChange);
+    return () => window.removeEventListener(OFFERED_CLASSES_EVENT, onClassChange);
+  }, [mergeScope]);
+
+  const classMergeModel = useMemo(
+    () => buildClassMergeModel(classes, classMergePrefs, new Map()),
+    [classes, classMergePrefs]
+  );
+
+  const monitoringClassOptions = useMemo(() => {
+    const classIdsInRows = new Set(rows.map((r) => r.class_id).filter(Boolean));
+    const presentClasses: ClassRecord[] = classes.filter((c) => classIdsInRows.has(c.class_id));
+    if (presentClasses.length === 0 && classIdsInRows.size > 0) {
+      const seen = new Map<string, ClassRecord>();
+      for (const r of rows) {
+        if (!seen.has(r.class_id)) {
+          seen.set(r.class_id, {
+            class_id: r.class_id,
+            class_code: r.class_id,
+            class_name: r.class_name,
+            year_level: r.year_level,
+            program_group: 'General',
+            is_active: true,
+            created_at: '',
+          });
+        }
+      }
+      return classMergeModel.deduplicateClasses(Array.from(seen.values()));
+    }
+    return classMergeModel.deduplicateClasses(presentClasses);
+  }, [classes, rows, classMergeModel]);
+
+  const selectedClassMemberIds = useMemo(
+    () => (classFilter ? new Set(classMergeModel.getMemberIdsForClassId(classFilter)) : null),
+    [classFilter, classMergeModel]
+  );
+
   const filteredRows = useMemo(() => {
     const q = search.trim().toLowerCase();
     return rows.filter((r) => {
@@ -107,16 +170,21 @@ export function ControllerMonitoringPanel({ onNavigate }: ControllerMonitoringPa
       } else if (statusFilter !== 'ALL' && r.status !== statusFilter) {
         return false;
       }
+      if (selectedClassMemberIds && !selectedClassMemberIds.has(r.class_id)) {
+        return false;
+      }
       if (!q) return true;
+      const displayClass = classMergeModel.getDisplayName(r.class_id, r.class_name);
       return (
         r.teacher_name.toLowerCase().includes(q) ||
         r.teacher_username.toLowerCase().includes(q) ||
         r.subject_name.toLowerCase().includes(q) ||
         r.subject_code.toLowerCase().includes(q) ||
-        r.class_name.toLowerCase().includes(q)
+        r.class_name.toLowerCase().includes(q) ||
+        displayClass.toLowerCase().includes(q)
       );
     });
-  }, [rows, search, statusFilter]);
+  }, [rows, search, statusFilter, selectedClassMemberIds, classMergeModel]);
 
   const counts = useMemo(() => {
     return {
@@ -312,7 +380,7 @@ export function ControllerMonitoringPanel({ onNavigate }: ControllerMonitoringPa
         examTitle: selectedExamRecord?.exam_title || 'Examination',
         examCode: selectedExamRecord?.exam_code || '',
         collegeName: user?.college_name || user?.college_id || 'College Examination Branch',
-        className: row.class_name,
+        className: formatClassNameForPdf(classMergeModel, classMergePrefs, row.class_id, row.class_name),
         yearLevel: row.year_level,
         sectionName: row.section_name,
         subjectName: row.subject_name,
@@ -350,7 +418,12 @@ export function ControllerMonitoringPanel({ onNavigate }: ControllerMonitoringPa
         examTitle: selectedExamRecord?.exam_title || 'Examination',
         examCode: selectedExamRecord?.exam_code || '',
         collegeName: user?.college_name || user?.college_id || 'College Examination Branch',
-        className: inspectRow.class_name,
+        className: formatClassNameForPdf(
+          classMergeModel,
+          classMergePrefs,
+          inspectRow.class_id,
+          inspectRow.class_name
+        ),
         yearLevel: inspectRow.year_level,
         sectionName: inspectRow.section_name,
         subjectName: inspectRow.subject_name,
@@ -487,6 +560,24 @@ export function ControllerMonitoringPanel({ onNavigate }: ControllerMonitoringPa
               />
             </div>
             <select
+              aria-label="Filter monitoring by class"
+              value={
+                classFilter
+                  ? classMergeModel.primaryClassIdByClassId.get(classFilter) || classFilter
+                  : ''
+              }
+              onChange={(e) => setClassFilter(e.target.value)}
+              className="min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
+            >
+              <option value="">All Classes</option>
+              {monitoringClassOptions.map((c) => (
+                <option key={c.class_id} value={c.class_id}>
+                  {c.display_name} (Year {c.year_level})
+                  {c.is_merged ? ` · ${c.merged_count} merged` : ''}
+                </option>
+              ))}
+            </select>
+            <select
               value={statusFilter}
               onChange={(e) =>
                 setStatusFilter(e.target.value as 'ALL' | 'PENDING_GROUP' | TeacherSubmissionStatus)
@@ -501,6 +592,24 @@ export function ControllerMonitoringPanel({ onNavigate }: ControllerMonitoringPa
               <option value="DRAFT">Draft Only (DRAFT)</option>
               <option value="NOT_STARTED">Not Started Only</option>
             </select>
+            {classMergeModel.enabled && classMergeModel.duplicateGroups.length > 0 ? (
+              <label className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 cursor-pointer whitespace-nowrap px-2 py-1 rounded-lg border border-slate-200 bg-slate-50">
+                <input
+                  type="checkbox"
+                  checked={Boolean(classMergePrefs.applyToPdfs)}
+                  onChange={(e) => {
+                    const next: CollegeClassMergePrefs = {
+                      ...classMergePrefs,
+                      applyToPdfs: e.target.checked,
+                    };
+                    saveCollegeClassMergePrefs(mergeScope, next);
+                    setClassMergePrefs(next);
+                  }}
+                  className="h-3.5 w-3.5 accent-[#15803D]"
+                />
+                Normalized PDF labels
+              </label>
+            ) : null}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -609,8 +718,15 @@ export function ControllerMonitoringPanel({ onNavigate }: ControllerMonitoringPa
                         <span className="font-mono text-xs text-slate-500 mr-1.5">{r.subject_code}</span>
                         {r.subject_name}
                       </p>
-                      <p className="text-xs text-slate-500">
-                        {r.class_name} ({r.year_level === 2 ? 'Second Year' : 'First Year'})
+                      <p
+                        className="text-xs text-slate-500"
+                        title={
+                          classMergeModel.getDisplayName(r.class_id, r.class_name) !== r.class_name
+                            ? `Original record: ${r.class_name}`
+                            : undefined
+                        }
+                      >
+                        {classMergeModel.getDisplayName(r.class_id, r.class_name)} ({r.year_level === 2 ? 'Second Year' : 'First Year'})
                         {r.section_name ? ` · Sec ${r.section_name}` : ''}
                       </p>
                     </td>
@@ -757,8 +873,16 @@ export function ControllerMonitoringPanel({ onNavigate }: ControllerMonitoringPa
           <div className="bg-white border border-slate-200 rounded-xl w-full max-w-3xl max-h-[88vh] flex flex-col">
             <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h3 className="text-base font-semibold text-slate-900">
-                  {inspectRow.subject_name} ({inspectRow.class_name})
+                <h3
+                  className="text-base font-semibold text-slate-900"
+                  title={
+                    classMergeModel.getDisplayName(inspectRow.class_id, inspectRow.class_name) !==
+                    inspectRow.class_name
+                      ? `Original record: ${inspectRow.class_name}`
+                      : undefined
+                  }
+                >
+                  {inspectRow.subject_name} ({classMergeModel.getDisplayName(inspectRow.class_id, inspectRow.class_name)})
                 </h3>
                 <p className="text-xs text-slate-500">
                   Teacher: {inspectRow.teacher_name} · Pass Rate: {inspectRow.pass_percentage.toFixed(1)}% ({inspectRow.status})
@@ -874,7 +998,18 @@ export function ControllerMonitoringPanel({ onNavigate }: ControllerMonitoringPa
               </button>
             </div>
             <p className="mt-3 text-xs text-slate-600">
-              Subject: <strong>{remarkAction.row.subject_name}</strong> ({remarkAction.row.class_name}) · Teacher:{' '}
+              Subject: <strong>{remarkAction.row.subject_name}</strong> (
+              <span
+                title={
+                  classMergeModel.getDisplayName(remarkAction.row.class_id, remarkAction.row.class_name) !==
+                  remarkAction.row.class_name
+                    ? `Original record: ${remarkAction.row.class_name}`
+                    : undefined
+                }
+              >
+                {classMergeModel.getDisplayName(remarkAction.row.class_id, remarkAction.row.class_name)}
+              </span>
+              ) · Teacher:{' '}
               <strong>{remarkAction.row.teacher_name}</strong>
             </p>
             <form onSubmit={handleSubmitRemarkDecision} className="mt-4 space-y-3">

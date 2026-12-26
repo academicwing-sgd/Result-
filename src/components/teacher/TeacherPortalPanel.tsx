@@ -30,7 +30,15 @@ import {
   preloadPdfDeps,
   type GeneratedPdfDownload,
 } from '../../services/reportExport';
+import {
+  buildClassMergeModel,
+  formatClassNameForPdf,
+  OFFERED_CLASSES_EVENT,
+  readCollegeClassMergePrefs,
+  type CollegeClassMergePrefs,
+} from '../../utils/collegeClassesFilter';
 import type {
+  ClassRecord,
   TeacherDashboardResponse,
   TeacherDashboardSheetItem,
   TeacherMarkEntryInput,
@@ -163,6 +171,55 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
     loadDashboard();
     void preloadPdfDeps();
   }, [loadDashboard]);
+
+  const teacherCollegeId = dashboard?.profile?.college_id || null;
+  const [classMergePrefs, setClassMergePrefs] = useState<CollegeClassMergePrefs>(() =>
+    readCollegeClassMergePrefs(null)
+  );
+
+  useEffect(() => {
+    setClassMergePrefs(readCollegeClassMergePrefs(teacherCollegeId));
+    const onClassChange = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ collegeId?: string }>).detail;
+      if (!detail?.collegeId || detail.collegeId === teacherCollegeId) {
+        setClassMergePrefs(readCollegeClassMergePrefs(teacherCollegeId));
+      }
+    };
+    window.addEventListener(OFFERED_CLASSES_EVENT, onClassChange);
+    return () => window.removeEventListener(OFFERED_CLASSES_EVENT, onClassChange);
+  }, [teacherCollegeId]);
+
+  const teacherClassRecords: ClassRecord[] = useMemo(() => {
+    const map = new Map<string, ClassRecord>();
+    for (const c of dashboard?.profile?.assigned_classes || []) {
+      map.set(c.class_id, {
+        class_id: c.class_id,
+        class_code: c.class_code,
+        class_name: c.class_name,
+        year_level: c.year_level,
+        program_group: 'General',
+        is_active: true,
+        created_at: '',
+      });
+    }
+    if (sheet?.assignment && !map.has(sheet.assignment.class_id)) {
+      map.set(sheet.assignment.class_id, {
+        class_id: sheet.assignment.class_id,
+        class_code: sheet.assignment.class_code,
+        class_name: sheet.assignment.class_name,
+        year_level: sheet.assignment.year_level,
+        program_group: 'General',
+        is_active: true,
+        created_at: '',
+      });
+    }
+    return Array.from(map.values());
+  }, [dashboard?.profile?.assigned_classes, sheet?.assignment]);
+
+  const classMergeModel = useMemo(
+    () => buildClassMergeModel(teacherClassRecords, classMergePrefs, new Map()),
+    [teacherClassRecords, classMergePrefs]
+  );
 
   const hydrateDraftFromSheet = useCallback((loaded: TeacherMarkSheetResponse) => {
     const baseRows: DraftRowState[] = loaded.students.map((st) => ({
@@ -1063,7 +1120,12 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
         examTitle: targetSheet.exam.exam_title,
         examCode: targetSheet.exam.exam_code,
         collegeName: profile.college_name || profile.college_id,
-        className: targetSheet.assignment.class_name,
+        className: formatClassNameForPdf(
+          classMergeModel,
+          classMergePrefs,
+          targetSheet.assignment.class_id,
+          targetSheet.assignment.class_name
+        ),
         yearLevel: targetSheet.assignment.year_level,
         sectionName: targetSheet.assignment.section_name,
         subjectName: targetSheet.assignment.subject_name,
@@ -1341,7 +1403,12 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
                             examTitle: sheet.exam.exam_title,
                             examCode: sheet.exam.exam_code,
                             collegeName: profile.college_name || profile.college_id,
-                            className: sheet.assignment.class_name,
+                            className: formatClassNameForPdf(
+                              classMergeModel,
+                              classMergePrefs,
+                              sheet.assignment.class_id,
+                              sheet.assignment.class_name
+                            ),
                             yearLevel: sheet.assignment.year_level,
                             sectionName: sheet.assignment.section_name,
                             subjectName: sheet.assignment.subject_name,
@@ -1383,7 +1450,12 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
                             examTitle: sheet.exam.exam_title,
                             examCode: sheet.exam.exam_code,
                             collegeName: profile.college_name || profile.college_id,
-                            className: sheet.assignment.class_name,
+                            className: formatClassNameForPdf(
+                              classMergeModel,
+                              classMergePrefs,
+                              sheet.assignment.class_id,
+                              sheet.assignment.class_name
+                            ),
                             yearLevel: sheet.assignment.year_level,
                             sectionName: sheet.assignment.section_name,
                             subjectName: sheet.assignment.subject_name,
