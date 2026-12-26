@@ -20,6 +20,7 @@ import {
   createEmptyAcademicScheme,
   formatLockTimestamp,
   readCachedAcademicScheme,
+  resolveSchemeForClass,
   writeCachedAcademicScheme,
 } from '../../utils/academicScheme';
 import {
@@ -130,6 +131,7 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
   const [assignModalOpen, setAssignModalOpen] = useState(false);
   const [assignSaving, setAssignSaving] = useState(false);
   const [assignModalError, setAssignModalError] = useState<string | null>(null);
+  const [showAllAssignSubjects, setShowAllAssignSubjects] = useState(false);
   const [assignForm, setAssignForm] = useState({
     teacher_id: '',
     class_id: '',
@@ -299,6 +301,26 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
       assignForm.subject_id ? [assignForm.subject_id] : undefined
     );
   }, [subjects, offeredSubjectIds, assignForm.subject_id]);
+
+  const selectedAssignClassScheme = useMemo(() => {
+    if (!assignForm.class_id) return null;
+    const cls = classes.find((c) => c.class_id === assignForm.class_id) || null;
+    return resolveSchemeForClass(scheme, cls, subjects);
+  }, [scheme, assignForm.class_id, classes, subjects]);
+
+  const assignModalSubjectOptions = useMemo(() => {
+    if (
+      showAllAssignSubjects ||
+      !selectedAssignClassScheme ||
+      !selectedAssignClassScheme.hasConfiguredSubjects
+    ) {
+      return assignableSubjects;
+    }
+    const allowed = new Set(selectedAssignClassScheme.subjectIds);
+    if (assignForm.subject_id) allowed.add(assignForm.subject_id);
+    const filtered = assignableSubjects.filter((s) => allowed.has(s.subject_id));
+    return filtered.length > 0 ? filtered : assignableSubjects;
+  }, [assignableSubjects, showAllAssignSubjects, selectedAssignClassScheme, assignForm.subject_id]);
 
   const assignmentsBySubjectId = useMemo(() => {
     const map = new Map<string, TeacherAssignmentRecord[]>();
@@ -560,6 +582,16 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
       (assignForm.subject_id && collegeSubjects.some((s) => s.subject_id === assignForm.subject_id)
         ? assignForm.subject_id
         : fallbackSubId);
+
+    const targetCls = classes.find((c) => c.class_id === defaultClassId) || null;
+    const clsScheme = resolveSchemeForClass(scheme, targetCls, subjects);
+    setShowAllAssignSubjects(
+      Boolean(
+        preselectedSubjectId &&
+          clsScheme?.hasConfiguredSubjects &&
+          !clsScheme.subjectIds.includes(preselectedSubjectId)
+      )
+    );
 
     setAssignForm((prev) => ({
       ...prev,
@@ -1556,7 +1588,20 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
               ) : null}
 
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Subject *</label>
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                  <label className="block text-xs font-medium text-slate-700">Subject *</label>
+                  {selectedAssignClassScheme?.hasConfiguredSubjects ? (
+                    <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-600 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={showAllAssignSubjects}
+                        onChange={(e) => setShowAllAssignSubjects(e.target.checked)}
+                        className="h-3.5 w-3.5 accent-[#0F294A]"
+                      />
+                      Show all subjects ({assignableSubjects.length})
+                    </label>
+                  ) : null}
+                </div>
                 <select
                   required
                   value={assignForm.subject_id}
@@ -1564,13 +1609,17 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
                   className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
                 >
                   <option value="">Select Subject</option>
-                  {assignableSubjects.map((s) => (
+                  {assignModalSubjectOptions.map((s) => (
                     <option key={s.subject_id} value={s.subject_id}>
                       {s.subject_code} - {s.subject_name}
                     </option>
                   ))}
                 </select>
-                {offeredSubjectIds !== null ? (
+                {selectedAssignClassScheme?.hasConfiguredSubjects && !showAllAssignSubjects ? (
+                  <p className="mt-1 text-[11px] text-[#15803D]">
+                    Filtered to <span className="font-semibold">{selectedAssignClassScheme.label}</span> scheme ({assignModalSubjectOptions.length} subject(s)). Check &ldquo;Show all subjects&rdquo; to pick outside the scheme.
+                  </p>
+                ) : offeredSubjectIds !== null ? (
                   <p className="mt-1 text-[11px] text-slate-500">
                     Showing only your college&apos;s {collegeSubjects.length} selected offered subject(s).
                   </p>
@@ -1609,7 +1658,22 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
                   <select
                     required
                     value={assignForm.class_id}
-                    onChange={(e) => setAssignForm((p) => ({ ...p, class_id: e.target.value }))}
+                    onChange={(e) => {
+                      const nextClassId = e.target.value;
+                      const nextCls = classes.find((c) => c.class_id === nextClassId) || null;
+                      const nextScheme = resolveSchemeForClass(scheme, nextCls, subjects);
+                      setAssignForm((p) => {
+                        const keepSub =
+                          showAllAssignSubjects ||
+                          !nextScheme?.hasConfiguredSubjects ||
+                          nextScheme.subjectIds.includes(p.subject_id);
+                        return {
+                          ...p,
+                          class_id: nextClassId,
+                          subject_id: keepSub ? p.subject_id : nextScheme.subjectIds[0] || p.subject_id,
+                        };
+                      });
+                    }}
                     className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
                   >
                     <option value="">Select Class</option>

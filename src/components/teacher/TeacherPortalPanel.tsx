@@ -26,9 +26,10 @@ import {
   downloadTeacherMarksTemplateExcel,
   exportBlankAttendanceSheetPdf,
   exportSubjectAwardListPdf,
-  parseSpreadsheetBuffer,
+  parseSpreadsheetWorkbook,
   preloadPdfDeps,
   type GeneratedPdfDownload,
+  type ParsedSpreadsheetWorkbook,
 } from '../../services/reportExport';
 import {
   buildClassMergeModel,
@@ -64,6 +65,18 @@ interface DraftRowState {
   is_absent: boolean;
   result_status: 'PASS' | 'FAIL' | 'ABSENT' | 'PENDING';
   teacher_remark: string;
+}
+
+interface MarksImportPreviewRow {
+  excel_row: number;
+  roll_input: string;
+  student_id: string | null;
+  student_name: string;
+  current_display: string;
+  incoming_display: string;
+  status: 'NEW' | 'OVERWRITE' | 'UNCHANGED' | 'INVALID' | 'UNMATCHED';
+  message: string;
+  patch: Partial<DraftRowState> | null;
 }
 
 function statusLabel(status: TeacherSubmissionStatus): string {
@@ -126,6 +139,11 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
   const [bulkOpen, setBulkOpen] = useState(false);
   const [bulkText, setBulkText] = useState('');
   const [bulkReport, setBulkReport] = useState<string | null>(null);
+  const [marksWorkbook, setMarksWorkbook] = useState<ParsedSpreadsheetWorkbook | null>(null);
+  const [marksSheetName, setMarksSheetName] = useState('');
+  const [marksFileName, setMarksFileName] = useState('');
+  const [marksOverwriteExisting, setMarksOverwriteExisting] = useState(true);
+  const [marksPreviewRows, setMarksPreviewRows] = useState<MarksImportPreviewRow[] | null>(null);
   const [savingDraft, setSavingDraft] = useState(false);
   const [submittingSheet, setSubmittingSheet] = useState(false);
   const [confirmSubmitOpen, setConfirmSubmitOpen] = useState(false);
@@ -627,6 +645,216 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
     }
   };
 
+  const buildMarksPreviewFromRows = useCallback(
+    (rows: Record<string, unknown>[], currentDraft: DraftRowState[], currentSheet: TeacherMarkSheetResponse): MarksImportPreviewRow[] => {
+      const pickCell = (row: Record<string, unknown>, prefixes: string[]): string => {
+        const entries = Object.entries(row);
+        for (const prefix of prefixes) {
+          const exact = entries.find(
+            ([k]) => k.replace(/^\uFEFF/, '').trim().toLowerCase().replace(/[^a-z0-9]/g, '') === prefix
+          );
+          if (exact) return String(exact[1] ?? '').replace(/\u00a0/g, ' ').trim();
+        }
+        for (const prefix of prefixes) {
+          const starts = entries.find(([k]) =>
+            k.replace(/^\uFEFF/, '').trim().toLowerCase().replace(/[^a-z0-9]/g, '').startsWith(prefix)
+          );
+          if (starts) return String(starts[1] ?? '').replace(/\u00a0/g, ' ').trim();
+        }
+        return '';
+      };
+
+      const rollMap = new Map<string, DraftRowState>();
+      const regMap = new Map<string, DraftRowState>();
+      for (const r of currentDraft) {
+        if (r.roll_no) rollMap.set(r.roll_no.trim().toLowerCase(), r);
+        if (r.registration_no) regMap.set(r.registration_no.trim().toLowerCase(), r);
+      }
+
+      const formatCurrent = (r: DraftRowState): string => {
+        if (r.is_absent || r.result_status === 'ABSENT') return 'ABSENT';
+        if (currentSheet.config.grading_mode === 'PASS_FAIL') {
+          return r.result_status === 'PENDING' ? '—' : r.result_status;
+        }
+        return r.marks_input.trim() ? r.marks_input.trim() : '—';
+      };
+
+      const preview: MarksImportPreviewRow[] = [];
+      rows.forEach((rawRow, idx) => {
+        const rollStr = pickCell(rawRow, ['rollno', 'rollnumber', 'roll', 'rno']);
+        const regStr = pickCell(rawRow, ['registrationno', 'regno', 'boardregno']);
+        const valStr = pickCell(rawRow, [
+          'marksorstatus',
+          'marksobtained',
+          'obtainedmarks',
+          'marks',
+          'score',
+          'resultstatus',
+          'status',
+          'result',
+        ]);
+        const remarkStr = pickCell(rawRow, ['teacherremark', 'remark', 'remarks', 'note']);
+
+        if (!rollStr && !regStr && !valStr) return;
+        const student =
+          (rollStr ? rollMap.get(rollStr.toLowerCase()) : undefined) ||
+          (regStr ? regMap.get(regStr.toLowerCase()) : undefined);
+
+        if (!student) {
+          preview.push({
+            excel_row: idx + 2,
+            roll_input: rollStr || regStr || '—',
+            student_id: null,
+            student_name: 'Not in this mark sheet',
+            current_display: '—',
+            incoming_display: valStr || '—',
+            status: 'UNMATCHED',
+            message: 'Student Roll / Reg # not found on this subject sheet.',
+            patch: null,
+          });
+          return;
+        }
+
+        const currentDisp = formatCurrent(student);
+        const hasExisting = currentDisp !== '—';
+
+        if (!valStr) {
+          if (remarkStr && remarkStr !== student.teacher_remark) {
+            preview.push({
+              excel_row: idx + 2,
+              roll_input: student.roll_no,
+              student_id: student.student_id,
+              student_name: student.student_name,
+              current_display: currentDisp,
+              incoming_display: `${currentDisp} (+remark)`,
+              status: 'OVERWRITE',
+              message: 'Updates remark only.',
+              patch: { teacher_remark: remarkStr },
+            });
+          }
+          return;
+        }
+
+        const upperVal = valStr.toUpperCase();
+        if (upperVal === 'A' || upperVal === 'AB' || upperVal === 'ABS' || upperVal === 'ABSENT') {
+          const same = student.is_absent && (!remarkStr || remarkStr === student.teacher_remark);
+          preview.push({
+            excel_row: idx + 2,
+            roll_input: student.roll_no,
+            student_id: student.student_id,
+            student_name: student.student_name,
+            current_display: currentDisp,
+            incoming_display: 'ABSENT',
+            status: same ? 'UNCHANGED' : hasExisting ? 'OVERWRITE' : 'NEW',
+            message: same ? 'Matches current draft.' : 'Marks student as Absent.',
+            patch: {
+              is_absent: true,
+              marks_input: '',
+              result_status: 'ABSENT',
+              ...(remarkStr ? { teacher_remark: remarkStr } : {}),
+            },
+          });
+          return;
+        }
+
+        if (currentSheet.config.grading_mode === 'PASS_FAIL') {
+          if (upperVal === 'P' || upperVal === 'PASS' || upperVal === 'F' || upperVal === 'FAIL') {
+            const nextStatus = upperVal === 'P' || upperVal === 'PASS' ? 'PASS' : 'FAIL';
+            const same =
+              !student.is_absent &&
+              student.result_status === nextStatus &&
+              (!remarkStr || remarkStr === student.teacher_remark);
+            preview.push({
+              excel_row: idx + 2,
+              roll_input: student.roll_no,
+              student_id: student.student_id,
+              student_name: student.student_name,
+              current_display: currentDisp,
+              incoming_display: nextStatus,
+              status: same ? 'UNCHANGED' : hasExisting ? 'OVERWRITE' : 'NEW',
+              message: same ? 'Matches current draft.' : `Sets result to ${nextStatus}.`,
+              patch: {
+                is_absent: false,
+                marks_input: '',
+                result_status: nextStatus,
+                ...(remarkStr ? { teacher_remark: remarkStr } : {}),
+              },
+            });
+          } else {
+            preview.push({
+              excel_row: idx + 2,
+              roll_input: student.roll_no,
+              student_id: student.student_id,
+              student_name: student.student_name,
+              current_display: currentDisp,
+              incoming_display: valStr,
+              status: 'INVALID',
+              message: 'Expected PASS, FAIL, or ABSENT.',
+              patch: null,
+            });
+          }
+          return;
+        }
+
+        const numVal = Number(valStr);
+        if (!Number.isFinite(numVal)) {
+          preview.push({
+            excel_row: idx + 2,
+            roll_input: student.roll_no,
+            student_id: student.student_id,
+            student_name: student.student_name,
+            current_display: currentDisp,
+            incoming_display: valStr,
+            status: 'INVALID',
+            message: `"${valStr}" is not a valid number.`,
+            patch: null,
+          });
+          return;
+        }
+        if (numVal < 0 || numVal > currentSheet.config.max_marks) {
+          preview.push({
+            excel_row: idx + 2,
+            roll_input: student.roll_no,
+            student_id: student.student_id,
+            student_name: student.student_name,
+            current_display: currentDisp,
+            incoming_display: String(numVal),
+            status: 'INVALID',
+            message: `Out of range (0–${currentSheet.config.max_marks}).`,
+            patch: null,
+          });
+          return;
+        }
+
+        const cleanStr = String(Number(numVal.toFixed(2)));
+        const nextStatus = numVal >= currentSheet.config.pass_marks ? 'PASS' : 'FAIL';
+        const same =
+          !student.is_absent &&
+          student.marks_input.trim() === cleanStr &&
+          (!remarkStr || remarkStr === student.teacher_remark);
+        preview.push({
+          excel_row: idx + 2,
+          roll_input: student.roll_no,
+          student_id: student.student_id,
+          student_name: student.student_name,
+          current_display: currentDisp,
+          incoming_display: cleanStr,
+          status: same ? 'UNCHANGED' : hasExisting ? 'OVERWRITE' : 'NEW',
+          message: same ? 'Matches current draft.' : `Sets ${cleanStr} (${nextStatus}).`,
+          patch: {
+            is_absent: false,
+            marks_input: cleanStr,
+            result_status: nextStatus,
+            ...(remarkStr ? { teacher_remark: remarkStr } : {}),
+          },
+        });
+      });
+
+      return preview;
+    },
+    []
+  );
+
   const handleMarksFileUpload = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file || !sheet || sheet.submission.is_readonly) return;
@@ -641,148 +869,76 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
           setBulkReport('Could not read uploaded spreadsheet.');
           return;
         }
-        const rows = await parseSpreadsheetBuffer(buffer);
-        if (rows.length === 0) {
+        const workbook = await parseSpreadsheetWorkbook(buffer);
+        const nonEmpty = workbook.sheets.filter((s) => s.rows.length > 0);
+        if (nonEmpty.length === 0) {
           setBulkReport('Uploaded Excel/CSV file has no data rows.');
           return;
         }
-
-        const pickCell = (row: Record<string, unknown>, prefixes: string[]): string => {
-          const entries = Object.entries(row);
-          for (const prefix of prefixes) {
-            const exact = entries.find(
-              ([k]) => k.trim().toLowerCase().replace(/[^a-z0-9]/g, '') === prefix
-            );
-            if (exact) return String(exact[1] ?? '').trim();
-          }
-          for (const prefix of prefixes) {
-            const starts = entries.find(([k]) =>
-              k.trim().toLowerCase().replace(/[^a-z0-9]/g, '').startsWith(prefix)
-            );
-            if (starts) return String(starts[1] ?? '').trim();
-          }
-          return '';
-        };
-
-        const rollMap = new Map<string, DraftRowState>();
-        for (const r of draftRows) {
-          rollMap.set(r.roll_no.trim().toLowerCase(), r);
+        const initialSheet = workbook.defaultSheetName || nonEmpty[0].name;
+        const rows = workbook.sheets.find((s) => s.name === initialSheet)?.rows || [];
+        const preview = buildMarksPreviewFromRows(rows, draftRows, sheet);
+        if (preview.length === 0) {
+          setBulkReport(`Sheet "${initialSheet}" has no recognizable marks rows (check Roll No and Marks columns).`);
+          return;
         }
-
-        const updates = new Map<string, Partial<DraftRowState>>();
-        const errors: string[] = [];
-        let applied = 0;
-
-        rows.forEach((rawRow, idx) => {
-          const rollStr = pickCell(rawRow, ['rollno', 'rollnumber', 'roll']);
-          const valStr = pickCell(rawRow, [
-            'marksorstatus',
-            'marksobtained',
-            'obtainedmarks',
-            'marks',
-            'score',
-            'resultstatus',
-            'status',
-            'result',
-          ]);
-          const remarkStr = pickCell(rawRow, ['teacherremark', 'remark', 'remarks', 'note']);
-
-          if (!rollStr && !valStr) return;
-          if (!rollStr) {
-            errors.push(`Row ${idx + 2}: Missing Roll No.`);
-            return;
-          }
-          const student = rollMap.get(rollStr.toLowerCase());
-          if (!student) {
-            errors.push(`Row ${idx + 2}: Roll # "${rollStr}" is not in this sheet.`);
-            return;
-          }
-          if (!valStr) {
-            if (remarkStr) {
-              updates.set(student.student_id, { teacher_remark: remarkStr });
-              applied += 1;
-            }
-            return;
-          }
-
-          const upperVal = valStr.toUpperCase();
-          if (upperVal === 'A' || upperVal === 'AB' || upperVal === 'ABS' || upperVal === 'ABSENT') {
-            updates.set(student.student_id, {
-              is_absent: true,
-              marks_input: '',
-              result_status: 'ABSENT',
-              ...(remarkStr ? { teacher_remark: remarkStr } : {}),
-            });
-            applied += 1;
-            return;
-          }
-
-          if (sheet.config.grading_mode === 'PASS_FAIL') {
-            if (upperVal === 'P' || upperVal === 'PASS') {
-              updates.set(student.student_id, {
-                is_absent: false,
-                marks_input: '',
-                result_status: 'PASS',
-                ...(remarkStr ? { teacher_remark: remarkStr } : {}),
-              });
-              applied += 1;
-            } else if (upperVal === 'F' || upperVal === 'FAIL') {
-              updates.set(student.student_id, {
-                is_absent: false,
-                marks_input: '',
-                result_status: 'FAIL',
-                ...(remarkStr ? { teacher_remark: remarkStr } : {}),
-              });
-              applied += 1;
-            } else {
-              errors.push(`Row ${idx + 2}: Expected PASS, FAIL, or ABSENT for Roll #${student.roll_no}.`);
-            }
-            return;
-          }
-
-          const numVal = Number(valStr);
-          if (!Number.isFinite(numVal)) {
-            errors.push(`Row ${idx + 2}: "${valStr}" is not a valid number for Roll #${student.roll_no}.`);
-            return;
-          }
-          if (numVal < 0 || numVal > sheet.config.max_marks) {
-            errors.push(
-              `Row ${idx + 2}: Marks ${numVal} out of range (0–${sheet.config.max_marks}) for Roll #${student.roll_no}.`
-            );
-            return;
-          }
-          updates.set(student.student_id, {
-            is_absent: false,
-            marks_input: String(Number(numVal.toFixed(2))),
-            result_status: numVal >= sheet.config.pass_marks ? 'PASS' : 'FAIL',
-            ...(remarkStr ? { teacher_remark: remarkStr } : {}),
-          });
-          applied += 1;
-        });
-
-        if (updates.size > 0) {
-          setDirty(true);
-          setDraftRows((prev) =>
-            prev.map((row) => (updates.has(row.student_id) ? { ...row, ...updates.get(row.student_id)! } : row))
-          );
-        }
-
-        if (errors.length === 0) {
-          setBulkOpen(false);
-          setSheetNotice(`Imported marks from ${file.name} for ${applied} student(s). Review and Save Draft.`);
-        } else {
-          setBulkReport(
-            `Imported ${applied} row(s) from ${file.name} with ${errors.length} issue(s): ${errors
-              .slice(0, 3)
-              .join(' | ')}`
-          );
-        }
+        setMarksWorkbook(workbook);
+        setMarksSheetName(initialSheet);
+        setMarksFileName(file.name);
+        setMarksPreviewRows(preview);
+        setBulkOpen(true);
       } catch (err) {
         setBulkReport(err instanceof Error ? err.message : 'Unable to parse uploaded Excel/CSV marks file.');
       }
     };
     reader.readAsArrayBuffer(file);
     e.target.value = '';
+  };
+
+  const handleMarksSheetSwitch = (nextSheetName: string) => {
+    if (!marksWorkbook || !sheet) return;
+    setMarksSheetName(nextSheetName);
+    const rows = marksWorkbook.sheets.find((s) => s.name === nextSheetName)?.rows || [];
+    setMarksPreviewRows(buildMarksPreviewFromRows(rows, draftRows, sheet));
+  };
+
+  const marksPreviewCounts = useMemo(() => {
+    const counts = { newCount: 0, overwrite: 0, unchanged: 0, invalid: 0, unmatched: 0, applicable: 0 };
+    if (!marksPreviewRows) return counts;
+    for (const r of marksPreviewRows) {
+      if (r.status === 'NEW') counts.newCount += 1;
+      else if (r.status === 'OVERWRITE') counts.overwrite += 1;
+      else if (r.status === 'UNCHANGED') counts.unchanged += 1;
+      else if (r.status === 'INVALID') counts.invalid += 1;
+      else if (r.status === 'UNMATCHED') counts.unmatched += 1;
+    }
+    counts.applicable = counts.newCount + (marksOverwriteExisting ? counts.overwrite : 0);
+    return counts;
+  }, [marksPreviewRows, marksOverwriteExisting]);
+
+  const handleApplyMarksPreview = () => {
+    if (!marksPreviewRows || !sheet || sheet.submission.is_readonly) return;
+    const updates = new Map<string, Partial<DraftRowState>>();
+    for (const r of marksPreviewRows) {
+      if (!r.student_id || !r.patch) continue;
+      if (r.status === 'NEW' || (marksOverwriteExisting && r.status === 'OVERWRITE')) {
+        updates.set(r.student_id, r.patch);
+      }
+    }
+    if (updates.size > 0) {
+      setDirty(true);
+      setDraftRows((prev) =>
+        prev.map((row) => (updates.has(row.student_id) ? { ...row, ...updates.get(row.student_id)! } : row))
+      );
+      setSheetNotice(
+        `Applied ${updates.size} row(s) from ${marksFileName || 'spreadsheet'} to your draft. Review and click Save Draft to persist.`
+      );
+    }
+    setMarksPreviewRows(null);
+    setMarksWorkbook(null);
+    setMarksSheetName('');
+    setBulkReport(null);
+    setBulkOpen(false);
   };
 
   const filteredActiveSheets = useMemo(() => {
@@ -1692,6 +1848,137 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
                       </button>
                     </div>
                   </div>
+                  {marksPreviewRows ? (
+                    <div className="rounded-lg border border-slate-300 bg-white p-3.5 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <p className="text-xs font-semibold text-slate-900">
+                            Import Preview: {marksFileName} ({marksPreviewRows.length} rows)
+                          </p>
+                          <p className="text-[11px] text-slate-500 mt-0.5">
+                            Nothing is saved to the server until you apply and click Save Draft / Submit.
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          {marksWorkbook && marksWorkbook.sheets.filter((s) => s.rows.length > 0).length > 1 ? (
+                            <select
+                              aria-label="Select Excel worksheet"
+                              value={marksSheetName}
+                              onChange={(e) => handleMarksSheetSwitch(e.target.value)}
+                              className="min-h-[32px] px-2 py-1 text-xs border border-slate-300 rounded-md bg-white"
+                            >
+                              {marksWorkbook.sheets
+                                .filter((s) => s.rows.length > 0)
+                                .map((s) => (
+                                  <option key={s.name} value={s.name}>
+                                    Sheet: {s.name} ({s.rows.length})
+                                  </option>
+                                ))}
+                            </select>
+                          ) : null}
+                          <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-700 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={marksOverwriteExisting}
+                              onChange={(e) => setMarksOverwriteExisting(e.target.checked)}
+                              className="h-3.5 w-3.5 accent-[#0F294A]"
+                            />
+                            Overwrite existing marks ({marksPreviewCounts.overwrite})
+                          </label>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap gap-2 text-[11px] font-mono">
+                        <span className="px-2 py-0.5 rounded border border-emerald-200 bg-emerald-50 text-emerald-800">
+                          New: {marksPreviewCounts.newCount}
+                        </span>
+                        <span className="px-2 py-0.5 rounded border border-sky-200 bg-sky-50 text-sky-800">
+                          Overwrite: {marksPreviewCounts.overwrite}
+                        </span>
+                        <span className="px-2 py-0.5 rounded border border-slate-200 bg-slate-50 text-slate-600">
+                          Unchanged: {marksPreviewCounts.unchanged}
+                        </span>
+                        {marksPreviewCounts.invalid > 0 ? (
+                          <span className="px-2 py-0.5 rounded border border-red-200 bg-red-50 text-red-800">
+                            Invalid: {marksPreviewCounts.invalid}
+                          </span>
+                        ) : null}
+                        {marksPreviewCounts.unmatched > 0 ? (
+                          <span className="px-2 py-0.5 rounded border border-amber-200 bg-amber-50 text-amber-800">
+                            Unmatched: {marksPreviewCounts.unmatched}
+                          </span>
+                        ) : null}
+                      </div>
+
+                      <div className="overflow-x-auto max-h-56 overflow-y-auto border border-slate-200 rounded-md">
+                        <table className="w-full text-left border-collapse text-xs">
+                          <thead className="sticky top-0 bg-slate-100 text-[11px] text-slate-600">
+                            <tr>
+                              <th className="py-1.5 px-2.5 font-semibold">Row</th>
+                              <th className="py-1.5 px-2.5 font-semibold">Roll #</th>
+                              <th className="py-1.5 px-2.5 font-semibold">Student</th>
+                              <th className="py-1.5 px-2.5 font-semibold">Current → New</th>
+                              <th className="py-1.5 px-2.5 font-semibold">Status</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {marksPreviewRows.slice(0, 150).map((pr, i) => (
+                              <tr key={`${pr.excel_row}-${i}`}>
+                                <td className="py-1.5 px-2.5 font-mono text-slate-400">{pr.excel_row}</td>
+                                <td className="py-1.5 px-2.5 font-mono text-slate-800">{pr.roll_input}</td>
+                                <td className="py-1.5 px-2.5 text-slate-700">{pr.student_name}</td>
+                                <td className="py-1.5 px-2.5 font-mono text-slate-800">
+                                  {pr.current_display} → <span className="font-semibold">{pr.incoming_display}</span>
+                                </td>
+                                <td className="py-1.5 px-2.5">
+                                  <span
+                                    className={
+                                      pr.status === 'NEW'
+                                        ? 'text-[#15803D] font-semibold'
+                                        : pr.status === 'OVERWRITE'
+                                          ? 'text-sky-700 font-semibold'
+                                          : pr.status === 'INVALID'
+                                            ? 'text-red-700 font-semibold'
+                                            : pr.status === 'UNMATCHED'
+                                              ? 'text-amber-700 font-semibold'
+                                              : 'text-slate-400'
+                                    }
+                                    title={pr.message}
+                                  >
+                                    {pr.status}
+                                  </span>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+
+                      <div className="flex items-center justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMarksPreviewRows(null);
+                            setMarksWorkbook(null);
+                            setMarksSheetName('');
+                          }}
+                          className="min-h-[34px] px-3 py-1 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                        >
+                          Cancel Preview
+                        </button>
+                        <button
+                          type="button"
+                          disabled={marksPreviewCounts.applicable === 0}
+                          onClick={handleApplyMarksPreview}
+                          className="min-h-[34px] inline-flex items-center gap-1.5 px-4 py-1 rounded-lg bg-[#15803D] text-xs font-semibold text-white hover:bg-[#166534] disabled:opacity-50"
+                        >
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                          Apply {marksPreviewCounts.applicable} Row(s) to Draft
+                        </button>
+                      </div>
+                    </div>
+                  ) : null}
+
                   <textarea
                     rows={4}
                     value={bulkText}

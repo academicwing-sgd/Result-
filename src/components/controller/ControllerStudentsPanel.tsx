@@ -42,7 +42,15 @@ import {
   type GeneratedPdfDownload,
   type ParsedSpreadsheetWorkbook,
 } from '../../services/reportExport';
+import {
+  ACADEMIC_SCHEME_EVENT,
+  createEmptyAcademicScheme,
+  readCachedAcademicScheme,
+  resolveSchemeForClass,
+  writeCachedAcademicScheme,
+} from '../../utils/academicScheme';
 import type {
+  AcademicSchemeState,
   AuthUser,
   ClassRecord,
   ExaminationRecord,
@@ -65,6 +73,8 @@ interface PreviewImportRow extends StudentImportRowInput {
   admission_year: string;
   raw_class_code: string;
   unmatched_subjects: string[];
+  had_empty_subjects?: boolean;
+  subjects_auto_filled?: boolean;
 }
 
 const IMPORT_BATCH_SIZE = 60;
@@ -116,6 +126,11 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
   const [previewStatusFilter, setPreviewStatusFilter] = useState<'ALL' | 'VALID' | 'UPDATE' | 'DUPLICATE' | 'INVALID'>('ALL');
   const [previewPage, setPreviewPage] = useState(1);
   const [bulkMapSelections, setBulkMapSelections] = useState<Record<string, string>>({});
+  const [autoFillSchemeSubjects, setAutoFillSchemeSubjects] = useState(true);
+  const [showAllStudentSubjects, setShowAllStudentSubjects] = useState(false);
+  const [scheme, setScheme] = useState<AcademicSchemeState>(
+    () => readCachedAcademicScheme() || createEmptyAcademicScheme()
+  );
   const [duplicateMode, setDuplicateMode] = useState<'SKIP' | 'UPDATE'>('SKIP');
   const [importing, setImporting] = useState(false);
   const [importProgress, setImportProgress] = useState<{
@@ -167,6 +182,14 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
       setSubjects(subList);
       setImportLogs(logList);
       setExams(examList);
+      try {
+        const fetchedScheme = await apiClient.getAcademicScheme();
+        setScheme(fetchedScheme);
+        writeCachedAcademicScheme(fetchedScheme);
+      } catch {
+        const cached = readCachedAcademicScheme();
+        if (cached) setScheme(cached);
+      }
       if (!selectedSlipExamId && examList.length > 0) {
         const activeExam = examList.find((ex) => ex.status === 'ACTIVE') || examList[0];
         setSelectedSlipExamId(activeExam.exam_id);
@@ -227,7 +250,15 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
       }
     };
     window.addEventListener(OFFERED_CLASSES_EVENT, onClassChange);
-    return () => window.removeEventListener(OFFERED_CLASSES_EVENT, onClassChange);
+    const onSchemeEvent = (evt: Event) => {
+      const next = (evt as CustomEvent<AcademicSchemeState>).detail;
+      if (next && typeof next === 'object') setScheme(next);
+    };
+    window.addEventListener(ACADEMIC_SCHEME_EVENT, onSchemeEvent);
+    return () => {
+      window.removeEventListener(OFFERED_CLASSES_EVENT, onClassChange);
+      window.removeEventListener(ACADEMIC_SCHEME_EVENT, onSchemeEvent);
+    };
   }, [currentUser.college_id]);
 
   const studentCountByClassId = useMemo(() => {
@@ -281,6 +312,33 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
       studentForm.enrolled_subject_ids
     );
   }, [subjects, offeredSubjectIds, studentForm.enrolled_subject_ids]);
+
+  const selectedStudentClassScheme = useMemo(() => {
+    if (!studentForm.class_id) return null;
+    const cls = classes.find((c) => c.class_id === studentForm.class_id) || null;
+    return resolveSchemeForClass(scheme, cls, subjects);
+  }, [scheme, studentForm.class_id, classes, subjects]);
+
+  const studentModalSubjectChecklist = useMemo(() => {
+    if (
+      showAllStudentSubjects ||
+      !selectedStudentClassScheme ||
+      !selectedStudentClassScheme.hasConfiguredSubjects
+    ) {
+      return selectableStudentSubjects;
+    }
+    const allowed = new Set([
+      ...selectedStudentClassScheme.subjectIds,
+      ...studentForm.enrolled_subject_ids,
+    ]);
+    const filtered = selectableStudentSubjects.filter((s) => allowed.has(s.subject_id));
+    return filtered.length > 0 ? filtered : selectableStudentSubjects;
+  }, [
+    selectableStudentSubjects,
+    showAllStudentSubjects,
+    selectedStudentClassScheme,
+    studentForm.enrolled_subject_ids,
+  ]);
 
   const filteredStudents = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -506,17 +564,55 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
     );
   }
 
+  function getAutoFilledSubjects(
+    classId: string,
+    enabled: boolean
+  ): { ids: string[]; filled: boolean } {
+    if (!enabled || !classId) return { ids: [], filled: false };
+    const cls = classById.get(classId);
+    const resolved = resolveSchemeForClass(scheme, cls, subjects);
+    if (resolved?.hasConfiguredSubjects) {
+      return { ids: resolved.subjectIds, filled: true };
+    }
+    return { ids: [], filled: false };
+  }
+
   function handleImportPartChange(nextPart: 'AUTO' | '1' | '2') {
     setImportPartLevel(nextPart);
     setBulkMapSelections({});
     setPreviewRows((prev) => {
       if (!prev) return prev;
-      return prev.map((r) => ({
-        ...r,
-        class_id: resolveClassId(r.raw_class_code, nextPart),
-      }));
+      return prev.map((r) => {
+        const nextClassId = resolveClassId(r.raw_class_code, nextPart);
+        if (r.had_empty_subjects) {
+          const auto = getAutoFilledSubjects(nextClassId, autoFillSchemeSubjects);
+          return {
+            ...r,
+            class_id: nextClassId,
+            enrolled_subject_ids: auto.ids,
+            subjects_auto_filled: auto.filled,
+          };
+        }
+        return { ...r, class_id: nextClassId };
+      });
     });
     setPreviewPage(1);
+  }
+
+  function handleToggleAutoFillScheme(enabled: boolean) {
+    setAutoFillSchemeSubjects(enabled);
+    setPreviewRows((prev) => {
+      if (!prev) return prev;
+      return prev.map((r) => {
+        if (!r.had_empty_subjects) return r;
+        const auto = getAutoFilledSubjects(r.class_id, enabled);
+        return {
+          ...r,
+          enrolled_subject_ids: auto.ids,
+          subjects_auto_filled: auto.filled,
+        };
+      });
+    });
   }
 
   function toggleStudentSelection(studentId: string) {
@@ -671,19 +767,27 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
         continue;
       }
 
+      const resolvedClassId = resolveClassId(rawClassCode);
       const resolvedSubjects = resolveSubjectTokens(rawSubjects);
+      const hadEmptySubjects = !rawSubjects.trim();
+      const autoSub =
+        hadEmptySubjects && autoFillSchemeSubjects
+          ? getAutoFilledSubjects(resolvedClassId, true)
+          : { ids: [] as string[], filled: false };
       mapped.push({
         row_index: mapped.length + 1,
         roll_no: rollNo,
         registration_no: regNo,
         student_name: studentName,
         father_name: fatherName,
-        class_id: resolveClassId(rawClassCode),
+        class_id: resolvedClassId,
         raw_class_code: rawClassCode,
         section_name: sectionName,
-        enrolled_subject_ids: resolvedSubjects.ids,
+        enrolled_subject_ids: hadEmptySubjects ? autoSub.ids : resolvedSubjects.ids,
         unmatched_subjects: resolvedSubjects.unmatched,
         admission_year: admissionYear,
+        had_empty_subjects: hadEmptySubjects,
+        subjects_auto_filled: autoSub.filled,
       });
     }
 
@@ -759,11 +863,21 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
     setPreviewRows((prev) => {
       if (!prev) return prev;
       const target = rawCode.trim().toLowerCase();
-      return prev.map((r) =>
-        (!r.class_id || !classById.has(r.class_id)) && r.raw_class_code.trim().toLowerCase() === target
-          ? { ...r, class_id: targetClassId }
-          : r
-      );
+      return prev.map((r) => {
+        if ((!r.class_id || !classById.has(r.class_id)) && r.raw_class_code.trim().toLowerCase() === target) {
+          if (r.had_empty_subjects) {
+            const auto = getAutoFilledSubjects(targetClassId, autoFillSchemeSubjects);
+            return {
+              ...r,
+              class_id: targetClassId,
+              enrolled_subject_ids: auto.ids,
+              subjects_auto_filled: auto.filled,
+            };
+          }
+          return { ...r, class_id: targetClassId };
+        }
+        return r;
+      });
     });
   }
 
@@ -1274,6 +1388,25 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
                   </div>
                 ))}
               </div>
+            </div>
+          ) : null}
+
+          {previewRows && previewRows.some((r) => r.had_empty_subjects) ? (
+            <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-950">
+              <label className="inline-flex items-center gap-2 font-medium cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={autoFillSchemeSubjects}
+                  onChange={(e) => handleToggleAutoFillScheme(e.target.checked)}
+                  className="h-4 w-4 accent-[#15803D]"
+                />
+                <span>
+                  Auto-fill empty &ldquo;Enrolled Subjects&rdquo; from the Part-I / Part-II scheme
+                </span>
+              </label>
+              <span className="font-mono text-[11px] text-[#15803D] font-semibold">
+                {previewRows.filter((r) => r.subjects_auto_filled).length} row(s) auto-filled
+              </span>
             </div>
           ) : null}
 
@@ -1917,11 +2050,48 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">
-                  Enrolled Subjects (Optional Override)
-                </label>
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                  <label className="block text-xs font-medium text-slate-700">
+                    Enrolled Subjects (Optional Override)
+                  </label>
+                  {selectedStudentClassScheme?.hasConfiguredSubjects ? (
+                    <div className="flex flex-wrap items-center gap-2.5 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setStudentForm((p) => ({
+                            ...p,
+                            enrolled_subject_ids: Array.from(
+                              new Set([
+                                ...p.enrolled_subject_ids,
+                                ...selectedStudentClassScheme.subjectIds,
+                              ])
+                            ),
+                          }))
+                        }
+                        className="font-semibold text-[#15803D] hover:underline"
+                      >
+                        Select Scheme ({selectedStudentClassScheme.subjectIds.length})
+                      </button>
+                      <label className="inline-flex items-center gap-1 text-slate-600 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={showAllStudentSubjects}
+                          onChange={(e) => setShowAllStudentSubjects(e.target.checked)}
+                          className="h-3.5 w-3.5 accent-[#0F294A]"
+                        />
+                        Show all ({selectableStudentSubjects.length})
+                      </label>
+                    </div>
+                  ) : null}
+                </div>
+                {selectedStudentClassScheme?.hasConfiguredSubjects && !showAllStudentSubjects ? (
+                  <p className="mb-1.5 text-[11px] text-[#15803D]">
+                    Showing <span className="font-semibold">{selectedStudentClassScheme.label}</span> scheme subjects. Toggle &ldquo;Show all&rdquo; to enroll additional electives.
+                  </p>
+                ) : null}
                 <div className="max-h-36 overflow-y-auto border border-slate-200 rounded-lg p-2.5 grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                  {selectableStudentSubjects.map((sub) => {
+                  {studentModalSubjectChecklist.map((sub) => {
                     const checked = studentForm.enrolled_subject_ids.includes(sub.subject_id);
                     return (
                       <label key={sub.subject_id} className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">

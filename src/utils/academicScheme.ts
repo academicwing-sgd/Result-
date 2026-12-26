@@ -404,3 +404,67 @@ export function formatLockTimestamp(iso: string | null | undefined): string {
     return iso;
   }
 }
+
+export interface ResolvedClassSchemeInfo {
+  group: AcademicSchemeGroup | null;
+  yearLevel: AcademicYearLevel;
+  streamKey: AcademicSchemeStreamKey;
+  label: string;
+  subjectIds: string[];
+  hasConfiguredSubjects: boolean;
+}
+
+/**
+ * Resolves the Part-I / Part-II scheme group and mapped subject IDs for a given ClassRecord.
+ * Checks explicit `class_ids` links in the saved scheme first, then falls back to
+ * `classifyClassToSchemeStream(cls)` + `year_level`. When no scheme has been saved yet,
+ * falls back to suggested subjects for that (year, stream) so workflows still benefit right away.
+ */
+export function resolveSchemeForClass(
+  scheme: AcademicSchemeState | null | undefined,
+  cls: ClassRecord | null | undefined,
+  subjects: SubjectRecord[]
+): ResolvedClassSchemeInfo | null {
+  if (!cls) return null;
+  const yearLevel: AcademicYearLevel = cls.year_level === 2 ? 2 : 1;
+  const groups = scheme?.groups || {};
+  const hasSavedGroups = Object.keys(groups).length > 0;
+
+  let matchedGroup: AcademicSchemeGroup | null = null;
+  for (const grp of Object.values(groups)) {
+    if (grp.year_level === yearLevel && Array.isArray(grp.class_ids) && grp.class_ids.includes(cls.class_id)) {
+      matchedGroup = grp;
+      break;
+    }
+  }
+
+  const streamKey: AcademicSchemeStreamKey = matchedGroup
+    ? matchedGroup.stream_key
+    : classifyClassToSchemeStream(cls);
+
+  if (!matchedGroup && hasSavedGroups) {
+    const candidate = groups[makeSchemeGroupKey(yearLevel, streamKey)];
+    if (candidate) matchedGroup = candidate;
+  }
+
+  const meta = getSchemeStreamMeta(streamKey);
+  const yearLabel = yearLevel === 2 ? 'Part-II' : 'Part-I';
+  const validSubjectIds = new Set(subjects.map((s) => s.subject_id));
+
+  let subjectIds: string[] = [];
+  if (matchedGroup && Array.isArray(matchedGroup.subject_ids) && matchedGroup.subject_ids.length > 0) {
+    subjectIds = matchedGroup.subject_ids.filter((id) => validSubjectIds.has(id));
+  } else if (!hasSavedGroups && streamKey !== 'OTHER') {
+    subjectIds = suggestSubjectsForGroup(subjects, yearLevel, streamKey);
+  }
+
+  return {
+    group: matchedGroup,
+    yearLevel,
+    streamKey,
+    label: `${yearLabel} · ${matchedGroup?.label || meta.label}`,
+    subjectIds: Array.from(new Set(subjectIds)),
+    hasConfiguredSubjects: subjectIds.length > 0,
+  };
+}
+
