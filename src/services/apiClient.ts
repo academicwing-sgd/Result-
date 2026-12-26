@@ -49,6 +49,8 @@ import type {
   PublicResultMetaResponse,
   PublicStudentResultLookupResponse,
   StudentProgressComparisonResponse,
+  StudentBulkDeleteResult,
+  StudentDeleteResult,
   StudentPromoteResult,
   TeacherBulkImportResult,
   TeacherBulkImportRowInput,
@@ -1160,6 +1162,26 @@ export const apiClient = {
     return requestJson(`/api/controller/students/${encodeURIComponent(studentId)}/status`, {
       method: 'PATCH',
       body: JSON.stringify({ is_active: isActive }),
+    });
+  },
+
+  deleteCollegeStudent(studentId: string): Promise<StudentDeleteResult> {
+    return requestJson<StudentDeleteResult>(`/api/controller/students/${encodeURIComponent(studentId)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  bulkDeleteCollegeStudents(payload: {
+    mode: 'SELECTED' | 'ALL';
+    student_ids?: string[];
+    class_id?: string;
+    class_ids?: string[];
+    include_inactive?: boolean;
+    college_id?: string;
+  }): Promise<StudentBulkDeleteResult> {
+    return requestJson<StudentBulkDeleteResult>('/api/controller/students/delete-bulk', {
+      method: 'POST',
+      body: JSON.stringify(payload),
     });
   },
 

@@ -1401,6 +1401,31 @@ export async function createApp(options: { attachFrontend?: boolean } = {}) {
     }
   });
 
+  app.post('/api/controller/students/delete-bulk', authenticateRequest(), controllerRoles, controllerCollegeGuard, async (req: AuthedRequest, res: Response) => {
+    try {
+      const data = await dispatchAction('controller.students.deleteBulk', req.body || {}, extractBearerToken(req), hashIpAddress(req));
+      res.json({ ok: true, data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to delete students';
+      res.status(mapErrorStatus(msg)).json({ ok: false, error: msg });
+    }
+  });
+
+  app.delete('/api/controller/students/:studentId', authenticateRequest(), controllerRoles, async (req: AuthedRequest, res: Response) => {
+    try {
+      const data = await dispatchAction(
+        'controller.students.delete',
+        { student_id: req.params.studentId },
+        extractBearerToken(req),
+        hashIpAddress(req)
+      );
+      res.json({ ok: true, data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to delete student';
+      res.status(mapErrorStatus(msg)).json({ ok: false, error: msg });
+    }
+  });
+
   app.post('/api/controller/students/promote', authenticateRequest(), controllerRoles, controllerCollegeGuard, async (req: AuthedRequest, res: Response) => {
     try {
       const data = await dispatchAction('controller.students.promote', req.body || {}, extractBearerToken(req), hashIpAddress(req));

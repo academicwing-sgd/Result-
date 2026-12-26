@@ -210,6 +210,12 @@ function doPost(e) {
       case 'controller.students.setStatus':
         result = ControllerService.setStudentStatus(token, payload, ipHash);
         break;
+      case 'controller.students.delete':
+        result = ControllerService.deleteStudent(token, payload, ipHash);
+        break;
+      case 'controller.students.deleteBulk':
+        result = ControllerService.deleteStudentsBulk(token, payload, ipHash);
+        break;
       case 'controller.students.import':
         result = ControllerService.importStudents(token, payload, ipHash);
         break;

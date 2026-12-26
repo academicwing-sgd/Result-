@@ -597,6 +597,175 @@ const ControllerService = {
     return { student_id: studentId, is_active: active };
   },
 
+  deleteStudent: function (token, payload, ipHash) {
+    const auth = Security.requireSession(token, ['COLLEGE_CONTROLLER', 'SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON']);
+    const p = payload || {};
+    const studentId = String(p.student_id || '').trim();
+    if (!studentId) throw new Error('VALIDATION: Student ID is required.');
+
+    return SheetRepository.withLock(function () {
+      SheetRepository.prefetch(['Students', 'Result_Entries', 'Student_Exam_Registrations']);
+      const existing = SheetRepository.readAll('Students').find(function (s) {
+        return String(s.student_id) === studentId;
+      });
+      if (!existing) throw new Error('NOT_FOUND: Student record not found.');
+
+      const studentCollegeId = String(existing.college_id || '');
+      Security.enforceCollegeScope(auth.user, studentCollegeId);
+
+      const resultsCount = SheetRepository.readAll('Result_Entries').filter(function (r) {
+        return String(r.student_id || '') === studentId;
+      }).length;
+      if (resultsCount > 0) {
+        throw new Error(
+          'CONFLICT: This student has ' + resultsCount + ' saved exam mark(s) on record and cannot be permanently deleted to protect submitted results and DMCs. Use Deactivate instead.'
+        );
+      }
+
+      const removedRegs = SheetRepository.readAll('Student_Exam_Registrations').filter(function (r) {
+        return String(r.student_id || '') === studentId && String(r.college_id || '') === studentCollegeId;
+      }).length;
+      if (removedRegs > 0) {
+        SheetRepository.replaceWhere('Student_Exam_Registrations', function (r) {
+          return String(r.student_id || '') === studentId && String(r.college_id || '') === studentCollegeId;
+        }, []);
+      }
+
+      SheetRepository.replaceWhere('Students', function (s) {
+        return String(s.student_id || '') === studentId && String(s.college_id || '') === studentCollegeId;
+      }, []);
+
+      const summary = {
+        deleted: true,
+        student_id: studentId,
+        roll_no: String(existing.roll_no || ''),
+        student_name: String(existing.student_name || ''),
+        removed_registrations_count: removedRegs
+      };
+      AuditNotificationService.log(
+        auth.user,
+        'STUDENT_DELETED',
+        'Students',
+        studentId,
+        'Deleted student ' + summary.student_name + ' (' + summary.roll_no + ')',
+        { college_id: studentCollegeId },
+        ipHash
+      );
+      return summary;
+    });
+  },
+
+  deleteStudentsBulk: function (token, payload, ipHash) {
+    const auth = Security.requireSession(token, ['COLLEGE_CONTROLLER', 'SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON']);
+    const p = payload || {};
+    const collegeId = Security.enforceCollegeScope(auth.user, p.college_id);
+    if (!collegeId) throw new Error('VALIDATION: College ID is required.');
+    const mode = String(p.mode || 'SELECTED').toUpperCase();
+    if (mode !== 'SELECTED' && mode !== 'ALL') {
+      throw new Error('VALIDATION: Invalid delete mode.');
+    }
+    const requestedIds = Array.isArray(p.student_ids)
+      ? p.student_ids.map(function (id) { return String(id || '').trim(); }).filter(Boolean)
+      : [];
+    if (mode === 'SELECTED' && requestedIds.length === 0) {
+      throw new Error('VALIDATION: Select at least one student to delete.');
+    }
+    const requestedIdMap = {};
+    requestedIds.forEach(function (id) { requestedIdMap[id] = true; });
+
+    const classIds = Array.isArray(p.class_ids)
+      ? p.class_ids.map(function (id) { return String(id || '').trim(); }).filter(Boolean)
+      : (p.class_id ? [String(p.class_id).trim()] : []);
+    const classIdMap = {};
+    classIds.forEach(function (id) { classIdMap[id] = true; });
+    const hasClassFilter = classIds.length > 0;
+    const includeInactive = p.include_inactive !== false;
+
+    return SheetRepository.withLock(function () {
+      SheetRepository.prefetch(['Students', 'Result_Entries', 'Student_Exam_Registrations']);
+      const collegeStudents = SheetRepository.readAll('Students').filter(function (s) {
+        return String(s.college_id || '') === String(collegeId);
+      });
+      const targeted = collegeStudents.filter(function (s) {
+        if (mode === 'SELECTED') {
+          return Boolean(requestedIdMap[String(s.student_id || '')]);
+        }
+        if (hasClassFilter && !classIdMap[String(s.class_id || '')]) return false;
+        if (!includeInactive && !SheetRepository.isTrue(s.is_active)) return false;
+        return true;
+      });
+
+      if (targeted.length === 0) {
+        return {
+          mode: mode,
+          total_targeted: 0,
+          deleted_count: 0,
+          skipped_with_results_count: 0,
+          skipped_roll_nos: [],
+          removed_registrations_count: 0
+        };
+      }
+
+      const studentsWithMarks = {};
+      SheetRepository.readAll('Result_Entries').forEach(function (r) {
+        if (String(r.college_id || '') === String(collegeId) || r.student_id) {
+          studentsWithMarks[String(r.student_id || '')] = true;
+        }
+      });
+
+      const deleteIdMap = {};
+      const skippedRollNos = [];
+      let deletedCount = 0;
+      let skippedCount = 0;
+      targeted.forEach(function (s) {
+        const sid = String(s.student_id || '');
+        if (studentsWithMarks[sid]) {
+          skippedCount += 1;
+          if (skippedRollNos.length < 25) {
+            skippedRollNos.push(String(s.roll_no || sid));
+          }
+        } else {
+          deleteIdMap[sid] = true;
+          deletedCount += 1;
+        }
+      });
+
+      let removedRegs = 0;
+      if (deletedCount > 0) {
+        removedRegs = SheetRepository.readAll('Student_Exam_Registrations').filter(function (r) {
+          return String(r.college_id || '') === String(collegeId) && Boolean(deleteIdMap[String(r.student_id || '')]);
+        }).length;
+        if (removedRegs > 0) {
+          SheetRepository.replaceWhere('Student_Exam_Registrations', function (r) {
+            return String(r.college_id || '') === String(collegeId) && Boolean(deleteIdMap[String(r.student_id || '')]);
+          }, []);
+        }
+        SheetRepository.replaceWhere('Students', function (s) {
+          return String(s.college_id || '') === String(collegeId) && Boolean(deleteIdMap[String(s.student_id || '')]);
+        }, []);
+      }
+
+      const result = {
+        mode: mode,
+        total_targeted: targeted.length,
+        deleted_count: deletedCount,
+        skipped_with_results_count: skippedCount,
+        skipped_roll_nos: skippedRollNos,
+        removed_registrations_count: removedRegs
+      };
+      AuditNotificationService.log(
+        auth.user,
+        'STUDENTS_BULK_DELETED',
+        'Students',
+        String(collegeId),
+        'Bulk deleted ' + deletedCount + ' student(s) (mode: ' + mode + ', skipped with marks: ' + skippedCount + ')',
+        { college_id: String(collegeId), mode: mode, deleted_count: deletedCount, skipped_with_results_count: skippedCount },
+        ipHash
+      );
+      return result;
+    });
+  },
+
   importStudents: function (token, payload, ipHash) {
     const auth = Security.requireSession(token, ['COLLEGE_CONTROLLER', 'SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON']);
     const collegeId = Security.enforceCollegeScope(auth.user, payload && payload.college_id);

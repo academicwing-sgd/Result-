@@ -1583,6 +1583,23 @@ export interface StudentPromoteResult {
   skipped_conflicts: Array<{ roll_no: string; student_name: string; reason: string }>;
 }
 
+export interface StudentDeleteResult {
+  deleted: boolean;
+  student_id: string;
+  roll_no: string;
+  student_name: string;
+  removed_registrations_count: number;
+}
+
+export interface StudentBulkDeleteResult {
+  mode: 'SELECTED' | 'ALL';
+  total_targeted: number;
+  deleted_count: number;
+  skipped_with_results_count: number;
+  skipped_roll_nos: string[];
+  removed_registrations_count: number;
+}
+
 // Teacher Bulk Import
 export interface TeacherBulkImportRowInput {
   username: string;

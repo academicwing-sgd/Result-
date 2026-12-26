@@ -44,6 +44,7 @@ const STATIC_ROUTE_ACTION_MAP: Record<string, string> = {
   'GET /api/controller/students': 'controller.students.list',
   'POST /api/controller/students': 'controller.students.create',
   'POST /api/controller/students/import': 'controller.students.import',
+  'POST /api/controller/students/delete-bulk': 'controller.students.deleteBulk',
   'GET /api/controller/imports': 'controller.imports.list',
   'GET /api/controller/monitoring': 'controller.monitoring.list',
   'GET /api/controller/consolidation': 'controller.consolidation.get',
@@ -276,6 +277,9 @@ export default {
         bodyPayload.assignment_id = ctrlAssignStatusMatch[1];
       } else if (request.method === 'PUT' && ctrlStudentUpdateMatch) {
         action = 'controller.students.update';
+        bodyPayload.student_id = ctrlStudentUpdateMatch[1];
+      } else if (request.method === 'DELETE' && ctrlStudentUpdateMatch) {
+        action = 'controller.students.delete';
         bodyPayload.student_id = ctrlStudentUpdateMatch[1];
       } else if (request.method === 'PATCH' && ctrlStudentStatusMatch) {
         action = 'controller.students.setStatus';

@@ -4955,6 +4955,175 @@ export function handleLocalSqliteAction(
       return { student_id: studentId, is_active: isActive };
     }
 
+    case 'controller.students.delete': {
+      const auth = requireSession(db, token, ['COLLEGE_CONTROLLER', 'SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON']);
+      const studentId = String(payload.student_id || '').trim();
+      if (!studentId) throw new Error('VALIDATION: Student ID is required.');
+
+      const existing = db.prepare('SELECT * FROM Students WHERE student_id = ?').get(studentId) as
+        | Record<string, unknown>
+        | undefined;
+      if (!existing) throw new Error('NOT_FOUND: Student record not found.');
+
+      const studentCollegeId = String(existing.college_id || '');
+      enforceCollegeScope(auth.sanitized, studentCollegeId);
+
+      const resultsCount = db
+        .prepare('SELECT COUNT(*) AS cnt FROM Result_Entries WHERE student_id = ?')
+        .get(studentId) as { cnt: number };
+      if (Number(resultsCount?.cnt || 0) > 0) {
+        throw new Error(
+          `CONFLICT: This student has ${Number(resultsCount.cnt)} saved exam mark(s) on record and cannot be permanently deleted to protect submitted results and DMCs. Use Deactivate instead.`
+        );
+      }
+
+      let removedRegs = 0;
+      db.exec('BEGIN IMMEDIATE;');
+      try {
+        const regRes = db
+          .prepare('DELETE FROM Student_Exam_Registrations WHERE student_id = ? AND college_id = ?')
+          .run(studentId, studentCollegeId);
+        removedRegs = Number(regRes.changes || 0);
+        db.prepare('DELETE FROM Students WHERE student_id = ? AND college_id = ?').run(studentId, studentCollegeId);
+        db.exec('COMMIT;');
+      } catch (err) {
+        db.exec('ROLLBACK;');
+        throw err;
+      }
+
+      const rollNo = String(existing.roll_no || '');
+      const studentName = String(existing.student_name || '');
+      writeAudit(
+        db,
+        { user_id: auth.sanitized.user_id, role: auth.sanitized.role, college_id: studentCollegeId },
+        'STUDENT_DELETED',
+        'Students',
+        studentId,
+        `Deleted student ${studentName} (${rollNo})`,
+        ipHash
+      );
+      return {
+        deleted: true,
+        student_id: studentId,
+        roll_no: rollNo,
+        student_name: studentName,
+        removed_registrations_count: removedRegs,
+      };
+    }
+
+    case 'controller.students.deleteBulk': {
+      const auth = requireSession(db, token, ['COLLEGE_CONTROLLER', 'SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON']);
+      const collegeId = enforceCollegeScope(
+        auth.sanitized,
+        payload.college_id ? String(payload.college_id) : null
+      );
+      if (!collegeId) throw new Error('VALIDATION: College ID is required.');
+
+      const mode = String(payload.mode || 'SELECTED').toUpperCase();
+      if (mode !== 'SELECTED' && mode !== 'ALL') {
+        throw new Error('VALIDATION: Invalid delete mode.');
+      }
+
+      const requestedIds = Array.isArray(payload.student_ids)
+        ? (payload.student_ids as unknown[]).map((id) => String(id || '').trim()).filter(Boolean)
+        : [];
+      if (mode === 'SELECTED' && requestedIds.length === 0) {
+        throw new Error('VALIDATION: Select at least one student to delete.');
+      }
+      const requestedIdSet = new Set(requestedIds);
+
+      const classIds = Array.isArray(payload.class_ids)
+        ? (payload.class_ids as unknown[]).map((id) => String(id || '').trim()).filter(Boolean)
+        : payload.class_id
+          ? [String(payload.class_id).trim()]
+          : [];
+      const classIdSet = new Set(classIds);
+      const includeInactive = payload.include_inactive !== false;
+
+      const collegeStudents = db
+        .prepare('SELECT student_id, roll_no, class_id, is_active FROM Students WHERE college_id = ?')
+        .all(collegeId) as Array<{ student_id: string; roll_no: string; class_id: string; is_active: number }>;
+
+      const targeted = collegeStudents.filter((s) => {
+        if (mode === 'SELECTED') {
+          return requestedIdSet.has(s.student_id);
+        }
+        if (classIdSet.size > 0 && !classIdSet.has(s.class_id)) return false;
+        if (!includeInactive && Number(s.is_active) !== 1) return false;
+        return true;
+      });
+
+      if (targeted.length === 0) {
+        return {
+          mode,
+          total_targeted: 0,
+          deleted_count: 0,
+          skipped_with_results_count: 0,
+          skipped_roll_nos: [],
+          removed_registrations_count: 0,
+        };
+      }
+
+      const marksRows = db
+        .prepare('SELECT DISTINCT student_id FROM Result_Entries')
+        .all() as Array<{ student_id: string }>;
+      const studentsWithMarks = new Set(marksRows.map((r) => String(r.student_id || '')));
+
+      const toDeleteIds: string[] = [];
+      const skippedRollNos: string[] = [];
+      let skippedCount = 0;
+
+      for (const s of targeted) {
+        if (studentsWithMarks.has(s.student_id)) {
+          skippedCount += 1;
+          if (skippedRollNos.length < 25) {
+            skippedRollNos.push(s.roll_no || s.student_id);
+          }
+        } else {
+          toDeleteIds.push(s.student_id);
+        }
+      }
+
+      let removedRegs = 0;
+      if (toDeleteIds.length > 0) {
+        db.exec('BEGIN IMMEDIATE;');
+        try {
+          const delRegStmt = db.prepare(
+            'DELETE FROM Student_Exam_Registrations WHERE student_id = ? AND college_id = ?'
+          );
+          const delStudentStmt = db.prepare('DELETE FROM Students WHERE student_id = ? AND college_id = ?');
+          for (const sid of toDeleteIds) {
+            const rr = delRegStmt.run(sid, collegeId);
+            removedRegs += Number(rr.changes || 0);
+            delStudentStmt.run(sid, collegeId);
+          }
+          db.exec('COMMIT;');
+        } catch (err) {
+          db.exec('ROLLBACK;');
+          throw err;
+        }
+      }
+
+      writeAudit(
+        db,
+        { user_id: auth.sanitized.user_id, role: auth.sanitized.role, college_id: collegeId },
+        'STUDENTS_BULK_DELETED',
+        'Students',
+        collegeId,
+        `Bulk deleted ${toDeleteIds.length} student(s) (mode: ${mode}, skipped with marks: ${skippedCount})`,
+        ipHash
+      );
+
+      return {
+        mode,
+        total_targeted: targeted.length,
+        deleted_count: toDeleteIds.length,
+        skipped_with_results_count: skippedCount,
+        skipped_roll_nos: skippedRollNos,
+        removed_registrations_count: removedRegs,
+      };
+    }
+
     case 'controller.students.import': {
       const auth = requireSession(db, token, ['COLLEGE_CONTROLLER', 'SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON']);
       const collegeId = enforceCollegeScope(

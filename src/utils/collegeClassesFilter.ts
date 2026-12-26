@@ -545,7 +545,11 @@ export interface ClassMergeModel {
     list: ClassRecord[],
     usageOverrideById?: Map<string, number>
   ) => MergedClassOption[];
-  resolveClassIdFromText: (rawText: string, offeredIds?: string[] | null) => string;
+  resolveClassIdFromText: (
+    rawText: string,
+    offeredIds?: string[] | null,
+    preferredYear?: 1 | 2 | null
+  ) => string;
 }
 
 /**
@@ -709,7 +713,11 @@ export function buildClassMergeModel(
     return options;
   }
 
-  function resolveClassIdFromText(rawText: string, offeredIds?: string[] | null): string {
+  function resolveClassIdFromText(
+    rawText: string,
+    offeredIds?: string[] | null,
+    preferredYear?: 1 | 2 | null
+  ): string {
     const clean = rawText.replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
     if (!clean) return '';
 
@@ -721,8 +729,13 @@ export function buildClassMergeModel(
       return cls.class_id;
     };
 
-    // 1. Exact ID, code, or name match
-    const exact = allClasses.find(
+    const classPool =
+      preferredYear === 1 || preferredYear === 2
+        ? allClasses.filter((c) => (c.year_level === 2 ? 2 : 1) === preferredYear)
+        : allClasses;
+
+    // 1. Exact ID, code, or name match within the effective year pool
+    const exact = classPool.find(
       (c) =>
         c.class_id.trim().toLowerCase() === clean ||
         c.class_code.trim().toLowerCase() === clean ||
@@ -739,22 +752,42 @@ export function buildClassMergeModel(
         .replace(/[^a-z0-9]/g, '');
     const compactClean = toCompactCode(clean);
     if (compactClean) {
-      const compactMatch = allClasses.find(
+      const compactMatch = classPool.find(
         (c) =>
           toCompactCode(c.class_code) === compactClean ||
           toCompactCode(c.class_id) === compactClean ||
           toCompactCode(c.class_name) === compactClean
       );
       if (compactMatch) return pickCanonical(compactMatch);
+
+      // 1c. When Part-I or Part-II is explicitly selected, allow swapping a trailing year token
+      // (e.g., "FSC-M-1" -> "FSC-M-2" when Part-II is selected, or "FA-IT" -> "FA-IT-2").
+      if (preferredYear === 1 || preferredYear === 2) {
+        const targetYearStr = String(preferredYear);
+        const swappedBase = compactClean.replace(/[12]$/, '');
+        const candidates = new Set<string>([
+          `${compactClean}${targetYearStr}`,
+          swappedBase && swappedBase !== compactClean ? `${swappedBase}${targetYearStr}` : '',
+        ]);
+        candidates.delete('');
+        const swappedMatch = classPool.find((c) => {
+          const codeCompact = toCompactCode(c.class_code);
+          const idCompact = toCompactCode(c.class_id);
+          return candidates.has(codeCompact) || candidates.has(idCompact);
+        });
+        if (swappedMatch) return pickCanonical(swappedMatch);
+      }
     }
 
-    // 2. Normalized spelling / typo match (guess year level if explicitly written in Excel)
+    // 2. Normalized spelling / typo match (strictly honors preferredYear if specified)
     const inferredYear: 1 | 2 | null =
-      /\b(second|2nd|part\s*ii|part\s*2|hssc\s*ii|hssc\s*2|xii|12th|year\s*2|year\s*ii)\b/i.test(clean)
-        ? 2
-        : /\b(first|1st|part\s*i|part\s*1|hssc\s*i|hssc\s*1|xi|11th|year\s*1|year\s*i)\b/i.test(clean)
-          ? 1
-          : null;
+      preferredYear === 1 || preferredYear === 2
+        ? preferredYear
+        : /\b(second|2nd|part\s*ii|part\s*2|hssc\s*ii|hssc\s*2|xii|12th|year\s*2|year\s*ii)\b/i.test(clean)
+          ? 2
+          : /\b(first|1st|part\s*i|part\s*1|hssc\s*i|hssc\s*1|xi|11th|year\s*1|year\s*i)\b/i.test(clean)
+            ? 1
+            : null;
 
     const candidateYears: Array<1 | 2> = inferredYear ? [inferredYear] : [1, 2];
     const offeredSet = offeredIds ? new Set(offeredIds) : null;
