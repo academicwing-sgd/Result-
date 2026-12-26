@@ -4985,7 +4985,7 @@ export function handleLocalSqliteAction(
       db.exec('BEGIN IMMEDIATE;');
       try {
         const findExisting = db.prepare(
-          'SELECT student_id FROM Students WHERE college_id = ? AND class_id = ? AND lower(roll_no) = lower(?)'
+          'SELECT student_id FROM Students WHERE college_id = ? AND class_id = ? AND lower(trim(roll_no)) = lower(?)'
         );
         const insStmt = db.prepare(`
           INSERT INTO Students (

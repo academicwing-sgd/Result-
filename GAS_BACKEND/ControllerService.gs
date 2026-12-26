@@ -610,6 +610,11 @@ const ControllerService = {
     const existingStudents = SheetRepository.readAll('Students').filter(function (s) {
       return String(s.college_id) === String(collegeId);
     });
+    const existingByKey = {};
+    existingStudents.forEach(function (s) {
+      const k = String(s.class_id).trim() + '::' + String(s.roll_no).trim().toLowerCase();
+      if (!existingByKey[k]) existingByKey[k] = s;
+    });
     const batchId = 'IMP-' + Utilities.getUuid().slice(0, 10);
     const now = new Date().toISOString();
     let inserted = 0;
@@ -621,24 +626,23 @@ const ControllerService = {
     const newStudents = [];
 
     rows.forEach(function (r, idx) {
+      const rowIndex = Number((r && r.row_index) || (idx + 1));
       const rollNo = String((r && r.roll_no) || '').trim();
       const studentName = String((r && r.student_name) || '').trim();
       const classId = String((r && r.class_id) || '').trim();
       if (!rollNo || !studentName || !classId) {
         failed += 1;
-        errors.push({ row_index: idx + 1, roll_no: rollNo, reason: 'Missing required fields' });
+        errors.push({ row_index: rowIndex, roll_no: rollNo, reason: 'Missing required fields' });
         return;
       }
       const key = classId + '::' + rollNo.toLowerCase();
       if (seen[key]) {
         failed += 1;
-        errors.push({ row_index: idx + 1, roll_no: rollNo, reason: 'Duplicate in file' });
+        errors.push({ row_index: rowIndex, roll_no: rollNo, reason: 'Duplicate in file' });
         return;
       }
       seen[key] = true;
-      const match = existingStudents.find(function (s) {
-        return String(s.class_id) === classId && String(s.roll_no).toLowerCase() === rollNo.toLowerCase();
-      });
+      const match = existingByKey[key];
       if (match) {
         if (duplicateMode === 'UPDATE') {
           updatesByStudentId[String(match.student_id)] = {
@@ -647,6 +651,7 @@ const ControllerService = {
             father_name: String((r && r.father_name) || '').trim(),
             section_name: String((r && r.section_name) || '').trim(),
             enrolled_subject_ids: JSON.stringify(Array.isArray(r && r.enrolled_subject_ids) ? r.enrolled_subject_ids : []),
+            admission_year: String((r && r.admission_year) || match.admission_year || new Date().getFullYear()).trim(),
             is_active: 'TRUE',
             import_batch_id: batchId,
             updated_at: now
@@ -654,7 +659,7 @@ const ControllerService = {
           updated += 1;
         } else {
           failed += 1;
-          errors.push({ row_index: idx + 1, roll_no: rollNo, reason: 'Duplicate roll_no already exists' });
+          errors.push({ row_index: rowIndex, roll_no: rollNo, reason: 'Duplicate roll_no already exists' });
         }
         return;
       }

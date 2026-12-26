@@ -710,22 +710,42 @@ export function buildClassMergeModel(
   }
 
   function resolveClassIdFromText(rawText: string, offeredIds?: string[] | null): string {
-    const clean = rawText.trim().toLowerCase();
+    const clean = rawText.replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
     if (!clean) return '';
+
+    const pickCanonical = (cls: ClassRecord): string => {
+      if (prefs.enabled) {
+        const grp = groupByClassId.get(cls.class_id);
+        return grp ? grp.primary_class_id : cls.class_id;
+      }
+      return cls.class_id;
+    };
 
     // 1. Exact ID, code, or name match
     const exact = allClasses.find(
       (c) =>
-        c.class_id.toLowerCase() === clean ||
-        c.class_code.toLowerCase() === clean ||
-        c.class_name.toLowerCase() === clean
+        c.class_id.trim().toLowerCase() === clean ||
+        c.class_code.trim().toLowerCase() === clean ||
+        c.class_name.trim().toLowerCase() === clean
     );
-    if (exact) {
-      if (prefs.enabled) {
-        const grp = groupByClassId.get(exact.class_id);
-        return grp ? grp.primary_class_id : exact.class_id;
-      }
-      return exact.class_id;
+    if (exact) return pickCanonical(exact);
+
+    // 1b. Compact alphanumeric code/name match (e.g., "FSC M 1", "FSC_M_1", "FSC-M-I" -> "FSC-M-1")
+    const toCompactCode = (val: string) =>
+      val
+        .toLowerCase()
+        .replace(/[-_\s.]+ii$/i, '2')
+        .replace(/[-_\s.]+i$/i, '1')
+        .replace(/[^a-z0-9]/g, '');
+    const compactClean = toCompactCode(clean);
+    if (compactClean) {
+      const compactMatch = allClasses.find(
+        (c) =>
+          toCompactCode(c.class_code) === compactClean ||
+          toCompactCode(c.class_id) === compactClean ||
+          toCompactCode(c.class_name) === compactClean
+      );
+      if (compactMatch) return pickCanonical(compactMatch);
     }
 
     // 2. Normalized spelling / typo match (guess year level if explicitly written in Excel)

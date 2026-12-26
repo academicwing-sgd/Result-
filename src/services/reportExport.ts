@@ -121,12 +121,194 @@ function savePdfDocument(doc: JsPdfType, filename: string): GeneratedPdfDownload
   return { filename, url };
 }
 
-export async function parseSpreadsheetBuffer(buffer: ArrayBuffer): Promise<Record<string, unknown>[]> {
+export interface ParsedSpreadsheetSheet {
+  name: string;
+  rows: Record<string, unknown>[];
+  headerMatchScore: number;
+}
+
+export interface ParsedSpreadsheetWorkbook {
+  sheetNames: string[];
+  sheets: ParsedSpreadsheetSheet[];
+  defaultSheetName: string;
+}
+
+const KNOWN_IMPORT_HEADER_TOKENS = new Set([
+  'rollno',
+  'rollnumber',
+  'roll',
+  'registrationno',
+  'regno',
+  'boardregno',
+  'regnumber',
+  'studentname',
+  'name',
+  'fullname',
+  'fathername',
+  'guardianname',
+  'father',
+  'classcode',
+  'classname',
+  'class',
+  'classid',
+  'sectionname',
+  'section',
+  'group',
+  'enrolledsubjects',
+  'enrolledsubject',
+  'subjects',
+  'subjectcodes',
+  'subjectcode',
+  'subjectname',
+  'admissionyear',
+  'year',
+  'session',
+  'username',
+  'teachername',
+  'employeecode',
+  'designation',
+  'email',
+  'phone',
+  'mobile',
+  'marks',
+  'obtainedmarks',
+  'status',
+  'attendance',
+]);
+
+function normalizeCellText(value: unknown): string {
+  if (value === null || value === undefined) return '';
+  return String(value)
+    .replace(/^\uFEFF/, '')
+    .replace(/\u00a0/g, ' ')
+    .trim();
+}
+
+function normalizeHeaderToken(value: string): string {
+  return value.toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+function parseSheetToRecords(
+  XLSX: typeof import('xlsx'),
+  sheet: import('xlsx').WorkSheet
+): { rows: Record<string, unknown>[]; headerMatchScore: number } {
+  const matrix = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
+    header: 1,
+    defval: '',
+    raw: false,
+    blankrows: false,
+  });
+  if (!Array.isArray(matrix) || matrix.length === 0) {
+    return { rows: [], headerMatchScore: 0 };
+  }
+
+  // Strip completely empty rows (WPS Office often persists empty bordered rows).
+  const nonEmptyRows: string[][] = [];
+  for (const rawRow of matrix) {
+    if (!Array.isArray(rawRow)) continue;
+    const cleaned = rawRow.map(normalizeCellText);
+    if (cleaned.some((cell) => cell.length > 0)) {
+      nonEmptyRows.push(cleaned);
+    }
+  }
+  if (nonEmptyRows.length === 0) {
+    return { rows: [], headerMatchScore: 0 };
+  }
+
+  // Detect the real header row within the top 15 non-empty rows (handles optional title banners).
+  const scanLimit = Math.min(15, nonEmptyRows.length);
+  let headerIdx = 0;
+  let bestScore = -1;
+  let bestKnownHits = 0;
+
+  for (let i = 0; i < scanLimit; i++) {
+    const row = nonEmptyRows[i];
+    let filledCount = 0;
+    let knownHits = 0;
+    const seen = new Set<string>();
+    for (const cell of row) {
+      if (!cell) continue;
+      filledCount += 1;
+      const tok = normalizeHeaderToken(cell);
+      if (tok && !seen.has(tok) && KNOWN_IMPORT_HEADER_TOKENS.has(tok)) {
+        knownHits += 1;
+        seen.add(tok);
+      }
+    }
+    const score = knownHits * 10 + (filledCount >= 3 ? filledCount : 0);
+    if (score > bestScore) {
+      bestScore = score;
+      bestKnownHits = knownHits;
+      headerIdx = i;
+    }
+  }
+
+  const rawHeaders = nonEmptyRows[headerIdx];
+  const maxCols = Math.max(
+    rawHeaders.length,
+    ...nonEmptyRows.slice(headerIdx + 1).map((r) => r.length)
+  );
+  const usedKeys = new Map<string, number>();
+  const headers: string[] = [];
+  for (let c = 0; c < maxCols; c++) {
+    const base = rawHeaders[c] || `__EMPTY_${c + 1}`;
+    const count = usedKeys.get(base) || 0;
+    usedKeys.set(base, count + 1);
+    headers.push(count === 0 ? base : `${base}_${count}`);
+  }
+
+  const records: Record<string, unknown>[] = [];
+  for (let r = headerIdx + 1; r < nonEmptyRows.length; r++) {
+    const row = nonEmptyRows[r];
+    let hasValue = false;
+    const obj: Record<string, unknown> = {};
+    for (let c = 0; c < headers.length; c++) {
+      const val = c < row.length ? row[c] : '';
+      if (val !== '') hasValue = true;
+      obj[headers[c]] = val;
+    }
+    if (hasValue) records.push(obj);
+  }
+
+  return { rows: records, headerMatchScore: bestKnownHits };
+}
+
+export async function parseSpreadsheetWorkbook(
+  buffer: ArrayBuffer
+): Promise<ParsedSpreadsheetWorkbook> {
   const XLSX = await loadXlsx();
   const wb = XLSX.read(buffer, { type: 'array' });
-  const firstSheet = wb.Sheets[wb.SheetNames[0]];
-  if (!firstSheet) return [];
-  return XLSX.utils.sheet_to_json<Record<string, unknown>>(firstSheet, { defval: '' });
+  const sheets: ParsedSpreadsheetSheet[] = [];
+
+  for (const name of wb.SheetNames) {
+    const ws = wb.Sheets[name];
+    if (!ws) continue;
+    const parsed = parseSheetToRecords(XLSX, ws);
+    sheets.push({
+      name,
+      rows: parsed.rows,
+      headerMatchScore: parsed.headerMatchScore,
+    });
+  }
+
+  const nonEmptySheets = sheets.filter((s) => s.rows.length > 0);
+  const ranked = [...nonEmptySheets].sort((a, b) => {
+    if (b.headerMatchScore !== a.headerMatchScore) return b.headerMatchScore - a.headerMatchScore;
+    return b.rows.length - a.rows.length;
+  });
+
+  return {
+    sheetNames: wb.SheetNames,
+    sheets,
+    defaultSheetName: ranked[0]?.name || wb.SheetNames[0] || '',
+  };
+}
+
+export async function parseSpreadsheetBuffer(buffer: ArrayBuffer): Promise<Record<string, unknown>[]> {
+  const workbook = await parseSpreadsheetWorkbook(buffer);
+  const chosen =
+    workbook.sheets.find((s) => s.name === workbook.defaultSheetName) || workbook.sheets[0];
+  return chosen ? chosen.rows : [];
 }
 
 export async function exportDistrictReportExcel(report: DistrictAnalyticsReport): Promise<void> {

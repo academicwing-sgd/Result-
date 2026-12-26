@@ -36,15 +36,17 @@ import {
   downloadStudentImportTemplateExcel,
   exportCollegeStudentsExcel,
   exportRollNumberSlipsPdf,
-  parseSpreadsheetBuffer,
+  parseSpreadsheetWorkbook,
   preloadPdfDeps,
   type GeneratedPdfDownload,
+  type ParsedSpreadsheetWorkbook,
 } from '../../services/reportExport';
 import type {
   AuthUser,
   ClassRecord,
   ExaminationRecord,
   ImportLogRecord,
+  StudentImportRowInput,
   StudentRecord,
   SubjectRecord,
 } from '../../types/domain';
@@ -53,17 +55,20 @@ interface ControllerStudentsPanelProps {
   currentUser: AuthUser;
 }
 
-interface PreviewImportRow {
+interface PreviewImportRow extends StudentImportRowInput {
   row_index: number;
-  roll_no: string;
   registration_no: string;
-  student_name: string;
   father_name: string;
-  class_id: string;
   section_name: string;
   enrolled_subject_ids: string[];
   admission_year: string;
+  raw_class_code: string;
+  unmatched_subjects: string[];
 }
+
+const IMPORT_BATCH_SIZE = 60;
+const PREVIEW_PAGE_SIZE = 50;
+const ALL_SHEETS_VALUE = '__ALL_SHEETS__';
 
 export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanelProps) {
   const [students, setStudents] = useState<StudentRecord[]>([]);
@@ -102,9 +107,23 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const studentsTableScrollRef = useRef<HTMLDivElement | null>(null);
   const [importFileName, setImportFileName] = useState('');
+  const [parsedWorkbook, setParsedWorkbook] = useState<ParsedSpreadsheetWorkbook | null>(null);
+  const [selectedSheetName, setSelectedSheetName] = useState('');
+  const [parsingFile, setParsingFile] = useState(false);
   const [previewRows, setPreviewRows] = useState<PreviewImportRow[] | null>(null);
+  const [previewStatusFilter, setPreviewStatusFilter] = useState<'ALL' | 'VALID' | 'UPDATE' | 'DUPLICATE' | 'INVALID'>('ALL');
+  const [previewPage, setPreviewPage] = useState(1);
+  const [bulkMapSelections, setBulkMapSelections] = useState<Record<string, string>>({});
   const [duplicateMode, setDuplicateMode] = useState<'SKIP' | 'UPDATE'>('SKIP');
   const [importing, setImporting] = useState(false);
+  const [importProgress, setImportProgress] = useState<{
+    done: number;
+    total: number;
+    batchIndex: number;
+    batchCount: number;
+    inserted: number;
+    updated: number;
+  } | null>(null);
   const [showImportHistory, setShowImportHistory] = useState(false);
   const [promoteModalOpen, setPromoteModalOpen] = useState(false);
   const [hallKitOpen, setHallKitOpen] = useState(false);
@@ -269,6 +288,33 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
   );
   const subjectById = useMemo(() => new Map(subjects.map((s) => [s.subject_id, s])), [subjects]);
 
+  const subjectLookupMaps = useMemo(() => {
+    const exact = new Map<string, string>();
+    const compact = new Map<string, string>();
+    const toCompact = (v: string) => v.toLowerCase().replace(/[^a-z0-9]/g, '');
+    for (const s of subjects) {
+      const id = s.subject_id;
+      for (const raw of [s.subject_id, s.subject_code, s.subject_name]) {
+        const clean = raw.replace(/\u00a0/g, ' ').trim().toLowerCase();
+        if (!clean) continue;
+        if (!exact.has(clean)) exact.set(clean, id);
+        const c = toCompact(clean);
+        if (c && !compact.has(c)) compact.set(c, id);
+      }
+    }
+    return { exact, compact, toCompact };
+  }, [subjects]);
+
+  // Precomputed once so large preview tables stay responsive on mobile browsers.
+  const previewBaseClassOptions = useMemo(
+    () =>
+      classMergeModel.deduplicateClasses(
+        filterClassesForCollege(classes, offeredClassIds, studentClassIdsInUse),
+        studentCountByClassId
+      ),
+    [classMergeModel, classes, offeredClassIds, studentClassIdsInUse, studentCountByClassId]
+  );
+
   // Pre-import validation computation (validates columns, duplicate roll_no in file, duplicate roll_no in DB)
   const validatedPreview = useMemo(() => {
     if (!previewRows) return [];
@@ -282,11 +328,13 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
         seenCounts.set(key, (seenCounts.get(key) || 0) + 1);
       }
     }
-    return previewRows.map((r) => {
+    return previewRows.map((r, originalIndex) => {
       const reasons: string[] = [];
       if (!r.roll_no.trim()) reasons.push('Missing Roll No');
       if (!r.student_name.trim()) reasons.push('Missing Student Name');
-      if (!r.class_id || !classById.has(r.class_id)) reasons.push('Invalid Class');
+      if (!r.class_id || !classById.has(r.class_id)) {
+        reasons.push(r.raw_class_code ? `Unmatched Class (${r.raw_class_code})` : 'Invalid Class');
+      }
       const key = `${r.class_id}::${r.roll_no.trim().toLowerCase()}`;
       const isFileDup = Boolean(r.class_id && r.roll_no.trim() && (seenCounts.get(key) || 0) > 1);
       const isDbDup = Boolean(r.class_id && r.roll_no.trim() && existingKeys.has(key));
@@ -300,9 +348,63 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
               ? 'UPDATE'
               : 'DUPLICATE'
             : 'VALID';
-      return { row: r, status, reasons };
+      return { row: r, originalIndex, status, reasons };
     });
   }, [previewRows, students, classById, duplicateMode]);
+
+  const previewCounts = useMemo(() => {
+    let valid = 0;
+    let update = 0;
+    let duplicate = 0;
+    let invalid = 0;
+    for (const item of validatedPreview) {
+      if (item.status === 'VALID') valid += 1;
+      else if (item.status === 'UPDATE') update += 1;
+      else if (item.status === 'DUPLICATE') duplicate += 1;
+      else invalid += 1;
+    }
+    return { valid, update, duplicate, invalid, ready: valid + update };
+  }, [validatedPreview]);
+
+  const unmatchedClassSummary = useMemo(() => {
+    if (!previewRows) return [];
+    const counts = new Map<string, number>();
+    for (const r of previewRows) {
+      if ((!r.class_id || !classById.has(r.class_id)) && r.raw_class_code.trim()) {
+        const key = r.raw_class_code.trim();
+        counts.set(key, (counts.get(key) || 0) + 1);
+      }
+    }
+    return Array.from(counts.entries())
+      .map(([code, count]) => ({ code, count }))
+      .sort((a, b) => b.count - a.count);
+  }, [previewRows, classById]);
+
+  const unmatchedSubjectSummary = useMemo(() => {
+    if (!previewRows) return [];
+    const counts = new Map<string, number>();
+    for (const r of previewRows) {
+      for (const tok of r.unmatched_subjects) {
+        counts.set(tok, (counts.get(tok) || 0) + 1);
+      }
+    }
+    return Array.from(counts.entries())
+      .map(([code, count]) => ({ code, count }))
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 12);
+  }, [previewRows]);
+
+  const filteredPreview = useMemo(() => {
+    if (previewStatusFilter === 'ALL') return validatedPreview;
+    return validatedPreview.filter((v) => v.status === previewStatusFilter);
+  }, [validatedPreview, previewStatusFilter]);
+
+  const totalPreviewPages = Math.max(1, Math.ceil(filteredPreview.length / PREVIEW_PAGE_SIZE));
+  const safePreviewPage = Math.min(previewPage, totalPreviewPages);
+  const paginatedPreview = useMemo(() => {
+    const start = (safePreviewPage - 1) * PREVIEW_PAGE_SIZE;
+    return filteredPreview.slice(start, start + PREVIEW_PAGE_SIZE);
+  }, [filteredPreview, safePreviewPage]);
 
   function openCreateModal() {
     setEditingStudent(null);
@@ -372,72 +474,135 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
     return classMergeModel.resolveClassIdFromText(rawClass, offeredClassIds);
   }
 
-  function resolveSubjectIds(rawSubjects: string): string[] {
-    if (!rawSubjects.trim()) return [];
+  function resolveSubjectTokens(rawSubjects: string): { ids: string[]; unmatched: string[] } {
+    if (!rawSubjects.trim()) return { ids: [], unmatched: [] };
     const tokens = rawSubjects
       .split(/[,;|]+/)
-      .map((t) => t.trim().toLowerCase())
+      .map((t) => t.replace(/\u00a0/g, ' ').trim())
       .filter(Boolean);
     const ids: string[] = [];
+    const unmatched: string[] = [];
     for (const token of tokens) {
-      const sub = subjects.find(
-        (s) =>
-          s.subject_id.toLowerCase() === token ||
-          s.subject_code.toLowerCase() === token ||
-          s.subject_name.toLowerCase() === token
-      );
-      if (sub && !ids.includes(sub.subject_id)) ids.push(sub.subject_id);
+      const lower = token.toLowerCase();
+      const matchedId =
+        subjectLookupMaps.exact.get(lower) ||
+        subjectLookupMaps.compact.get(subjectLookupMaps.toCompact(lower));
+      if (matchedId) {
+        if (!ids.includes(matchedId)) ids.push(matchedId);
+      } else if (!unmatched.includes(token)) {
+        unmatched.push(token);
+      }
     }
-    return ids;
+    return { ids, unmatched };
   }
 
-  function handleFileUpload(e: ChangeEvent<HTMLInputElement>) {
+  function mapRawRowsToPreview(rawJson: Record<string, unknown>[]): PreviewImportRow[] {
+    const pick = (row: Record<string, unknown>, aliases: string[]): string => {
+      const normalized = new Map<string, string>();
+      for (const [k, v] of Object.entries(row)) {
+        const cleanKey = k.replace(/^\uFEFF/, '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+        if (cleanKey && !normalized.has(cleanKey)) {
+          normalized.set(cleanKey, String(v ?? '').replace(/\u00a0/g, ' ').trim());
+        }
+      }
+      for (const alias of aliases) {
+        const val = normalized.get(alias);
+        if (val !== undefined && val !== '') return val;
+      }
+      return '';
+    };
+
+    const currentYear = String(new Date().getFullYear());
+    const mapped: PreviewImportRow[] = [];
+
+    for (let i = 0; i < rawJson.length; i++) {
+      const r = rawJson[i];
+      const rollNo = pick(r, ['rollno', 'rollnumber', 'roll', 'rno']);
+      const regNo = pick(r, ['registrationno', 'regno', 'boardregno', 'regnumber']);
+      const studentName = pick(r, ['studentname', 'name', 'fullname', 'nameofstudent']);
+      const fatherName = pick(r, ['fathername', 'guardianname', 'father', 'fathersname']);
+      const rawClassCode = pick(r, ['classcode', 'classname', 'class', 'classid', 'program', 'discipline']);
+      const sectionName = pick(r, ['sectionname', 'section', 'group', 'shift']);
+      const rawSubjects = pick(r, ['enrolledsubjects', 'enrolledsubject', 'subjects', 'subjectcodes', 'subjectcode']);
+      const admissionYear = pick(r, ['admissionyear', 'year', 'session']) || currentYear;
+
+      // Skip blank formatted rows that contain no student identity or class information.
+      if (!rollNo && !regNo && !studentName && !fatherName && !rawClassCode) {
+        continue;
+      }
+
+      const resolvedSubjects = resolveSubjectTokens(rawSubjects);
+      mapped.push({
+        row_index: mapped.length + 1,
+        roll_no: rollNo,
+        registration_no: regNo,
+        student_name: studentName,
+        father_name: fatherName,
+        class_id: resolveClassId(rawClassCode),
+        raw_class_code: rawClassCode,
+        section_name: sectionName,
+        enrolled_subject_ids: resolvedSubjects.ids,
+        unmatched_subjects: resolvedSubjects.unmatched,
+        admission_year: admissionYear,
+      });
+    }
+
+    return mapped;
+  }
+
+  function applyWorkbookSheet(workbook: ParsedSpreadsheetWorkbook, sheetName: string) {
+    setSelectedSheetName(sheetName);
+    setPreviewStatusFilter('ALL');
+    setPreviewPage(1);
+    setBulkMapSelections({});
+    const rows =
+      sheetName === ALL_SHEETS_VALUE
+        ? workbook.sheets
+            .filter((s) => s.rows.length > 0 && s.headerMatchScore >= 2)
+            .flatMap((s) => s.rows)
+        : workbook.sheets.find((s) => s.name === sheetName)?.rows || [];
+    const mapped = mapRawRowsToPreview(rows);
+    if (mapped.length === 0) {
+      setPreviewRows(null);
+      setError(
+        `Sheet "${sheetName === ALL_SHEETS_VALUE ? 'All Sheets' : sheetName}" has no recognizable student rows.`
+      );
+      return;
+    }
+    setError(null);
+    setPreviewRows(mapped);
+  }
+
+  async function handleFileUpload(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     setError(null);
     setFeedback(null);
+    setParsingFile(true);
     setImportFileName(file.name);
+    setImportProgress(null);
 
-    const reader = new FileReader();
-    reader.onload = async (evt) => {
-      try {
-        const buffer = evt.target?.result;
-        if (!(buffer instanceof ArrayBuffer)) {
-          setError('Could not read uploaded file contents.');
-          return;
-        }
-        const rawJson = await parseSpreadsheetBuffer(buffer);
-        if (rawJson.length === 0) {
-          setError('Uploaded file contains no data rows.');
-          return;
-        }
-        const pick = (row: Record<string, unknown>, aliases: string[]): string => {
-          const entries = Object.entries(row);
-          for (const alias of aliases) {
-            const found = entries.find(([k]) => k.trim().toLowerCase().replace(/[^a-z0-9]/g, '') === alias);
-            if (found) return String(found[1] ?? '').trim();
-          }
-          return '';
-        };
-
-        const mapped: PreviewImportRow[] = rawJson.map((r, idx) => ({
-          row_index: idx + 1,
-          roll_no: pick(r, ['rollno', 'rollnumber', 'roll']),
-          registration_no: pick(r, ['registrationno', 'regno', 'boardregno']),
-          student_name: pick(r, ['studentname', 'name', 'fullname']),
-          father_name: pick(r, ['fathername', 'guardianname', 'father']),
-          class_id: resolveClassId(pick(r, ['classcode', 'classname', 'class', 'classid'])),
-          section_name: pick(r, ['sectionname', 'section', 'group']),
-          enrolled_subject_ids: resolveSubjectIds(pick(r, ['enrolledsubjects', 'subjects', 'subjectcodes'])),
-          admission_year: pick(r, ['admissionyear', 'year', 'session']) || String(new Date().getFullYear()),
-        }));
-        setPreviewRows(mapped);
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'Could not parse uploaded Excel/CSV file.');
+    try {
+      const buffer = await file.arrayBuffer();
+      const workbook = await parseSpreadsheetWorkbook(buffer);
+      const nonEmpty = workbook.sheets.filter((s) => s.rows.length > 0);
+      if (nonEmpty.length === 0) {
+        setParsedWorkbook(null);
+        setPreviewRows(null);
+        setError('Uploaded file contains no data rows. Please check the Excel/CSV sheet and try again.');
+        return;
       }
-    };
-    reader.readAsArrayBuffer(file);
-    e.target.value = '';
+      setParsedWorkbook(workbook);
+      const initialSheet = workbook.defaultSheetName || nonEmpty[0].name;
+      applyWorkbookSheet(workbook, initialSheet);
+    } catch (err) {
+      setParsedWorkbook(null);
+      setPreviewRows(null);
+      setError(err instanceof Error ? err.message : 'Could not parse uploaded Excel/CSV file.');
+    } finally {
+      setParsingFile(false);
+    }
   }
 
   function updatePreviewRow(index: number, patch: Partial<PreviewImportRow>) {
@@ -449,31 +614,156 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
     });
   }
 
+  function applyBulkClassMapping(rawCode: string, targetClassId: string) {
+    if (!targetClassId) return;
+    setPreviewRows((prev) => {
+      if (!prev) return prev;
+      const target = rawCode.trim().toLowerCase();
+      return prev.map((r) =>
+        (!r.class_id || !classById.has(r.class_id)) && r.raw_class_code.trim().toLowerCase() === target
+          ? { ...r, class_id: targetClassId }
+          : r
+      );
+    });
+  }
+
   function removePreviewRow(index: number) {
     setPreviewRows((prev) => (prev ? prev.filter((_, i) => i !== index) : null));
   }
 
+  function discardImportPreview() {
+    setPreviewRows(null);
+    setParsedWorkbook(null);
+    setSelectedSheetName('');
+    setImportFileName('');
+    setImportProgress(null);
+    setPreviewStatusFilter('ALL');
+    setPreviewPage(1);
+    setBulkMapSelections({});
+  }
+
   async function handleConfirmImport() {
     if (!previewRows || previewRows.length === 0) return;
+
+    const importableItems = validatedPreview.filter(
+      (v) => v.status === 'VALID' || v.status === 'UPDATE'
+    );
+    const skippedCount = validatedPreview.length - importableItems.length;
+
+    if (importableItems.length === 0) {
+      setError(
+        'No valid student rows are ready to import. Fix flagged rows or switch duplicate handling to "Update Existing Student Records".'
+      );
+      return;
+    }
+
+    const batches: Array<typeof importableItems> = [];
+    for (let i = 0; i < importableItems.length; i += IMPORT_BATCH_SIZE) {
+      batches.push(importableItems.slice(i, i + IMPORT_BATCH_SIZE));
+    }
+
     setImporting(true);
     setError(null);
     setFeedback(null);
+    const baseFileName = importFileName || 'student_upload.xlsx';
+
+    let totalInserted = 0;
+    let totalUpdated = 0;
+    let totalServerFailed = 0;
+    let processedCount = 0;
+    const succeededRows = new Set<PreviewImportRow>();
+    let firstServerError = '';
+
+    setImportProgress({
+      done: 0,
+      total: importableItems.length,
+      batchIndex: 1,
+      batchCount: batches.length,
+      inserted: 0,
+      updated: 0,
+    });
+
     try {
-      const log = await apiClient.importCollegeStudents({
-        file_name: importFileName || 'student_upload.xlsx',
-        duplicate_mode: duplicateMode,
-        rows: previewRows,
-      });
-      setPreviewRows(null);
-      setImportFileName('');
+      for (let b = 0; b < batches.length; b++) {
+        const batch = batches[b];
+        const cleanRows: StudentImportRowInput[] = batch.map((item) => ({
+          row_index: item.row.row_index,
+          roll_no: item.row.roll_no.trim(),
+          registration_no: item.row.registration_no.trim(),
+          student_name: item.row.student_name.trim(),
+          father_name: item.row.father_name.trim(),
+          class_id: item.row.class_id,
+          section_name: item.row.section_name.trim(),
+          enrolled_subject_ids: item.row.enrolled_subject_ids,
+          admission_year: item.row.admission_year.trim(),
+        }));
+
+        setImportProgress({
+          done: processedCount,
+          total: importableItems.length,
+          batchIndex: b + 1,
+          batchCount: batches.length,
+          inserted: totalInserted,
+          updated: totalUpdated,
+        });
+
+        const log = await apiClient.importCollegeStudents({
+          file_name: batches.length > 1 ? `${baseFileName} (part ${b + 1}/${batches.length})` : baseFileName,
+          duplicate_mode: duplicateMode,
+          rows: cleanRows,
+        });
+
+        totalInserted += Number(log.inserted_rows || 0);
+        totalUpdated += Number(log.updated_rows || 0);
+        totalServerFailed += Number(log.failed_rows || 0);
+        processedCount += batch.length;
+        for (const item of batch) succeededRows.add(item.row);
+
+        if (!firstServerError && log.error_report_json) {
+          try {
+            const parsedErrs = JSON.parse(log.error_report_json) as Array<{ roll_no?: string; reason?: string }>;
+            if (Array.isArray(parsedErrs) && parsedErrs[0]?.reason) {
+              firstServerError = parsedErrs[0].roll_no
+                ? `Roll ${parsedErrs[0].roll_no}: ${parsedErrs[0].reason}`
+                : parsedErrs[0].reason;
+            }
+          } catch {
+            // Ignore malformed error report JSON
+          }
+        }
+
+        setImportProgress({
+          done: processedCount,
+          total: importableItems.length,
+          batchIndex: b + 1,
+          batchCount: batches.length,
+          inserted: totalInserted,
+          updated: totalUpdated,
+        });
+      }
+
+      discardImportPreview();
+      const totalSkippedFailed = skippedCount + totalServerFailed;
+      const errNote = firstServerError ? ` First issue: ${firstServerError}` : '';
       setFeedback(
-        `Import finished (${log.file_name}): ${log.inserted_rows} inserted, ${log.updated_rows} updated, ${log.failed_rows} skipped/failed.`
+        `Import finished (${baseFileName}): ${totalInserted} inserted, ${totalUpdated} updated, ${totalSkippedFailed} skipped/failed.${errNote}`
       );
       await loadAll();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Student import failed.');
+      const msg = err instanceof Error ? err.message : 'Student import failed.';
+      if (succeededRows.size > 0) {
+        setPreviewRows((prev) => (prev ? prev.filter((r) => !succeededRows.has(r)) : null));
+        setPreviewPage(1);
+        setError(
+          `Saved ${totalInserted} inserted and ${totalUpdated} updated before a batch failed (${msg}). Remaining un-uploaded rows are still in the preview — click Confirm Import to resume.`
+        );
+        await loadAll();
+      } else {
+        setError(msg);
+      }
     } finally {
       setImporting(false);
+      setImportProgress(null);
     }
   }
 
@@ -597,17 +887,18 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
             <input
               ref={fileInputRef}
               type="file"
-              accept=".xlsx,.xls,.csv"
-              onChange={handleFileUpload}
+              accept=".xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv"
+              onChange={(e) => void handleFileUpload(e)}
               className="hidden"
             />
             <button
               type="button"
+              disabled={parsingFile || importing}
               onClick={() => fileInputRef.current?.click()}
-              className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#15803D] text-xs font-semibold text-white hover:bg-[#166534]"
+              className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#15803D] text-xs font-semibold text-white hover:bg-[#166534] disabled:opacity-60"
             >
               <Upload className="h-4 w-4" />
-              Upload Excel/CSV
+              {parsingFile ? 'Reading File...' : 'Upload Excel/CSV'}
             </button>
             <button
               type="button"
@@ -677,11 +968,38 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
                 Pre-Import Validation Preview · <span className="font-mono text-sm">{importFileName}</span>
               </h3>
               <p className="text-xs text-slate-600 mt-0.5">
-                Review flagged rows, correct roll numbers, names, or classes inline, and choose how to handle existing duplicates before saving.
+                Large files are uploaded automatically in safe batches of {IMPORT_BATCH_SIZE} rows. Only valid/update rows are sent; invalid or skipped duplicates stay excluded.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
+              {parsedWorkbook && parsedWorkbook.sheets.filter((s) => s.rows.length > 0).length > 1 ? (
+                <select
+                  aria-label="Select worksheet to import"
+                  disabled={importing}
+                  value={selectedSheetName}
+                  onChange={(e) => applyWorkbookSheet(parsedWorkbook, e.target.value)}
+                  className="min-h-[38px] px-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white font-medium"
+                >
+                  {parsedWorkbook.sheets.filter((s) => s.rows.length > 0 && s.headerMatchScore >= 2).length > 1 ? (
+                    <option value={ALL_SHEETS_VALUE}>
+                      All Matching Sheets (
+                      {parsedWorkbook.sheets
+                        .filter((s) => s.rows.length > 0 && s.headerMatchScore >= 2)
+                        .reduce((acc, s) => acc + s.rows.length, 0)}{' '}
+                      rows)
+                    </option>
+                  ) : null}
+                  {parsedWorkbook.sheets
+                    .filter((s) => s.rows.length > 0)
+                    .map((s) => (
+                      <option key={s.name} value={s.name}>
+                        Sheet: {s.name} ({s.rows.length} rows)
+                      </option>
+                    ))}
+                </select>
+              ) : null}
               <select
+                disabled={importing}
                 value={duplicateMode}
                 onChange={(e) => setDuplicateMode(e.target.value as 'SKIP' | 'UPDATE')}
                 className="min-h-[38px] px-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white font-medium"
@@ -691,36 +1009,198 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
               </select>
               <button
                 type="button"
-                onClick={() => setPreviewRows(null)}
-                className="min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700"
+                disabled={importing}
+                onClick={discardImportPreview}
+                className="min-h-[38px] px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700 disabled:opacity-50"
               >
                 Discard Upload
               </button>
               <button
                 type="button"
-                disabled={importing || previewRows.length === 0}
+                disabled={importing || previewCounts.ready === 0}
                 onClick={() => void handleConfirmImport()}
                 className="min-h-[38px] inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-[#15803D] text-xs font-semibold text-white hover:bg-[#166534] disabled:opacity-50"
               >
                 <CheckCircle2 className="h-4 w-4" />
-                {importing ? 'Importing...' : `Confirm Import (${previewRows.length} rows)`}
+                {importing && importProgress
+                  ? `Uploading ${importProgress.done}/${importProgress.total}...`
+                  : `Confirm Import (${previewCounts.ready} ready)`}
               </button>
             </div>
           </div>
 
-          <div className="flex flex-wrap gap-3 text-xs font-mono">
-            <span className="px-2.5 py-1 rounded border border-emerald-200 bg-emerald-50 text-emerald-800">
-              Valid: {validatedPreview.filter((v) => v.status === 'VALID').length}
-            </span>
-            <span className="px-2.5 py-1 rounded border border-sky-200 bg-sky-50 text-sky-800">
-              Will Update: {validatedPreview.filter((v) => v.status === 'UPDATE').length}
-            </span>
-            <span className="px-2.5 py-1 rounded border border-amber-200 bg-amber-50 text-amber-800">
-              Duplicates: {validatedPreview.filter((v) => v.status === 'DUPLICATE').length}
-            </span>
-            <span className="px-2.5 py-1 rounded border border-red-200 bg-red-50 text-red-800">
-              Invalid: {validatedPreview.filter((v) => v.status === 'INVALID').length}
-            </span>
+          {importing && importProgress ? (
+            <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 px-4 py-3 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-emerald-900">
+                <span>
+                  Uploading batch {importProgress.batchIndex} of {importProgress.batchCount} ({importProgress.done} / {importProgress.total} students processed)
+                </span>
+                <span className="font-mono tabular-nums">
+                  {importProgress.inserted} inserted · {importProgress.updated} updated
+                </span>
+              </div>
+              <div className="w-full h-2 rounded-full bg-emerald-200/70 overflow-hidden">
+                <div
+                  className="h-full bg-[#15803D] transition-all duration-200"
+                  style={{
+                    width: `${Math.min(
+                      100,
+                      Math.round((importProgress.done / Math.max(1, importProgress.total)) * 100)
+                    )}%`,
+                  }}
+                />
+              </div>
+            </div>
+          ) : null}
+
+          {unmatchedClassSummary.length > 0 ? (
+            <div className="rounded-lg border border-red-200 bg-red-50/70 px-4 py-3 space-y-2">
+              <p className="text-xs font-semibold text-red-900">
+                Some Class Codes in your file did not match an existing class automatically. Map them below in one click:
+              </p>
+              <div className="flex flex-wrap gap-2">
+                {unmatchedClassSummary.map((item) => (
+                  <div
+                    key={item.code}
+                    className="inline-flex flex-wrap items-center gap-1.5 rounded-md border border-red-200 bg-white px-2.5 py-1.5 text-xs"
+                  >
+                    <span className="font-mono font-semibold text-red-800">{item.code}</span>
+                    <span className="text-slate-500">({item.count} rows)</span>
+                    <select
+                      aria-label={`Map class code ${item.code}`}
+                      value={bulkMapSelections[item.code] || ''}
+                      onChange={(e) =>
+                        setBulkMapSelections((p) => ({ ...p, [item.code]: e.target.value }))
+                      }
+                      className="px-2 py-1 border border-slate-300 rounded text-xs bg-white"
+                    >
+                      <option value="">Choose class...</option>
+                      {previewBaseClassOptions.map((c) => (
+                        <option key={c.canonical_key} value={c.class_id}>
+                          {c.display_name} ({c.class_code})
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      disabled={!bulkMapSelections[item.code]}
+                      onClick={() => applyBulkClassMapping(item.code, bulkMapSelections[item.code] || '')}
+                      className="px-2 py-1 rounded bg-[#0F294A] text-white font-semibold disabled:opacity-40"
+                    >
+                      Apply
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : null}
+
+          {unmatchedSubjectSummary.length > 0 ? (
+            <div className="rounded-lg border border-amber-200 bg-amber-50/70 px-4 py-2.5 text-xs text-amber-900">
+              <span className="font-semibold">Note:</span> Unrecognized subject codes were skipped without blocking import:{' '}
+              <span className="font-mono">
+                {unmatchedSubjectSummary.map((u) => `${u.code} (${u.count})`).join(', ')}
+              </span>
+            </div>
+          ) : null}
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap gap-2 text-xs font-mono">
+              <button
+                type="button"
+                onClick={() => {
+                  setPreviewStatusFilter('ALL');
+                  setPreviewPage(1);
+                }}
+                className={`px-2.5 py-1 rounded border ${
+                  previewStatusFilter === 'ALL'
+                    ? 'border-[#0F294A] bg-[#0F294A] text-white'
+                    : 'border-slate-200 bg-slate-50 text-slate-700'
+                }`}
+              >
+                All: {validatedPreview.length}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPreviewStatusFilter('VALID');
+                  setPreviewPage(1);
+                }}
+                className={`px-2.5 py-1 rounded border ${
+                  previewStatusFilter === 'VALID'
+                    ? 'border-emerald-700 bg-emerald-700 text-white'
+                    : 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                }`}
+              >
+                Valid: {previewCounts.valid}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPreviewStatusFilter('UPDATE');
+                  setPreviewPage(1);
+                }}
+                className={`px-2.5 py-1 rounded border ${
+                  previewStatusFilter === 'UPDATE'
+                    ? 'border-sky-700 bg-sky-700 text-white'
+                    : 'border-sky-200 bg-sky-50 text-sky-800'
+                }`}
+              >
+                Will Update: {previewCounts.update}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPreviewStatusFilter('DUPLICATE');
+                  setPreviewPage(1);
+                }}
+                className={`px-2.5 py-1 rounded border ${
+                  previewStatusFilter === 'DUPLICATE'
+                    ? 'border-amber-700 bg-amber-700 text-white'
+                    : 'border-amber-200 bg-amber-50 text-amber-800'
+                }`}
+              >
+                Duplicates: {previewCounts.duplicate}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPreviewStatusFilter('INVALID');
+                  setPreviewPage(1);
+                }}
+                className={`px-2.5 py-1 rounded border ${
+                  previewStatusFilter === 'INVALID'
+                    ? 'border-red-700 bg-red-700 text-white'
+                    : 'border-red-200 bg-red-50 text-red-800'
+                }`}
+              >
+                Invalid: {previewCounts.invalid}
+              </button>
+            </div>
+
+            {totalPreviewPages > 1 ? (
+              <div className="inline-flex items-center gap-2 text-xs text-slate-600">
+                <button
+                  type="button"
+                  disabled={safePreviewPage <= 1}
+                  onClick={() => setPreviewPage((p) => Math.max(1, p - 1))}
+                  className="px-2.5 py-1 rounded border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-40"
+                >
+                  Prev
+                </button>
+                <span className="font-mono tabular-nums">
+                  Page {safePreviewPage} / {totalPreviewPages}
+                </span>
+                <button
+                  type="button"
+                  disabled={safePreviewPage >= totalPreviewPages}
+                  onClick={() => setPreviewPage((p) => Math.min(totalPreviewPages, p + 1))}
+                  className="px-2.5 py-1 rounded border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-40"
+                >
+                  Next
+                </button>
+              </div>
+            ) : null}
           </div>
 
           <div className="overflow-x-auto max-h-[420px]">
@@ -738,14 +1218,14 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {validatedPreview.map(({ row, status, reasons }, idx) => (
-                  <tr key={`${row.row_index}-${idx}`} className={status === 'INVALID' ? 'bg-red-50/40' : ''}>
+                {paginatedPreview.map(({ row, originalIndex, status, reasons }) => (
+                  <tr key={`${row.row_index}-${originalIndex}`} className={status === 'INVALID' ? 'bg-red-50/40' : ''}>
                     <td className="py-2 px-2 font-mono text-slate-400">{row.row_index}</td>
                     <td className="py-2 px-2">
                       <input
                         type="text"
                         value={row.roll_no}
-                        onChange={(e) => updatePreviewRow(idx, { roll_no: e.target.value })}
+                        onChange={(e) => updatePreviewRow(originalIndex, { roll_no: e.target.value })}
                         className="w-24 px-2 py-1 border border-slate-300 rounded font-mono bg-white"
                       />
                     </td>
@@ -753,7 +1233,7 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
                       <input
                         type="text"
                         value={row.student_name}
-                        onChange={(e) => updatePreviewRow(idx, { student_name: e.target.value })}
+                        onChange={(e) => updatePreviewRow(originalIndex, { student_name: e.target.value })}
                         className="w-40 px-2 py-1 border border-slate-300 rounded bg-white"
                       />
                     </td>
@@ -761,45 +1241,43 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
                       <input
                         type="text"
                         value={row.father_name}
-                        onChange={(e) => updatePreviewRow(idx, { father_name: e.target.value })}
+                        onChange={(e) => updatePreviewRow(originalIndex, { father_name: e.target.value })}
                         className="w-36 px-2 py-1 border border-slate-300 rounded bg-white"
                       />
                     </td>
                     <td className="py-2 px-2">
                       <select
                         value={row.class_id}
-                        onChange={(e) => updatePreviewRow(idx, { class_id: e.target.value })}
+                        onChange={(e) => updatePreviewRow(originalIndex, { class_id: e.target.value })}
                         className="px-2 py-1 border border-slate-300 rounded bg-white"
                       >
                         <option value="">Select Class</option>
-                        {classMergeModel
-                          .deduplicateClasses(
-                            filterClassesForCollege(
-                              classes,
-                              offeredClassIds,
-                              row.class_id ? [row.class_id] : undefined
-                            ),
-                            studentCountByClassId
-                          )
-                          .map((c) => {
-                            const optionVal =
-                              row.class_id && c.member_ids.includes(row.class_id)
-                                ? row.class_id
-                                : c.class_id;
-                            return (
-                              <option key={c.canonical_key} value={optionVal}>
-                                {c.display_name}
-                                {c.is_merged ? ` (${c.merged_count} merged)` : ''}
-                              </option>
-                            );
-                          })}
+                        {previewBaseClassOptions.map((c) => {
+                          const optionVal =
+                            row.class_id && c.member_ids.includes(row.class_id)
+                              ? row.class_id
+                              : c.class_id;
+                          return (
+                            <option key={c.canonical_key} value={optionVal}>
+                              {c.display_name}
+                              {c.is_merged ? ` (${c.merged_count} merged)` : ''}
+                            </option>
+                          );
+                        })}
+                        {row.class_id &&
+                        classById.has(row.class_id) &&
+                        !previewBaseClassOptions.some((c) => c.member_ids.includes(row.class_id)) ? (
+                          <option value={row.class_id}>
+                            {classById.get(row.class_id)?.class_name}
+                          </option>
+                        ) : null}
                       </select>
                     </td>
                     <td className="py-2 px-2">
                       <input
                         type="text"
                         value={row.section_name}
-                        onChange={(e) => updatePreviewRow(idx, { section_name: e.target.value })}
+                        onChange={(e) => updatePreviewRow(originalIndex, { section_name: e.target.value })}
                         className="w-16 px-2 py-1 border border-slate-300 rounded bg-white"
                       />
                     </td>
@@ -821,7 +1299,7 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
                     <td className="py-2 px-2 text-right">
                       <button
                         type="button"
-                        onClick={() => removePreviewRow(idx)}
+                        onClick={() => removePreviewRow(originalIndex)}
                         className="p-1 text-slate-400 hover:text-red-700"
                         aria-label="Remove row"
                       >
