@@ -1513,6 +1513,30 @@ export interface PublicResultMetaResponse {
     college_name: string;
     tehsil: string;
   }>;
+  classes?: Array<{
+    class_id: string;
+    class_code: string;
+    class_name: string;
+    year_level: 1 | 2;
+  }>;
+}
+
+export interface PublicResultCandidateMatch {
+  student_id: string;
+  roll_no: string;
+  registration_no: string;
+  student_name: string;
+  father_name: string;
+  class_id: string;
+  class_name: string;
+  year_level: 1 | 2;
+  section_name: string;
+  subjects_count: number;
+}
+
+export interface PublicResultMultipleMatchesResponse {
+  multiple_matches: true;
+  matches: PublicResultCandidateMatch[];
 }
 
 export interface PublicResultSubjectRow {
@@ -1527,6 +1551,7 @@ export interface PublicResultSubjectRow {
 }
 
 export interface PublicStudentResultLookupResponse {
+  multiple_matches?: false;
   exam: {
     exam_id: string;
     exam_code: string;

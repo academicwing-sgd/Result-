@@ -28,6 +28,7 @@ import {
 } from '../services/certificateHallExport';
 import type {
   CollegeBrandingAssets,
+  PublicResultCandidateMatch,
   PublicResultMetaResponse,
   PublicStudentResultLookupResponse,
 } from '../types/domain';
@@ -38,16 +39,25 @@ interface PublicResultsPageProps {
   onBackToLogin: () => void;
 }
 
-function readHashLookupParams(): { exam?: string; college?: string; roll?: string } {
+function readHashLookupParams(): {
+  exam?: string;
+  college?: string;
+  roll?: string;
+  year?: '1' | '2';
+  classId?: string;
+} {
   if (typeof window === 'undefined') return {};
   const hash = window.location.hash || '';
   const qIndex = hash.indexOf('?');
   if (qIndex === -1) return {};
   const params = new URLSearchParams(hash.slice(qIndex + 1));
+  const rawYear = params.get('year');
   return {
     exam: params.get('exam') || undefined,
     college: params.get('college') || undefined,
     roll: params.get('roll') || undefined,
+    year: rawYear === '1' || rawYear === '2' ? rawYear : undefined,
+    classId: params.get('class') || undefined,
   };
 }
 
@@ -111,11 +121,14 @@ export function PublicResultsPage({ onBackToLogin }: PublicResultsPageProps) {
   const [loadingMeta, setLoadingMeta] = useState(true);
   const [examId, setExamId] = useState('');
   const [collegeId, setCollegeId] = useState('');
+  const [yearLevel, setYearLevel] = useState<'' | '1' | '2'>('');
+  const [classId, setClassId] = useState('');
   const [rollNo, setRollNo] = useState('');
   const [registrationNo, setRegistrationNo] = useState('');
   const [searching, setSearching] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<PublicStudentResultLookupResponse | null>(null);
+  const [candidateMatches, setCandidateMatches] = useState<PublicResultCandidateMatch[]>([]);
   const [downloadingPdf, setDownloadingPdf] = useState(false);
   const [downloadingCert, setDownloadingCert] = useState(false);
   const [downloadingXlsx, setDownloadingXlsx] = useState(false);
@@ -123,23 +136,39 @@ export function PublicResultsPage({ onBackToLogin }: PublicResultsPageProps) {
   const autoLookedUpRef = useRef(false);
 
   const runLookup = useCallback(
-    async (eId: string, cId: string, rNo: string, regNo?: string) => {
+    async (opts: {
+      eId: string;
+      cId: string;
+      rNo: string;
+      regNo?: string;
+      year?: '' | '1' | '2';
+      clsId?: string;
+      studentId?: string;
+    }) => {
       setError(null);
       setResult(null);
+      setCandidateMatches([]);
       setCopiedSummary(false);
-      if (!eId || !cId || (!rNo.trim() && !regNo?.trim())) {
+      if (!opts.eId || !opts.cId || (!opts.rNo.trim() && !opts.regNo?.trim() && !opts.studentId)) {
         setError('Please select an examination, college, and enter a Roll Number.');
         return;
       }
       setSearching(true);
       try {
         const data = await apiClient.lookupPublicStudentResult({
-          exam_id: eId,
-          college_id: cId,
-          roll_no: rNo.trim(),
-          registration_no: regNo?.trim() || undefined,
+          exam_id: opts.eId,
+          college_id: opts.cId,
+          roll_no: opts.rNo.trim(),
+          registration_no: opts.regNo?.trim() || undefined,
+          year_level: opts.year || undefined,
+          class_id: opts.clsId || undefined,
+          student_id: opts.studentId || undefined,
         });
-        setResult(data);
+        if ('multiple_matches' in data && data.multiple_matches) {
+          setCandidateMatches(data.matches);
+        } else {
+          setResult(data as PublicStudentResultLookupResponse);
+        }
       } catch (err) {
         setError(err instanceof Error ? err.message : 'No matching verified result was found.');
       } finally {
@@ -172,6 +201,8 @@ export function PublicResultsPage({ onBackToLogin }: PublicResultsPageProps) {
 
         if (resolvedExam) setExamId(resolvedExam.exam_id);
         if (resolvedCollege) setCollegeId(resolvedCollege.college_id);
+        if (qrParams.year) setYearLevel(qrParams.year);
+        if (qrParams.classId) setClassId(qrParams.classId);
         if (qrParams.roll) setRollNo(qrParams.roll);
 
         if (
@@ -182,7 +213,13 @@ export function PublicResultsPage({ onBackToLogin }: PublicResultsPageProps) {
           qrParams.roll.trim()
         ) {
           autoLookedUpRef.current = true;
-          void runLookup(matchedExam.exam_id, matchedCollege.college_id, qrParams.roll.trim());
+          void runLookup({
+            eId: matchedExam.exam_id,
+            cId: matchedCollege.college_id,
+            rNo: qrParams.roll.trim(),
+            year: qrParams.year,
+            clsId: qrParams.classId,
+          });
         }
       })
       .catch((err) => {
@@ -216,9 +253,22 @@ export function PublicResultsPage({ onBackToLogin }: PublicResultsPageProps) {
     return () => window.clearTimeout(timer);
   }, [result]);
 
+  const availableClasses = useMemo(() => {
+    const all = meta?.classes || [];
+    if (!yearLevel) return all;
+    return all.filter((cl) => String(cl.year_level) === yearLevel);
+  }, [meta?.classes, yearLevel]);
+
   const handleLookup = async (e: FormEvent) => {
     e.preventDefault();
-    await runLookup(examId, collegeId, rollNo, registrationNo);
+    await runLookup({
+      eId: examId,
+      cId: collegeId,
+      rNo: rollNo,
+      regNo: registrationNo,
+      year: yearLevel,
+      clsId: classId,
+    });
   };
 
   const resultCard = useMemo(() => (result ? mapResultToDmcCard(result) : null), [result]);
@@ -336,7 +386,7 @@ export function PublicResultsPage({ onBackToLogin }: PublicResultsPageProps) {
               Check Official Examination Result
             </h1>
             <p className="mt-1 text-sm text-slate-600 max-w-2xl">
-              Select your examination and college, then enter your Roll Number to view and download your verified Detailed Marks Certificate. Only approved results are shown.
+              Select your examination, college, and optionally Year (Part-I / Part-II) or Class, then enter your Roll Number to view your verified Detailed Marks Certificate. If the same Roll Number exists in both parts, you will be prompted to pick the exact student.
             </p>
           </div>
 
@@ -394,16 +444,62 @@ export function PublicResultsPage({ onBackToLogin }: PublicResultsPageProps) {
             </div>
 
             <div>
+              <label htmlFor="pub-year" className="block text-xs font-medium text-slate-700 mb-1.5">
+                Part / Year
+              </label>
+              <select
+                id="pub-year"
+                value={yearLevel}
+                onChange={(e) => {
+                  const nextYear = e.target.value as '' | '1' | '2';
+                  setYearLevel(nextYear);
+                  if (classId && meta?.classes) {
+                    const clsMatch = meta.classes.find((cl) => cl.class_id === classId);
+                    if (clsMatch && nextYear && String(clsMatch.year_level) !== nextYear) {
+                      setClassId('');
+                    }
+                  }
+                }}
+                className="w-full min-h-[42px] rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0F294A]"
+              >
+                <option value="">All Parts (I &amp; II)</option>
+                <option value="1">Part-I (1st Year)</option>
+                <option value="2">Part-II (2nd Year)</option>
+              </select>
+            </div>
+
+            {meta?.classes && meta.classes.length > 0 ? (
+              <div>
+                <label htmlFor="pub-class" className="block text-xs font-medium text-slate-700 mb-1.5">
+                  Class (optional)
+                </label>
+                <select
+                  id="pub-class"
+                  value={classId}
+                  onChange={(e) => setClassId(e.target.value)}
+                  className="w-full min-h-[42px] rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0F294A]"
+                >
+                  <option value="">All Classes</option>
+                  {availableClasses.map((cl) => (
+                    <option key={cl.class_id} value={cl.class_id}>
+                      Part-{cl.year_level === 2 ? 'II' : 'I'} · {cl.class_name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ) : null}
+
+            <div>
               <label htmlFor="pub-roll" className="block text-xs font-medium text-slate-700 mb-1.5">
                 Roll Number
               </label>
               <input
                 id="pub-roll"
                 type="text"
-                required
+                required={!registrationNo.trim()}
                 value={rollNo}
                 onChange={(e) => setRollNo(e.target.value)}
-                placeholder="e.g. 101"
+                placeholder="e.g. 1 or 101"
                 className="w-full min-h-[42px] rounded-lg border border-slate-300 bg-white px-3 text-sm font-mono text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0F294A]"
               />
             </div>
@@ -422,7 +518,7 @@ export function PublicResultsPage({ onBackToLogin }: PublicResultsPageProps) {
               />
             </div>
 
-            <div className="md:col-span-2">
+            <div className={meta?.classes && meta.classes.length > 0 ? 'md:col-span-2 lg:col-span-4' : 'md:col-span-2'}>
               <button
                 type="submit"
                 disabled={searching || loadingMeta || !examId || !collegeId}
@@ -455,6 +551,57 @@ export function PublicResultsPage({ onBackToLogin }: PublicResultsPageProps) {
             </div>
           ) : null}
         </section>
+
+        {candidateMatches.length > 1 ? (
+          <section className="bg-white border border-amber-300 rounded-xl p-6 space-y-4">
+            <div>
+              <h2 className="text-base font-semibold text-slate-900">
+                Multiple Students Matched Roll Number <span className="font-mono">{rollNo}</span>
+              </h2>
+              <p className="mt-1 text-xs sm:text-sm text-slate-600">
+                This roll number is assigned to more than one student (for example, in both Part-I and Part-II or across different classes). Select the exact student below to open their verified result:
+              </p>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {candidateMatches.map((m) => (
+                <button
+                  key={m.student_id}
+                  type="button"
+                  onClick={() =>
+                    void runLookup({
+                      eId: examId,
+                      cId: collegeId,
+                      rNo: m.roll_no,
+                      year: String(m.year_level) as '1' | '2',
+                      clsId: m.class_id,
+                      studentId: m.student_id,
+                    })
+                  }
+                  className="text-left rounded-xl border border-slate-200 bg-slate-50 hover:bg-white hover:border-[#0F294A] p-4 transition-colors space-y-1.5"
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="inline-flex rounded bg-[#0F294A] px-2 py-0.5 text-[11px] font-semibold text-white">
+                      Part-{m.year_level === 2 ? 'II' : 'I'}
+                    </span>
+                    <span className="text-xs font-semibold text-slate-800">
+                      {m.class_name}
+                      {m.section_name ? ` (Sec ${m.section_name})` : ''}
+                    </span>
+                  </div>
+                  <div className="text-sm font-bold text-slate-900">{m.student_name}</div>
+                  <div className="text-xs text-slate-600">
+                    Father&apos;s Name: <span className="font-medium text-slate-800">{m.father_name || '—'}</span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-500 font-mono">
+                    <span>Roll: {m.roll_no}</span>
+                    {m.registration_no ? <span>Reg: {m.registration_no}</span> : null}
+                    <span>{m.subjects_count} subject(s)</span>
+                  </div>
+                </button>
+              ))}
+            </div>
+          </section>
+        ) : null}
 
         {result && resultCard ? (
           <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">

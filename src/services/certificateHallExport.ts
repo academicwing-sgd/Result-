@@ -93,6 +93,8 @@ export function buildVerifyDeepLink(card: StudentDmcCard, originUrl?: string): s
     exam: card.exam_id,
     college: card.college_id,
     roll: card.roll_no,
+    year: String(card.year_level === 2 ? 2 : 1),
+    class: card.class_id,
   });
   return `${origin.replace(/\/+$/, '')}/#/results-lookup?${params.toString()}`;
 }

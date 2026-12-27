@@ -1528,13 +1528,22 @@ export const apiClient = {
     college_id: string;
     roll_no: string;
     registration_no?: string;
-  }): Promise<PublicStudentResultLookupResponse> {
+    year_level?: '1' | '2' | '';
+    class_id?: string;
+    student_id?: string;
+  }): Promise<
+    | PublicStudentResultLookupResponse
+    | import('../types/domain').PublicResultMultipleMatchesResponse
+  > {
     const q = new URLSearchParams();
     q.set('exam_id', params.exam_id);
     q.set('college_id', params.college_id);
-    q.set('roll_no', params.roll_no);
+    if (params.roll_no) q.set('roll_no', params.roll_no);
     if (params.registration_no) q.set('registration_no', params.registration_no);
-    return requestJson<PublicStudentResultLookupResponse>(`/api/public/results/lookup?${q.toString()}`);
+    if (params.year_level) q.set('year_level', params.year_level);
+    if (params.class_id) q.set('class_id', params.class_id);
+    if (params.student_id) q.set('student_id', params.student_id);
+    return requestJson(`/api/public/results/lookup?${q.toString()}`);
   },
 
   promoteCollegeStudents(payload: {

@@ -355,8 +355,11 @@ export default {
         const college = String(bodyPayload.college_id || '').trim();
         const roll = String(bodyPayload.roll_no || '').trim().toLowerCase();
         const reg = String(bodyPayload.registration_no || '').trim().toLowerCase();
-        if (exam && college && (roll || reg)) {
-          const qp = new URLSearchParams({ exam, college, roll, reg });
+        const year = String(bodyPayload.year_level || '').trim();
+        const cls = String(bodyPayload.class_id || '').trim();
+        const sid = String(bodyPayload.student_id || '').trim();
+        if (exam && college && (roll || reg || sid)) {
+          const qp = new URLSearchParams({ exam, college, roll, reg, year, cls, sid });
           cacheKey = new Request(`${url.origin}/__edge-cache/public-result?${qp.toString()}`, {
             method: 'GET',
           });

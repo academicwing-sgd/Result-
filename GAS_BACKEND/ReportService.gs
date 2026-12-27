@@ -920,8 +920,8 @@ const ReportService = {
   },
 
   getPublicResultsMeta: function () {
-    const depSheets = ['Examinations', 'Teacher_Submissions', 'Colleges'];
-    return SheetRepository.cachedPayload('PUB_META', ['v1'], depSheets, 120, function () {
+    const depSheets = ['Examinations', 'Teacher_Submissions', 'Colleges', 'Classes'];
+    return SheetRepository.cachedPayload('PUB_META', ['v2'], depSheets, 120, function () {
       SheetRepository.prefetch(depSheets);
       const allExams = SheetRepository.readAll('Examinations').filter(function (e) {
         return String(e.status || '').toUpperCase() !== 'DRAFT';
@@ -948,6 +948,15 @@ const ReportService = {
           return String(a.college_name || '').localeCompare(String(b.college_name || ''));
         });
 
+      const classes = SheetRepository.readAll('Classes')
+        .filter(function (cl) { return SheetRepository.isTrue(cl.is_active); })
+        .sort(function (a, b) {
+          const ay = Number(a.year_level) === 2 ? 2 : 1;
+          const by = Number(b.year_level) === 2 ? 2 : 1;
+          if (ay !== by) return ay - by;
+          return String(a.class_name || '').localeCompare(String(b.class_name || ''));
+        });
+
       return {
         exams: allExams.map(function (e) {
           const eid = String(e.exam_id);
@@ -968,6 +977,14 @@ const ReportService = {
             college_code: String(c.college_code || ''),
             college_name: String(c.college_name || ''),
             tehsil: String(c.tehsil || 'Sargodha')
+          };
+        }),
+        classes: classes.map(function (cl) {
+          return {
+            class_id: String(cl.class_id),
+            class_code: String(cl.class_code || ''),
+            class_name: String(cl.class_name || ''),
+            year_level: Number(cl.year_level) === 2 ? 2 : 1
           };
         })
       };
@@ -997,8 +1014,12 @@ const ReportService = {
     const collegeId = String(p.college_id || '').trim();
     const rollNo = String(p.roll_no || '').trim();
     const registrationNo = String(p.registration_no || '').trim();
+    const yearLevelRaw = String(p.year_level || '').trim();
+    const yearLevel = (yearLevelRaw === '1' || yearLevelRaw === '2') ? Number(yearLevelRaw) : null;
+    const filterClassId = String(p.class_id || '').trim();
+    const filterStudentId = String(p.student_id || '').trim();
 
-    if (!examId || !collegeId || (!rollNo && !registrationNo)) {
+    if (!examId || !collegeId || (!rollNo && !registrationNo && !filterStudentId)) {
       throw new Error('VALIDATION: Examination, College, and Roll Number (or Registration Number) are required.');
     }
 
@@ -1011,7 +1032,7 @@ const ReportService = {
 
     return SheetRepository.cachedPayload(
       'PUB_LOOKUP',
-      [examId, collegeId, rollLower, regLower],
+      [examId, collegeId, rollLower, regLower, yearLevelRaw, filterClassId, filterStudentId],
       depSheets,
       90,
       function () {
@@ -1027,29 +1048,43 @@ const ReportService = {
     });
     if (!college) throw new Error('NOT_FOUND: Selected college was not found.');
 
+    const classMap = {};
+    SheetRepository.readAll('Classes').forEach(function (c) {
+      classMap[String(c.class_id)] = c;
+    });
+
     const matchedStudents = SheetRepository.readAll('Students').filter(function (st) {
       if (String(st.college_id) !== collegeId) return false;
+      if (filterStudentId) return String(st.student_id) === filterStudentId;
       if (rollNo && String(st.roll_no || '').trim().toLowerCase() !== rollLower) return false;
       if (registrationNo && String(st.registration_no || '').trim().toLowerCase() !== regLower) return false;
+      const clsRec = classMap[String(st.class_id || '')] || {};
+      const stYear = Number(clsRec.year_level) === 2 ? 2 : 1;
+      if (yearLevel !== null && stYear !== yearLevel) return false;
+      if (filterClassId && String(st.class_id || '') !== filterClassId) return false;
       return true;
     });
     matchedStudents.sort(function (a, b) {
       const aAct = SheetRepository.isTrue(a.is_active) ? 1 : 0;
       const bAct = SheetRepository.isTrue(b.is_active) ? 1 : 0;
       if (bAct !== aAct) return bAct - aAct;
+      const aCls = classMap[String(a.class_id || '')] || {};
+      const bCls = classMap[String(b.class_id || '')] || {};
+      const ay = Number(aCls.year_level) === 2 ? 2 : 1;
+      const by = Number(bCls.year_level) === 2 ? 2 : 1;
+      if (ay !== by) return ay - by;
+      const nameCmp = String(aCls.class_name || '').localeCompare(String(bCls.class_name || ''));
+      if (nameCmp !== 0) return nameCmp;
       return String(b.updated_at || '').localeCompare(String(a.updated_at || ''));
     });
 
-    const student = matchedStudents[0];
-    if (!student) {
-      throw new Error('NOT_FOUND: No student record matched that Roll Number in the selected college.');
+    if (matchedStudents.length === 0) {
+      throw new Error(
+        (yearLevel !== null || filterClassId)
+          ? 'NOT_FOUND: No student record matched that Roll Number for the selected Part/Class in this college.'
+          : 'NOT_FOUND: No student record matched that Roll Number in the selected college.'
+      );
     }
-
-    const studentId = String(student.student_id);
-    const classId = String(student.class_id || '');
-    const cls = SheetRepository.readAll('Classes').find(function (c) {
-      return String(c.class_id) === classId;
-    }) || {};
 
     const collegeSubs = SheetRepository.readAll('College_Submissions').filter(function (cs) {
       const st = String(cs.status || '').toUpperCase();
@@ -1089,49 +1124,92 @@ const ReportService = {
       subjectMap[String(sb.subject_id)] = sb;
     });
 
-    const approvedEntries = [];
-    let latestApprovedAt = null;
-    SheetRepository.readAll('Result_Entries').forEach(function (re) {
-      if (
-        String(re.exam_id) !== examId ||
-        String(re.college_id) !== collegeId ||
-        String(re.student_id) !== studentId
-      ) {
-        return;
-      }
-      const key = [
-        String(re.exam_id),
-        String(re.college_id),
-        String(re.class_id),
-        String(re.subject_id),
-        String(re.teacher_id)
-      ].join('::');
-      const subRec = approvedSubsByKey[key];
-      if (!subRec) return;
+    const allResultEntries = SheetRepository.readAll('Result_Entries');
+    function collectApprovedForStudent(targetStudentId) {
+      const rows = [];
+      let revMax = null;
+      allResultEntries.forEach(function (re) {
+        if (
+          String(re.exam_id) !== examId ||
+          String(re.college_id) !== collegeId ||
+          String(re.student_id) !== targetStudentId
+        ) {
+          return;
+        }
+        const key = [
+          String(re.exam_id),
+          String(re.college_id),
+          String(re.class_id),
+          String(re.subject_id),
+          String(re.teacher_id)
+        ].join('::');
+        const subRec = approvedSubsByKey[key];
+        if (!subRec) return;
 
-      const revAt = subRec.reviewed_at ? String(subRec.reviewed_at) : null;
-      if (revAt && (!latestApprovedAt || revAt > latestApprovedAt)) {
-        latestApprovedAt = revAt;
-      }
-      const sb = subjectMap[String(re.subject_id)] || {};
-      const isAbsent = SheetRepository.isTrue(re.is_absent) || String(re.computed_status || '').toUpperCase() === 'ABSENT';
-      const rawMarks = re.marks_obtained;
-      const parsedMarks = (rawMarks === '' || rawMarks === null || rawMarks === undefined) ? null : Number(rawMarks);
-      approvedEntries.push({
-        subject_id: String(re.subject_id),
-        subject_code: String(sb.subject_code || re.subject_id),
-        subject_name: String(sb.subject_name || re.subject_id),
-        max_marks: Number(re.max_marks || 100),
-        pass_marks: Number(re.pass_marks || 33),
-        marks_obtained: isAbsent ? null : (isFinite(parsedMarks) ? parsedMarks : null),
-        is_absent: isAbsent,
-        computed_status: isAbsent ? 'ABSENT' : (String(re.computed_status || 'PASS').toUpperCase() === 'FAIL' ? 'FAIL' : 'PASS')
+        const revAt = subRec.reviewed_at ? String(subRec.reviewed_at) : null;
+        if (revAt && (!revMax || revAt > revMax)) revMax = revAt;
+        const sb = subjectMap[String(re.subject_id)] || {};
+        const isAbsent = SheetRepository.isTrue(re.is_absent) || String(re.computed_status || '').toUpperCase() === 'ABSENT';
+        const rawMarks = re.marks_obtained;
+        const parsedMarks = (rawMarks === '' || rawMarks === null || rawMarks === undefined) ? null : Number(rawMarks);
+        rows.push({
+          subject_id: String(re.subject_id),
+          subject_code: String(sb.subject_code || re.subject_id),
+          subject_name: String(sb.subject_name || re.subject_id),
+          max_marks: Number(re.max_marks || 100),
+          pass_marks: Number(re.pass_marks || 33),
+          marks_obtained: isAbsent ? null : (isFinite(parsedMarks) ? parsedMarks : null),
+          is_absent: isAbsent,
+          computed_status: isAbsent ? 'ABSENT' : (String(re.computed_status || 'PASS').toUpperCase() === 'FAIL' ? 'FAIL' : 'PASS')
+        });
       });
+      return { rows: rows, latestApprovedAt: revMax };
+    }
+
+    const approvedMatches = [];
+    matchedStudents.forEach(function (st) {
+      const found = collectApprovedForStudent(String(st.student_id));
+      if (found.rows.length > 0) {
+        approvedMatches.push({ student: st, rows: found.rows, latestApprovedAt: found.latestApprovedAt });
+      }
     });
 
-    if (approvedEntries.length === 0) {
-      throw new Error('NOT_FOUND: Verified results for this Roll Number are not yet approved or published for the selected examination.');
+    if (approvedMatches.length === 0) {
+      throw new Error(
+        matchedStudents.length > 1
+          ? 'NOT_FOUND: Multiple students share this Roll Number, and none have approved results published for the selected examination yet.'
+          : 'NOT_FOUND: Verified results for this Roll Number are not yet approved or published for the selected examination.'
+      );
     }
+
+    if (approvedMatches.length > 1) {
+      return {
+        multiple_matches: true,
+        matches: approvedMatches.map(function (item) {
+          const st = item.student;
+          const cl = classMap[String(st.class_id || '')] || {};
+          return {
+            student_id: String(st.student_id),
+            roll_no: String(st.roll_no),
+            registration_no: String(st.registration_no || ''),
+            student_name: String(st.student_name || ''),
+            father_name: String(st.father_name || ''),
+            class_id: String(st.class_id || ''),
+            class_name: String(cl.class_name || st.class_id || ''),
+            year_level: Number(cl.year_level) === 2 ? 2 : 1,
+            section_name: String(st.section_name || ''),
+            subjects_count: item.rows.length
+          };
+        })
+      };
+    }
+
+    const student = approvedMatches[0].student;
+    const approvedEntries = approvedMatches[0].rows;
+    const latestApprovedAt = approvedMatches[0].latestApprovedAt;
+    const studentId = String(student.student_id);
+    const classId = String(student.class_id || '');
+    const cls = classMap[classId] || {};
 
     approvedEntries.sort(function (a, b) {
       return a.subject_name.localeCompare(b.subject_name);

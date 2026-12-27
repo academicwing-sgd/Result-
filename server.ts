@@ -244,6 +244,9 @@ export async function createApp(options: { attachFrontend?: boolean } = {}) {
           college_id: req.query.college_id ? String(req.query.college_id) : '',
           roll_no: req.query.roll_no ? String(req.query.roll_no) : '',
           registration_no: req.query.registration_no ? String(req.query.registration_no) : '',
+          year_level: req.query.year_level ? String(req.query.year_level) : '',
+          class_id: req.query.class_id ? String(req.query.class_id) : '',
+          student_id: req.query.student_id ? String(req.query.student_id) : '',
         },
         null,
         ipHash

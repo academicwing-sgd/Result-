@@ -7634,6 +7634,12 @@ export function handleLocalSqliteAction(
         )
         .all() as Array<Record<string, unknown>>;
 
+      const classes = db
+        .prepare(
+          'SELECT class_id, class_code, class_name, year_level FROM Classes WHERE is_active = 1 ORDER BY year_level ASC, class_name ASC'
+        )
+        .all() as Array<Record<string, unknown>>;
+
       return {
         exams: exams.map((e) => ({
           exam_id: String(e.exam_id),
@@ -7649,6 +7655,12 @@ export function handleLocalSqliteAction(
           college_code: String(c.college_code),
           college_name: String(c.college_name),
           tehsil: String(c.tehsil || 'Sargodha'),
+        })),
+        classes: classes.map((cl) => ({
+          class_id: String(cl.class_id),
+          class_code: String(cl.class_code || ''),
+          class_name: String(cl.class_name || ''),
+          year_level: (Number(cl.year_level) === 2 ? 2 : 1) as 1 | 2,
         })),
       };
     }
@@ -7666,8 +7678,12 @@ export function handleLocalSqliteAction(
       const collegeId = String(payload.college_id || '').trim();
       const rollNo = String(payload.roll_no || '').trim();
       const registrationNo = String(payload.registration_no || '').trim();
+      const yearLevelRaw = String(payload.year_level || '').trim();
+      const yearLevel = yearLevelRaw === '1' || yearLevelRaw === '2' ? Number(yearLevelRaw) : null;
+      const filterClassId = String(payload.class_id || '').trim();
+      const filterStudentId = String(payload.student_id || '').trim();
 
-      if (!examId || !collegeId || (!rollNo && !registrationNo)) {
+      if (!examId || !collegeId || (!rollNo && !registrationNo && !filterStudentId)) {
         throw new Error('VALIDATION: Examination, College, and Roll Number (or Registration Number) are required.');
       }
 
@@ -7682,32 +7698,102 @@ export function handleLocalSqliteAction(
       if (!college) throw new Error('NOT_FOUND: Selected college was not found.');
 
       const studentConditions = ['st.college_id = ?'];
-      const studentParams: string[] = [collegeId];
-      if (rollNo) {
-        studentConditions.push('lower(st.roll_no) = lower(?)');
-        studentParams.push(rollNo);
-      }
-      if (registrationNo) {
-        studentConditions.push('lower(st.registration_no) = lower(?)');
-        studentParams.push(registrationNo);
+      const studentParams: Array<string | number> = [collegeId];
+      if (filterStudentId) {
+        studentConditions.push('st.student_id = ?');
+        studentParams.push(filterStudentId);
+      } else {
+        if (rollNo) {
+          studentConditions.push('lower(st.roll_no) = lower(?)');
+          studentParams.push(rollNo);
+        }
+        if (registrationNo) {
+          studentConditions.push('lower(st.registration_no) = lower(?)');
+          studentParams.push(registrationNo);
+        }
+        if (yearLevel !== null) {
+          studentConditions.push('COALESCE(cls.year_level, 1) = ?');
+          studentParams.push(yearLevel);
+        }
+        if (filterClassId) {
+          studentConditions.push('st.class_id = ?');
+          studentParams.push(filterClassId);
+        }
       }
 
-      const student = db
+      const matchedStudents = db
         .prepare(`
           SELECT st.student_id, st.roll_no, st.registration_no, st.student_name, st.father_name,
-                 st.class_id, st.section_name, cls.class_name, cls.year_level
+                 st.class_id, st.section_name, st.is_active, st.updated_at, cls.class_name, cls.year_level
           FROM Students st
           LEFT JOIN Classes cls ON cls.class_id = st.class_id
           WHERE ${studentConditions.join(' AND ')}
-          ORDER BY st.is_active DESC, st.updated_at DESC
-          LIMIT 1
+          ORDER BY st.is_active DESC, COALESCE(cls.year_level, 1) ASC, cls.class_name ASC, st.updated_at DESC
         `)
-        .get(...studentParams) as Record<string, unknown> | undefined;
+        .all(...studentParams) as Array<Record<string, unknown>>;
 
-      if (!student) {
-        throw new Error('NOT_FOUND: No student record matched that Roll Number in the selected college.');
+      if (matchedStudents.length === 0) {
+        throw new Error(
+          yearLevel || filterClassId
+            ? 'NOT_FOUND: No student record matched that Roll Number for the selected Part/Class in this college.'
+            : 'NOT_FOUND: No student record matched that Roll Number in the selected college.'
+        );
       }
 
+      const fetchApprovedRows = (targetStudentId: string) =>
+        db
+          .prepare(`
+            SELECT
+              re.subject_id, re.max_marks, re.pass_marks, re.marks_obtained, re.is_absent, re.computed_status,
+              sub.subject_code, sub.subject_name,
+              ts.reviewed_at
+            FROM Result_Entries re
+            INNER JOIN Teacher_Submissions ts
+              ON ts.exam_id = re.exam_id
+              AND ts.college_id = re.college_id
+              AND ts.class_id = re.class_id
+              AND ts.subject_id = re.subject_id
+              AND ts.teacher_id = re.teacher_id
+              AND ts.status = 'APPROVED'
+            LEFT JOIN Subjects sub ON sub.subject_id = re.subject_id
+            WHERE re.exam_id = ? AND re.college_id = ? AND re.student_id = ?
+            ORDER BY sub.subject_name ASC
+          `)
+          .all(examId, collegeId, targetStudentId) as Array<Record<string, unknown>>;
+
+      // Resolve only matched students who have approved marks for this examination
+      const approvedMatches = matchedStudents
+        .map((st) => ({ student: st, rows: fetchApprovedRows(String(st.student_id)) }))
+        .filter((item) => item.rows.length > 0);
+
+      if (approvedMatches.length === 0) {
+        throw new Error(
+          matchedStudents.length > 1
+            ? 'NOT_FOUND: Multiple students share this Roll Number, and none have approved results published for the selected examination yet.'
+            : 'NOT_FOUND: Verified results for this Roll Number are not yet approved or published for the selected examination.'
+        );
+      }
+
+      if (approvedMatches.length > 1) {
+        return {
+          multiple_matches: true as const,
+          matches: approvedMatches.map(({ student: st, rows }) => ({
+            student_id: String(st.student_id),
+            roll_no: String(st.roll_no),
+            registration_no: String(st.registration_no || ''),
+            student_name: String(st.student_name),
+            father_name: String(st.father_name || ''),
+            class_id: String(st.class_id),
+            class_name: String(st.class_name || st.class_id),
+            year_level: (Number(st.year_level) === 2 ? 2 : 1) as 1 | 2,
+            section_name: String(st.section_name || ''),
+            subjects_count: rows.length,
+          })),
+        };
+      }
+
+      const student = approvedMatches[0].student;
+      const approvedRows = approvedMatches[0].rows;
       const studentId = String(student.student_id);
       const classId = String(student.class_id);
 
@@ -7716,33 +7802,6 @@ export function handleLocalSqliteAction(
           "SELECT status, reviewed_at, submitted_at FROM College_Submissions WHERE exam_id = ? AND college_id = ? AND status IN ('APPROVED', 'DISTRICT_ACCEPTED') ORDER BY version_no DESC LIMIT 1"
         )
         .get(examId, collegeId) as { status?: string; reviewed_at?: string; submitted_at?: string } | undefined;
-
-      // Only expose marks belonging to APPROVED teacher submissions (never drafts or unverified entries).
-      const approvedRows = db
-        .prepare(`
-          SELECT
-            re.subject_id, re.max_marks, re.pass_marks, re.marks_obtained, re.is_absent, re.computed_status,
-            sub.subject_code, sub.subject_name,
-            ts.reviewed_at
-          FROM Result_Entries re
-          INNER JOIN Teacher_Submissions ts
-            ON ts.exam_id = re.exam_id
-            AND ts.college_id = re.college_id
-            AND ts.class_id = re.class_id
-            AND ts.subject_id = re.subject_id
-            AND ts.teacher_id = re.teacher_id
-            AND ts.status = 'APPROVED'
-          LEFT JOIN Subjects sub ON sub.subject_id = re.subject_id
-          WHERE re.exam_id = ? AND re.college_id = ? AND re.student_id = ?
-          ORDER BY sub.subject_name ASC
-        `)
-        .all(examId, collegeId, studentId) as Array<Record<string, unknown>>;
-
-      if (approvedRows.length === 0) {
-        throw new Error(
-          'NOT_FOUND: Verified results for this Roll Number are not yet approved or published for the selected examination.'
-        );
-      }
 
       const subjects = approvedRows.map((r) => ({
         subject_id: String(r.subject_id),
