@@ -747,6 +747,115 @@ function writeRosterExclusionsMap(
   );
 }
 
+const EXAM_DATESHEET_CONFIG_KEY = 'EXAM_DATESHEET_CONFIG_JSON';
+
+const DEFAULT_DATESHEET_SHIFTS = [
+  {
+    shift_id: 'SHIFT_MORNING',
+    name: 'Morning Shift',
+    code: 'MORN',
+    reporting_time: '08:30',
+    start_time: '09:00',
+    end_time: '12:00',
+  },
+  {
+    shift_id: 'SHIFT_EVENING',
+    name: 'Evening Shift',
+    code: 'EVE',
+    reporting_time: '13:30',
+    start_time: '14:00',
+    end_time: '17:00',
+  },
+];
+
+interface StoredDatesheetConfig {
+  shifts: Array<{
+    shift_id: string;
+    name: string;
+    code: string;
+    reporting_time: string;
+    start_time: string;
+    end_time: string;
+  }>;
+  halls: Array<{
+    hall_id: string;
+    college_id: string;
+    hall_name: string;
+    building: string;
+    capacity: number;
+    invigilators_count: number;
+    notes?: string;
+  }>;
+  entries: Array<{
+    entry_id: string;
+    exam_id: string;
+    college_id: string;
+    date: string;
+    shift_id: string;
+    start_time: string;
+    end_time: string;
+    reporting_time: string;
+    year_level: 1 | 2;
+    class_id: string;
+    subject_id: string;
+    hall_ids: string[];
+    expected_students: number;
+    instructions: string;
+  }>;
+  updated_at: string | null;
+  updated_by?: string | null;
+}
+
+function readExamDatesheetConfig(db: DatabaseSync): StoredDatesheetConfig {
+  const raw = getSettingValue(db, EXAM_DATESHEET_CONFIG_KEY, '');
+  if (!raw) {
+    return {
+      shifts: DEFAULT_DATESHEET_SHIFTS.map((s) => ({ ...s })),
+      halls: [],
+      entries: [],
+      updated_at: null,
+      updated_by: null,
+    };
+  }
+  try {
+    const parsed = JSON.parse(raw) as Partial<StoredDatesheetConfig>;
+    return {
+      shifts:
+        Array.isArray(parsed.shifts) && parsed.shifts.length > 0
+          ? parsed.shifts
+          : DEFAULT_DATESHEET_SHIFTS.map((s) => ({ ...s })),
+      halls: Array.isArray(parsed.halls) ? parsed.halls : [],
+      entries: Array.isArray(parsed.entries) ? parsed.entries : [],
+      updated_at: typeof parsed.updated_at === 'string' ? parsed.updated_at : null,
+      updated_by: typeof parsed.updated_by === 'string' ? parsed.updated_by : null,
+    };
+  } catch {
+    return {
+      shifts: DEFAULT_DATESHEET_SHIFTS.map((s) => ({ ...s })),
+      halls: [],
+      entries: [],
+      updated_at: null,
+      updated_by: null,
+    };
+  }
+}
+
+function writeExamDatesheetConfig(
+  db: DatabaseSync,
+  config: StoredDatesheetConfig,
+  updatedBy: string,
+  now: string
+): void {
+  upsertSettingValue(
+    db,
+    EXAM_DATESHEET_CONFIG_KEY,
+    JSON.stringify(config),
+    'Exam datesheet schedule, shifts, paper timings, and hall allocations across Sargodha colleges',
+    updatedBy,
+    now
+  );
+}
+
 function filterStudentsForAssignment(
   db: DatabaseSync,
   allClassStudents: Array<Record<string, unknown>>,
@@ -3007,18 +3116,85 @@ export function handleLocalSqliteAction(
         .prepare('SELECT subject_id FROM Subjects WHERE upper(subject_code) = ? AND subject_id != ?')
         .get(subjectCode, subjectId);
       if (dup) throw new Error('VALIDATION: Another subject already uses this code.');
+      const syncActiveExams = payload.sync_active_exams !== false;
       db.prepare(`
         UPDATE Subjects
         SET subject_code = ?, subject_name = ?, stream = ?, default_max_marks = ?, default_pass_marks = ?, grading_mode = ?
         WHERE subject_id = ?
       `).run(subjectCode, subjectName, stream, defaultMaxMarks, defaultPassMarks, gradingMode, subjectId);
+
+      let syncedExamsCount = 0;
+      let syncedExamSubjectsCount = 0;
+      if (syncActiveExams) {
+        const editableExams = db
+          .prepare(`SELECT exam_id FROM Examinations WHERE status IN ('DRAFT', 'ACTIVE')`)
+          .all() as Array<{ exam_id: string }>;
+        const affectedExamIds = new Set<string>();
+        const updateExamSubStmt = db.prepare(`
+          UPDATE Exam_Subjects
+          SET max_marks = ?, pass_marks = ?, grading_mode = ?
+          WHERE exam_id = ? AND subject_id = ?
+        `);
+        const approvedSubIdsStmt = db.prepare(`
+          SELECT submission_id FROM Teacher_Submissions
+          WHERE exam_id = ? AND subject_id = ? AND status = 'APPROVED'
+        `);
+        const entriesStmt = db.prepare(`
+          SELECT result_id, submission_id, marks_obtained, is_absent, computed_status
+          FROM Result_Entries
+          WHERE exam_id = ? AND subject_id = ?
+        `);
+        const updateEntryStmt = db.prepare(`
+          UPDATE Result_Entries
+          SET max_marks = ?, pass_marks = ?, computed_status = ?
+          WHERE result_id = ?
+        `);
+
+        for (const ex of editableExams) {
+          const info = updateExamSubStmt.run(defaultMaxMarks, defaultPassMarks, gradingMode, ex.exam_id, subjectId);
+          if (Number(info.changes) > 0) {
+            syncedExamSubjectsCount += Number(info.changes);
+            affectedExamIds.add(ex.exam_id);
+            const approvedSubIds = new Set(
+              (approvedSubIdsStmt.all(ex.exam_id, subjectId) as Array<{ submission_id: string }>).map(
+                (r) => r.submission_id
+              )
+            );
+            const entries = entriesStmt.all(ex.exam_id, subjectId) as Array<{
+              result_id: string;
+              submission_id: string | null;
+              marks_obtained: number | null;
+              is_absent: number;
+              computed_status: string;
+            }>;
+            for (const entry of entries) {
+              if (entry.submission_id && approvedSubIds.has(entry.submission_id)) continue;
+              let nextStatus = String(entry.computed_status || 'PENDING');
+              if (
+                Number(entry.is_absent) !== 1 &&
+                gradingMode === 'MARKS' &&
+                entry.marks_obtained !== null &&
+                entry.marks_obtained !== undefined &&
+                Number.isFinite(Number(entry.marks_obtained)) &&
+                Number(entry.marks_obtained) <= defaultMaxMarks
+              ) {
+                nextStatus = Number(entry.marks_obtained) >= defaultPassMarks ? 'PASS' : 'FAIL';
+              }
+              updateEntryStmt.run(defaultMaxMarks, defaultPassMarks, nextStatus, entry.result_id);
+            }
+          }
+        }
+        syncedExamsCount = affectedExamIds.size;
+      }
+
       writeAudit(
         db,
         { user_id: auth.sanitized.user_id, role: auth.sanitized.role, college_id: auth.sanitized.college_id },
         'SUBJECT_UPDATED',
         'Subjects',
         subjectId,
-        `Updated subject ${subjectName} (${subjectCode})`,
+        `Updated subject ${subjectName} (${subjectCode}) · Max ${defaultMaxMarks} / Pass ${defaultPassMarks}` +
+          (syncedExamSubjectsCount > 0 ? ` · Synced ${syncedExamsCount} active/draft exam(s)` : ''),
         ipHash
       );
       const updated = db.prepare('SELECT * FROM Subjects WHERE subject_id = ?').get(subjectId) as Record<string, unknown>;
@@ -3027,6 +3203,8 @@ export function handleLocalSqliteAction(
         default_max_marks: Number(updated.default_max_marks),
         default_pass_marks: Number(updated.default_pass_marks),
         is_active: Number(updated.is_active) === 1,
+        synced_exams_count: syncedExamsCount,
+        synced_exam_subjects_count: syncedExamSubjectsCount,
       };
     }
 
@@ -4015,6 +4193,161 @@ export function handleLocalSqliteAction(
         hidden_student_ids: hiddenIds,
         updated_at: now,
       };
+    }
+
+    case 'controller.datesheet.get': {
+      const auth = requireSession(db, token, [
+        'SYSTEM_ADMIN',
+        'DISTRICT_FOCAL_PERSON',
+        'COLLEGE_CONTROLLER',
+        'PRINCIPAL',
+        'TEACHER',
+      ]);
+      const full = readExamDatesheetConfig(db);
+      const isDistrict =
+        auth.sanitized.role === 'SYSTEM_ADMIN' || auth.sanitized.role === 'DISTRICT_FOCAL_PERSON';
+      if (isDistrict) {
+        const filterCollegeId = String(payload.college_id || '').trim();
+        if (!filterCollegeId) return full;
+        return {
+          ...full,
+          halls: full.halls.filter((h) => String(h.college_id) === filterCollegeId),
+          entries: full.entries.filter((e) => String(e.college_id) === filterCollegeId),
+        };
+      }
+      const ownCollegeId = String(auth.sanitized.college_id || '');
+      return {
+        ...full,
+        halls: full.halls.filter((h) => String(h.college_id) === ownCollegeId),
+        entries: full.entries.filter((e) => String(e.college_id) === ownCollegeId),
+      };
+    }
+
+    case 'controller.datesheet.save': {
+      const auth = requireSession(db, token, [
+        'SYSTEM_ADMIN',
+        'DISTRICT_FOCAL_PERSON',
+        'COLLEGE_CONTROLLER',
+      ]);
+      const isController = auth.sanitized.role === 'COLLEGE_CONTROLLER';
+      const ownCollegeId = String(auth.sanitized.college_id || '');
+      const targetCollegeId = isController
+        ? ownCollegeId
+        : String(payload.college_id || '').trim();
+      if (isController && !ownCollegeId) {
+        throw new Error('FORBIDDEN: College scope missing for controller session.');
+      }
+
+      const current = readExamDatesheetConfig(db);
+      const now = new Date().toISOString();
+
+      const nextShifts =
+        Array.isArray(payload.shifts) && payload.shifts.length > 0
+          ? payload.shifts
+              .filter((s) => s && typeof s === 'object' && String((s as Record<string, unknown>).shift_id || '').trim())
+              .map((s) => {
+                const r = s as Record<string, unknown>;
+                const name = String(r.name || 'Shift').trim();
+                return {
+                  shift_id: String(r.shift_id).trim(),
+                  name,
+                  code: String(r.code || name.slice(0, 4).toUpperCase()).trim().toUpperCase(),
+                  reporting_time: String(r.reporting_time || '08:30').trim(),
+                  start_time: String(r.start_time || '09:00').trim(),
+                  end_time: String(r.end_time || '12:00').trim(),
+                };
+              })
+          : current.shifts;
+
+      const sanitizeHalls = (rawList: unknown[], forcedCollegeId?: string) =>
+        rawList
+          .filter((h) => h && typeof h === 'object' && String((h as Record<string, unknown>).hall_id || '').trim())
+          .map((h) => {
+            const r = h as Record<string, unknown>;
+            return {
+              hall_id: String(r.hall_id).trim(),
+              college_id: forcedCollegeId || String(r.college_id || '').trim(),
+              hall_name: String(r.hall_name || 'Hall').trim(),
+              building: String(r.building || 'Main Block').trim(),
+              capacity: Math.max(1, Math.round(Number(r.capacity) || 40)),
+              invigilators_count: Math.max(0, Math.round(Number(r.invigilators_count) || 2)),
+              notes: String(r.notes || '').trim(),
+            };
+          })
+          .filter((h) => h.college_id);
+
+      const sanitizeEntries = (rawList: unknown[], forcedCollegeId?: string) =>
+        rawList
+          .filter((e) => e && typeof e === 'object' && String((e as Record<string, unknown>).entry_id || '').trim())
+          .map((e) => {
+            const r = e as Record<string, unknown>;
+            return {
+              entry_id: String(r.entry_id).trim(),
+              exam_id: String(r.exam_id || '').trim(),
+              college_id: forcedCollegeId || String(r.college_id || '').trim(),
+              date: String(r.date || '').trim(),
+              shift_id: String(r.shift_id || 'SHIFT_MORNING').trim(),
+              start_time: String(r.start_time || '09:00').trim(),
+              end_time: String(r.end_time || '12:00').trim(),
+              reporting_time: String(r.reporting_time || '08:30').trim(),
+              year_level: (Number(r.year_level) === 2 ? 2 : 1) as 1 | 2,
+              class_id: String(r.class_id || '').trim(),
+              subject_id: String(r.subject_id || '').trim(),
+              hall_ids: Array.isArray(r.hall_ids)
+                ? Array.from(new Set(r.hall_ids.map((hid) => String(hid || '').trim()).filter(Boolean)))
+                : [],
+              expected_students: Math.max(0, Math.round(Number(r.expected_students) || 0)),
+              instructions: String(r.instructions || '').trim(),
+            };
+          })
+          .filter((e) => e.exam_id && e.college_id && e.date && e.class_id && e.subject_id);
+
+      let nextHalls = current.halls;
+      let nextEntries = current.entries;
+
+      if (targetCollegeId) {
+        if (Array.isArray(payload.halls)) {
+          const otherHalls = current.halls.filter((h) => String(h.college_id) !== targetCollegeId);
+          nextHalls = [...otherHalls, ...sanitizeHalls(payload.halls, targetCollegeId)];
+        }
+        if (Array.isArray(payload.entries)) {
+          const otherEntries = current.entries.filter((e) => String(e.college_id) !== targetCollegeId);
+          nextEntries = [...otherEntries, ...sanitizeEntries(payload.entries, targetCollegeId)];
+        }
+      } else {
+        if (Array.isArray(payload.halls)) nextHalls = sanitizeHalls(payload.halls);
+        if (Array.isArray(payload.entries)) nextEntries = sanitizeEntries(payload.entries);
+      }
+
+      const saved: StoredDatesheetConfig = {
+        shifts: nextShifts,
+        halls: nextHalls,
+        entries: nextEntries,
+        updated_at: now,
+        updated_by: auth.sanitized.user_id,
+      };
+      writeExamDatesheetConfig(db, saved, auth.sanitized.user_id, now);
+      writeAudit(
+        db,
+        auth.sanitized,
+        'DATESHEET_UPDATED',
+        'Settings',
+        EXAM_DATESHEET_CONFIG_KEY,
+        targetCollegeId
+          ? `Updated exam datesheet & hall allocations for college ${targetCollegeId}`
+          : 'Updated district exam datesheet & shifts configuration',
+        ipHash,
+        targetCollegeId ? { college_id: targetCollegeId } : undefined
+      );
+
+      if (targetCollegeId) {
+        return {
+          ...saved,
+          halls: saved.halls.filter((h) => String(h.college_id) === targetCollegeId),
+          entries: saved.entries.filter((e) => String(e.college_id) === targetCollegeId),
+        };
+      }
+      return saved;
     }
 
     case 'teacher.portal.setHiddenStudents': {
@@ -6466,8 +6799,14 @@ export function handleLocalSqliteAction(
           grading_mode: (String(es.grading_mode || 'MARKS').toUpperCase() === 'PASS_FAIL' ? 'PASS_FAIL' : 'MARKS') as
             | 'MARKS'
             | 'PASS_FAIL',
-          max_marks: Number(es.max_marks || 100),
-          pass_marks: Number(es.pass_marks || 33),
+          max_marks:
+            es.max_marks !== null && es.max_marks !== undefined && String(es.max_marks).trim() !== '' && Number.isFinite(Number(es.max_marks))
+              ? Number(es.max_marks)
+              : 100,
+          pass_marks:
+            es.pass_marks !== null && es.pass_marks !== undefined && String(es.pass_marks).trim() !== '' && Number.isFinite(Number(es.pass_marks))
+              ? Number(es.pass_marks)
+              : 33,
           student_count: eligibleCount,
           submission_id: sub ? String(sub.submission_id) : null,
           status,
@@ -6505,8 +6844,15 @@ export function handleLocalSqliteAction(
         .all() as Array<{ class_id: string; class_code?: string; class_name?: string; year_level?: number }>;
       const classMetaById = new Map(allClassesMeta.map((c) => [c.class_id, c]));
       const allSubjectsMeta = db
-        .prepare('SELECT subject_id, subject_code, subject_name FROM Subjects')
-        .all() as Array<{ subject_id: string; subject_code?: string; subject_name?: string }>;
+        .prepare('SELECT subject_id, subject_code, subject_name, default_max_marks, default_pass_marks, grading_mode FROM Subjects')
+        .all() as Array<{
+          subject_id: string;
+          subject_code?: string;
+          subject_name?: string;
+          default_max_marks?: number;
+          default_pass_marks?: number;
+          grading_mode?: string;
+        }>;
       const subjectMetaById = new Map(allSubjectsMeta.map((s) => [s.subject_id, s]));
 
       // History covers all existing teacher submissions (both active and previous exams) plus previous-exam assigned sheets
@@ -6529,9 +6875,9 @@ export function handleLocalSqliteAction(
           subject_name: subMeta?.subject_name || String(s.subject_id),
         };
         const es = examSubjectMap.get(`${s.exam_id}::${s.class_id}::${s.subject_id}`) || {
-          grading_mode: 'MARKS',
-          max_marks: 100,
-          pass_marks: 33,
+          grading_mode: subMeta?.grading_mode || 'MARKS',
+          max_marks: Number.isFinite(Number(subMeta?.default_max_marks)) ? Number(subMeta?.default_max_marks) : 100,
+          pass_marks: Number.isFinite(Number(subMeta?.default_pass_marks)) ? Number(subMeta?.default_pass_marks) : 33,
         };
         historyMap.set(`${s.exam_id}::${s.class_id}::${s.subject_id}`, buildSheetCard(exam, a, es));
       }
@@ -6706,8 +7052,18 @@ export function handleLocalSqliteAction(
 
       const gradingMode: 'MARKS' | 'PASS_FAIL' =
         String(examSub?.grading_mode || sub?.grading_mode || 'MARKS').toUpperCase() === 'PASS_FAIL' ? 'PASS_FAIL' : 'MARKS';
-      const maxMarks = Number(examSub?.max_marks ?? sub?.default_max_marks ?? 100);
-      const passMarks = Number(examSub?.pass_marks ?? sub?.default_pass_marks ?? 33);
+      const maxMarks =
+        examSub?.max_marks !== null && examSub?.max_marks !== undefined && String(examSub.max_marks).trim() !== '' && Number.isFinite(Number(examSub.max_marks))
+          ? Number(examSub.max_marks)
+          : sub?.default_max_marks !== null && sub?.default_max_marks !== undefined && Number.isFinite(Number(sub.default_max_marks))
+            ? Number(sub.default_max_marks)
+            : 100;
+      const passMarks =
+        examSub?.pass_marks !== null && examSub?.pass_marks !== undefined && String(examSub.pass_marks).trim() !== '' && Number.isFinite(Number(examSub.pass_marks))
+          ? Number(examSub.pass_marks)
+          : sub?.default_pass_marks !== null && sub?.default_pass_marks !== undefined && Number.isFinite(Number(sub.default_pass_marks))
+            ? Number(sub.default_pass_marks)
+            : 33;
 
       const regRows = db
         .prepare(
@@ -6912,10 +7268,23 @@ export function handleLocalSqliteAction(
         }
       }
 
+      const subRow = db.prepare('SELECT default_max_marks, default_pass_marks, grading_mode FROM Subjects WHERE subject_id = ?').get(subjectId) as
+        | Record<string, unknown>
+        | undefined;
       const gradingMode: 'MARKS' | 'PASS_FAIL' =
-        String(examSub.grading_mode || 'MARKS').toUpperCase() === 'PASS_FAIL' ? 'PASS_FAIL' : 'MARKS';
-      const maxMarks = Number(examSub.max_marks ?? 100);
-      const passMarks = Number(examSub.pass_marks ?? 33);
+        String(examSub.grading_mode || subRow?.grading_mode || 'MARKS').toUpperCase() === 'PASS_FAIL' ? 'PASS_FAIL' : 'MARKS';
+      const maxMarks =
+        examSub.max_marks !== null && examSub.max_marks !== undefined && String(examSub.max_marks).trim() !== '' && Number.isFinite(Number(examSub.max_marks))
+          ? Number(examSub.max_marks)
+          : subRow?.default_max_marks !== null && subRow?.default_max_marks !== undefined && Number.isFinite(Number(subRow.default_max_marks))
+            ? Number(subRow.default_max_marks)
+            : 100;
+      const passMarks =
+        examSub.pass_marks !== null && examSub.pass_marks !== undefined && String(examSub.pass_marks).trim() !== '' && Number.isFinite(Number(examSub.pass_marks))
+          ? Number(examSub.pass_marks)
+          : subRow?.default_pass_marks !== null && subRow?.default_pass_marks !== undefined && Number.isFinite(Number(subRow.default_pass_marks))
+            ? Number(subRow.default_pass_marks)
+            : 33;
 
       const regRows = db
         .prepare(

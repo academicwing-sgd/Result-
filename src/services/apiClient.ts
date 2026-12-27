@@ -733,12 +733,16 @@ export const apiClient = {
       default_max_marks: number;
       default_pass_marks: number;
       grading_mode: 'MARKS' | 'PASS_FAIL';
+      sync_active_exams: boolean;
     }>
-  ): Promise<SubjectRecord> {
-    return requestJson<SubjectRecord>(`/api/subjects/${encodeURIComponent(subjectId)}`, {
-      method: 'PUT',
-      body: JSON.stringify(payload),
-    });
+  ): Promise<SubjectRecord & { synced_exams_count?: number; synced_exam_subjects_count?: number }> {
+    return requestJson<SubjectRecord & { synced_exams_count?: number; synced_exam_subjects_count?: number }>(
+      `/api/subjects/${encodeURIComponent(subjectId)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      }
+    );
   },
 
   setSubjectStatus(subjectId: string, isActive: boolean): Promise<{ subject_id: string; is_active: boolean }> {
@@ -1598,6 +1602,23 @@ export const apiClient = {
     return requestJson('/api/teacher/sheet/hidden-students', {
       method: 'POST',
       body: JSON.stringify({ assignment_id: assignmentId, hidden_student_ids: hiddenStudentIds }),
+    });
+  },
+
+  getDatesheetConfig(collegeId?: string): Promise<import('../utils/examDatesheet').ExamDatesheetConfig> {
+    const qs = collegeId ? `?college_id=${encodeURIComponent(collegeId)}` : '';
+    return requestJson(`/api/controller/datesheet${qs}`);
+  },
+
+  saveDatesheetConfig(payload: {
+    college_id?: string;
+    shifts?: import('../utils/examDatesheet').ExamShiftRecord[];
+    halls?: import('../utils/examDatesheet').ExamHallRecord[];
+    entries?: import('../utils/examDatesheet').ExamDatesheetEntry[];
+  }): Promise<import('../utils/examDatesheet').ExamDatesheetConfig> {
+    return requestJson('/api/controller/datesheet', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
     });
   },
 };

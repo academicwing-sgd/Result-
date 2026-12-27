@@ -4,6 +4,7 @@ import {
   BarChart3,
   Bell,
   Building2,
+  CalendarDays,
   ClipboardCheck,
   Database,
   FileSpreadsheet,
@@ -113,6 +114,13 @@ export const ROLE_NAV_ITEMS: NavItem[] = [
     label: 'Result Monitoring',
     icon: <ClipboardCheck className="h-4 w-4" />,
     roles: ['COLLEGE_CONTROLLER'],
+  },
+  {
+    id: 'controller-datesheet',
+    path: '/controller/datesheet',
+    label: 'Datesheet & Schedule',
+    icon: <CalendarDays className="h-4 w-4" />,
+    roles: ['COLLEGE_CONTROLLER', 'SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON'],
   },
   {
     id: 'controller-consolidation',

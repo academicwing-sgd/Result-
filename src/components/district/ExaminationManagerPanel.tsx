@@ -230,6 +230,46 @@ export function ExaminationManagerPanel({ currentUser }: ExaminationManagerPanel
     }));
   };
 
+  const syncSubjectDraftsWithCatalog = () => {
+    let updatedCount = 0;
+    const subById = new Map(subjects.map((s) => [s.subject_id, s]));
+    setSubjectRows((prev) => {
+      const next: Record<string, SubjectDraftRow> = { ...prev };
+      for (const [key, row] of Object.entries(prev)) {
+        const catalogSub = subById.get(row.subject_id);
+        if (!catalogSub) continue;
+        const effectivePass =
+          row.pass_mode === 'PERCENTAGE'
+            ? Math.round((row.max_marks * row.pass_value) / 100)
+            : row.pass_value;
+        if (
+          row.max_marks !== catalogSub.default_max_marks ||
+          effectivePass !== catalogSub.default_pass_marks ||
+          row.grading_mode !== catalogSub.grading_mode ||
+          row.pass_mode !== 'MARKS'
+        ) {
+          if (row.selected && selectedClassIds.includes(row.class_id)) {
+            updatedCount += 1;
+          }
+          next[key] = {
+            ...row,
+            grading_mode: catalogSub.grading_mode,
+            max_marks: catalogSub.default_max_marks,
+            pass_mode: 'MARKS',
+            pass_value: catalogSub.default_pass_marks,
+          };
+        }
+      }
+      return next;
+    });
+    setError(null);
+    setFeedback(
+      updatedCount > 0
+        ? `Synced ${updatedCount} included class-subject row(s) with the latest Subject Catalog defaults. Click Save Changes to apply.`
+        : 'All included subject rows already match the latest Subject Catalog defaults.'
+    );
+  };
+
   const handleSubmitExam = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -542,6 +582,14 @@ export function ExaminationManagerPanel({ currentUser }: ExaminationManagerPanel
                       />
                       Included only
                     </label>
+                    <button
+                      type="button"
+                      onClick={syncSubjectDraftsWithCatalog}
+                      className="min-h-[34px] rounded border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
+                      title="Overwrite outdated exam max/pass marks with each subject's current catalog defaults"
+                    >
+                      Sync Marks with Subject Defaults
+                    </button>
                   </div>
                 ) : null}
               </div>
@@ -615,8 +663,17 @@ export function ExaminationManagerPanel({ currentUser }: ExaminationManagerPanel
                                     {displayClass}
                                   </td>
                                   <td className="py-2 px-3 text-slate-800">
-                                    {s.subject_name}{' '}
-                                    <span className="font-mono text-slate-400">({s.subject_code})</span>
+                                    <span>
+                                      {s.subject_name}{' '}
+                                      <span className="font-mono text-slate-400">({s.subject_code})</span>
+                                    </span>
+                                    {row.selected &&
+                                    (row.max_marks !== s.default_max_marks ||
+                                      computedPassMarks !== s.default_pass_marks) ? (
+                                      <span className="ml-2 inline-flex items-center rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 font-mono">
+                                        Catalog: {s.default_max_marks}/{s.default_pass_marks}
+                                      </span>
+                                    ) : null}
                                   </td>
                                 <td className="py-2 px-3">
                                   <select

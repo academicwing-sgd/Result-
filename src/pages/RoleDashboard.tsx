@@ -64,6 +64,9 @@ const ControllerMonitoringPanel = lazyWithRetry(() =>
 const ControllerConsolidationPanel = lazyWithRetry(() =>
   import('../components/controller/ControllerConsolidationPanel').then((m) => ({ default: m.ControllerConsolidationPanel }))
 );
+const ExamDatesheetPanel = lazyWithRetry(() =>
+  import('../components/controller/ExamDatesheetPanel').then((m) => ({ default: m.ExamDatesheetPanel }))
+);
 const TeacherPortalPanel = lazyWithRetry(() =>
   import('../components/teacher/TeacherPortalPanel').then((m) => ({ default: m.TeacherPortalPanel }))
 );
@@ -207,6 +210,15 @@ export function RoleDashboard({ user, activeNav, onSelectNav }: RoleDashboardPro
 
   if (activeNav === 'sessions') {
     return withSuspense(<SessionsPanel />);
+  }
+
+  if (
+    activeNav === 'controller-datesheet' &&
+    (user.role === 'COLLEGE_CONTROLLER' ||
+      user.role === 'SYSTEM_ADMIN' ||
+      user.role === 'DISTRICT_FOCAL_PERSON')
+  ) {
+    return withSuspense(<ExamDatesheetPanel currentUser={user} />);
   }
 
   // Stage 4: College Controller Routes

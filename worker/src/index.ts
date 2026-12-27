@@ -25,6 +25,8 @@ const STATIC_ROUTE_ACTION_MAP: Record<string, string> = {
   'POST /api/academics/scheme/lock': 'academics.scheme.setLock',
   'GET /api/controller/roster/exclusions': 'controller.roster.getExclusions',
   'PUT /api/controller/roster/exclusions': 'controller.roster.setExclusions',
+  'GET /api/controller/datesheet': 'controller.datesheet.get',
+  'PUT /api/controller/datesheet': 'controller.datesheet.save',
   'POST /api/teacher/sheet/hidden-students': 'teacher.portal.setHiddenStudents',
   'GET /api/backups': 'backups.list',
   'POST /api/backups/run': 'backups.run',

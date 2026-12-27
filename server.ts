@@ -1065,6 +1065,47 @@ export async function createApp(options: { attachFrontend?: boolean } = {}) {
     }
   );
 
+  // Exam Datesheet, Shifts, Timings & Hall Allocations
+  app.get(
+    '/api/controller/datesheet',
+    authenticateRequest(),
+    async (req: AuthedRequest, res: Response) => {
+      try {
+        const collegeId = typeof req.query.college_id === 'string' ? req.query.college_id : '';
+        const data = await dispatchAction(
+          'controller.datesheet.get',
+          collegeId ? { college_id: collegeId } : {},
+          extractBearerToken(req),
+          hashIpAddress(req)
+        );
+        res.json({ ok: true, data });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Failed to load datesheet schedule';
+        res.status(mapErrorStatus(msg)).json({ ok: false, error: msg });
+      }
+    }
+  );
+
+  app.put(
+    '/api/controller/datesheet',
+    authenticateRequest(),
+    requireRoles('SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON', 'COLLEGE_CONTROLLER'),
+    async (req: AuthedRequest, res: Response) => {
+      try {
+        const data = await dispatchAction(
+          'controller.datesheet.save',
+          req.body || {},
+          extractBearerToken(req),
+          hashIpAddress(req)
+        );
+        res.json({ ok: true, data });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Failed to save datesheet schedule';
+        res.status(mapErrorStatus(msg)).json({ ok: false, error: msg });
+      }
+    }
+  );
+
   app.post(
     '/api/teacher/sheet/hidden-students',
     authenticateRequest(),

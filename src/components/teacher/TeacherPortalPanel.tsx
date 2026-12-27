@@ -51,6 +51,7 @@ import {
 } from '../../utils/teacherRosterFilter';
 import type {
   ClassRecord,
+  SubjectRecord,
   TeacherDashboardResponse,
   TeacherDashboardSheetItem,
   TeacherMarkEntryInput,
@@ -231,6 +232,35 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
     window.addEventListener(ROSTER_EXCLUSIONS_EVENT, onExclusionsChange);
     return () => window.removeEventListener(ROSTER_EXCLUSIONS_EVENT, onExclusionsChange);
   }, []);
+
+  const [catalogSubjectsById, setCatalogSubjectsById] = useState<Map<string, SubjectRecord>>(() => new Map());
+  useEffect(() => {
+    apiClient
+      .listSubjects()
+      .then((rows) => {
+        if (Array.isArray(rows)) {
+          setCatalogSubjectsById(new Map(rows.map((s) => [s.subject_id, s])));
+        }
+      })
+      .catch(() => {
+        // Optional lookup; ignore if restricted for role or temporarily offline
+      });
+  }, []);
+
+  const catalogMarksMismatch = useMemo(() => {
+    if (!sheet || sheet.config.grading_mode !== 'MARKS') return null;
+    const cat = catalogSubjectsById.get(sheet.assignment.subject_id);
+    if (!cat || cat.grading_mode !== 'MARKS') return null;
+    if (cat.default_max_marks !== sheet.config.max_marks || cat.default_pass_marks !== sheet.config.pass_marks) {
+      return {
+        sheetMax: sheet.config.max_marks,
+        sheetPass: sheet.config.pass_marks,
+        catalogMax: cat.default_max_marks,
+        catalogPass: cat.default_pass_marks,
+      };
+    }
+    return null;
+  }, [sheet, catalogSubjectsById]);
 
   useEffect(() => {
     setClassMergePrefs(readCollegeClassMergePrefs(teacherCollegeId));
@@ -1628,6 +1658,24 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
           </div>
         ) : (
           <>
+            {catalogMarksMismatch ? (
+              <div className="flex items-start gap-2.5 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950">
+                <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0 mt-0.5" />
+                <div>
+                  <strong className="font-semibold">Subject Marks Mismatch Detected:</strong>{' '}
+                  This examination sheet is currently set to{' '}
+                  <span className="font-mono font-semibold">
+                    {catalogMarksMismatch.sheetMax} max / {catalogMarksMismatch.sheetPass} pass
+                  </span>
+                  , while the subject catalog default for {sheet.assignment.subject_name} is{' '}
+                  <span className="font-mono font-semibold">
+                    {catalogMarksMismatch.catalogMax} max / {catalogMarksMismatch.catalogPass} pass
+                  </span>
+                  . Please ask your College Controller to re-save the subject (with active exam sync enabled) or District Admin to click{' '}
+                  <em>Sync Marks with Subject Defaults</em> in Examinations before final submission.
+                </div>
+              </div>
+            ) : null}
             {/* Exam Mode & Submission Status Card */}
             <section className="bg-white border border-slate-200 rounded-xl p-4 sm:p-6 space-y-4">
               <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3 pb-4 border-b border-slate-200">

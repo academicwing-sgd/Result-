@@ -252,9 +252,13 @@ const TeacherService = {
         subject_code: String(sub.subject_code || ''),
         subject_name: String(sub.subject_name || subjectId),
         section_name: String(a.section_name || ''),
-        grading_mode: String(es.grading_mode || 'MARKS').toUpperCase() === 'PASS_FAIL' ? 'PASS_FAIL' : 'MARKS',
-        max_marks: Number(es.max_marks || 100),
-        pass_marks: Number(es.pass_marks || 33),
+        grading_mode: String(es.grading_mode || sub.grading_mode || 'MARKS').toUpperCase() === 'PASS_FAIL' ? 'PASS_FAIL' : 'MARKS',
+        max_marks: (es.max_marks !== null && es.max_marks !== undefined && String(es.max_marks).trim() !== '' && isFinite(Number(es.max_marks)))
+          ? Number(es.max_marks)
+          : (sub.default_max_marks !== null && sub.default_max_marks !== undefined && String(sub.default_max_marks).trim() !== '' && isFinite(Number(sub.default_max_marks)) ? Number(sub.default_max_marks) : 100),
+        pass_marks: (es.pass_marks !== null && es.pass_marks !== undefined && String(es.pass_marks).trim() !== '' && isFinite(Number(es.pass_marks)))
+          ? Number(es.pass_marks)
+          : (sub.default_pass_marks !== null && sub.default_pass_marks !== undefined && String(sub.default_pass_marks).trim() !== '' && isFinite(Number(sub.default_pass_marks)) ? Number(sub.default_pass_marks) : 33),
         student_count: eligibleCount,
         submission_id: subRec ? String(subRec.submission_id) : null,
         status: status,
@@ -295,10 +299,11 @@ const TeacherService = {
         academic_session: String(exam.academic_session || ''),
         section_name: ''
       };
+      const subFallback = subjectMap[String(s.subject_id)] || {};
       const es = examSubjectMap[String(s.exam_id) + '::' + String(s.class_id) + '::' + String(s.subject_id)] || {
-        grading_mode: 'MARKS',
-        max_marks: 100,
-        pass_marks: 33
+        grading_mode: subFallback.grading_mode || 'MARKS',
+        max_marks: isFinite(Number(subFallback.default_max_marks)) && String(subFallback.default_max_marks).trim() !== '' ? Number(subFallback.default_max_marks) : 100,
+        pass_marks: isFinite(Number(subFallback.default_pass_marks)) && String(subFallback.default_pass_marks).trim() !== '' ? Number(subFallback.default_pass_marks) : 33
       };
       historyMap[String(s.exam_id) + '::' + String(s.class_id) + '::' + String(s.subject_id)] = buildCard(exam, asn, es);
     });
@@ -461,8 +466,12 @@ const TeacherService = {
     const sub = SheetRepository.readAll('Subjects').find(function (s) { return String(s.subject_id) === subjectId; }) || {};
 
     const gradingMode = String((examSub && examSub.grading_mode) || sub.grading_mode || 'MARKS').toUpperCase() === 'PASS_FAIL' ? 'PASS_FAIL' : 'MARKS';
-    const maxMarks = Number((examSub && examSub.max_marks) || sub.default_max_marks || 100);
-    const passMarks = Number((examSub && examSub.pass_marks) || sub.default_pass_marks || 33);
+    const maxMarks = (examSub && examSub.max_marks !== null && examSub.max_marks !== undefined && String(examSub.max_marks).trim() !== '' && isFinite(Number(examSub.max_marks)))
+      ? Number(examSub.max_marks)
+      : (sub.default_max_marks !== null && sub.default_max_marks !== undefined && String(sub.default_max_marks).trim() !== '' && isFinite(Number(sub.default_max_marks)) ? Number(sub.default_max_marks) : 100);
+    const passMarks = (examSub && examSub.pass_marks !== null && examSub.pass_marks !== undefined && String(examSub.pass_marks).trim() !== '' && isFinite(Number(examSub.pass_marks)))
+      ? Number(examSub.pass_marks)
+      : (sub.default_pass_marks !== null && sub.default_pass_marks !== undefined && String(sub.default_pass_marks).trim() !== '' && isFinite(Number(sub.default_pass_marks)) ? Number(sub.default_pass_marks) : 33);
 
     const eligibleStudents = this.resolveEligibleStudents_(collegeId, examId, classId, subjectId, assignmentId, asnRow && asnRow.section_name);
     const savedEntries = SheetRepository.readAll('Result_Entries').filter(function (e) {
@@ -641,9 +650,14 @@ const TeacherService = {
       }
     }
 
-    const gradingMode = String(examSub.grading_mode || 'MARKS').toUpperCase() === 'PASS_FAIL' ? 'PASS_FAIL' : 'MARKS';
-    const maxMarks = Number(examSub.max_marks || 100);
-    const passMarks = Number(examSub.pass_marks || 33);
+    const subRow = SheetRepository.readAll('Subjects').find(function (s) { return String(s.subject_id) === subjectId; }) || {};
+    const gradingMode = String(examSub.grading_mode || subRow.grading_mode || 'MARKS').toUpperCase() === 'PASS_FAIL' ? 'PASS_FAIL' : 'MARKS';
+    const maxMarks = (examSub.max_marks !== null && examSub.max_marks !== undefined && String(examSub.max_marks).trim() !== '' && isFinite(Number(examSub.max_marks)))
+      ? Number(examSub.max_marks)
+      : (subRow.default_max_marks !== null && subRow.default_max_marks !== undefined && String(subRow.default_max_marks).trim() !== '' && isFinite(Number(subRow.default_max_marks)) ? Number(subRow.default_max_marks) : 100);
+    const passMarks = (examSub.pass_marks !== null && examSub.pass_marks !== undefined && String(examSub.pass_marks).trim() !== '' && isFinite(Number(examSub.pass_marks)))
+      ? Number(examSub.pass_marks)
+      : (subRow.default_pass_marks !== null && subRow.default_pass_marks !== undefined && String(subRow.default_pass_marks).trim() !== '' && isFinite(Number(subRow.default_pass_marks)) ? Number(subRow.default_pass_marks) : 33);
 
     const eligibleStudents = this.resolveEligibleStudents_(collegeId, examId, classId, subjectId, assignmentId, asn && asn.section_name);
     if (eligibleStudents.length === 0) {

@@ -126,6 +126,7 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
     default_max_marks: 100,
     default_pass_marks: 33,
     grading_mode: 'MARKS' as 'MARKS' | 'PASS_FAIL',
+    sync_active_exams: true,
   });
 
   // Assign Subject Modal
@@ -477,6 +478,7 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
       default_max_marks: 100,
       default_pass_marks: 33,
       grading_mode: 'MARKS',
+      sync_active_exams: true,
     });
     setSubjectModalOpen(true);
   }
@@ -492,6 +494,7 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
       default_max_marks: subject.default_max_marks,
       default_pass_marks: subject.default_pass_marks,
       grading_mode: subject.grading_mode,
+      sync_active_exams: true,
     });
     setSubjectModalOpen(true);
   }
@@ -624,10 +627,19 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
 
     try {
       if (editingSubject) {
-        const updated = await apiClient.updateSubject(editingSubject.subject_id, payload);
+        const updated = await apiClient.updateSubject(editingSubject.subject_id, {
+          ...payload,
+          sync_active_exams: subjectForm.sync_active_exams,
+        });
         setSubjectModalOpen(false);
         setEditingSubject(null);
-        setFeedback(`Updated subject ${updated.subject_name} (${updated.subject_code}).`);
+        const syncedExams = Number(updated.synced_exams_count || 0);
+        setFeedback(
+          `Updated subject ${updated.subject_name} (${updated.subject_code}) · Max ${updated.default_max_marks} / Pass ${updated.default_pass_marks}.` +
+            (syncedExams > 0
+              ? ` Automatically synced ${syncedExams} active/draft examination(s).`
+              : '')
+        );
       } else {
         const created = await apiClient.createSubject(payload);
         includeCollegeOfferedSubjectId(currentUser.college_id, created.subject_id);
@@ -1554,6 +1566,28 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
                   </select>
                 </div>
               </div>
+
+              {editingSubject ? (
+                <label className="flex items-start gap-2.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={subjectForm.sync_active_exams}
+                    onChange={(e) =>
+                      setSubjectForm((p) => ({ ...p, sync_active_exams: e.target.checked }))
+                    }
+                    className="mt-0.5 h-4 w-4 accent-[#0F294A]"
+                  />
+                  <span>
+                    <strong className="font-semibold text-slate-900">
+                      Sync updated marks &amp; grading mode to Active / Draft examinations
+                    </strong>
+                    <span className="block text-[11px] text-slate-500 mt-0.5">
+                      Updates existing teacher mark sheets (such as Max {subjectForm.default_max_marks} / Pass{' '}
+                      {subjectForm.default_pass_marks}) without disturbing approved sheets or entered scores.
+                    </span>
+                  </span>
+                </label>
+              ) : null}
 
               <div className="pt-3 flex justify-end gap-2 border-t border-slate-200">
                 <button

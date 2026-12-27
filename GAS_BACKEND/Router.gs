@@ -132,6 +132,12 @@ function doPost(e) {
       case 'controller.roster.setExclusions':
         result = TeacherService.setControllerRosterExclusions(token, payload, ipHash);
         break;
+      case 'controller.datesheet.get':
+        result = MasterDataService.getDatesheetConfig(token, payload);
+        break;
+      case 'controller.datesheet.save':
+        result = MasterDataService.saveDatesheetConfig(token, payload, ipHash);
+        break;
       case 'teacher.portal.setHiddenStudents':
         result = TeacherService.setTeacherHiddenStudents(token, payload, ipHash);
         break;
