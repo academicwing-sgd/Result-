@@ -229,7 +229,7 @@ export function RoleDashboard({ user, activeNav, onSelectNav }: RoleDashboardPro
       return withSuspense(<ControllerMonitoringPanel onNavigate={onSelectNav} />);
     }
     if (activeNav === 'controller-consolidation') {
-      return withSuspense(<ControllerConsolidationPanel />);
+      return withSuspense(<ControllerConsolidationPanel onNavigate={onSelectNav} />);
     }
     if (activeNav === 'overview') {
       return (

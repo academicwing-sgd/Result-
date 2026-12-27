@@ -52,6 +52,8 @@ import type {
   ConsolidationSubjectRow,
   ExaminationRecord,
 } from '../../types/domain';
+import { ReadinessAuditPanel } from './ReadinessAuditPanel';
+import type { ReadinessAuditResult } from '../../utils/readinessAudit';
 
 function workflowBadgeClass(status: string): string {
   switch (status) {
@@ -167,7 +169,7 @@ function SubjectBreakdownTable({
 
 type SubmissionStep = 1 | 2 | 3 | 4;
 
-export function ControllerConsolidationPanel() {
+export function ControllerConsolidationPanel({ onNavigate }: { onNavigate?: (navId: string) => void } = {}) {
   const { user } = useAuth();
   const mergeScope = getClassMergeScopeForUser(user);
   const [exams, setExams] = useState<ExaminationRecord[]>([]);
@@ -201,8 +203,13 @@ export function ControllerConsolidationPanel() {
   const [dmcExporting, setDmcExporting] = useState(false);
   const dmcTableScrollRef = useRef<HTMLDivElement | null>(null);
 
+  // Pre-Consolidation Readiness Audit state
+  const [auditExpanded, setAuditExpanded] = useState(false);
+  const [latestAudit, setLatestAudit] = useState<ReadinessAuditResult | null>(null);
+
   async function loadConsolidation(examId?: string) {
     setLoading(true);
+    setLatestAudit(null);
     try {
       const [examList, data, classList] = await Promise.all([
         apiClient.listExaminations(),
@@ -630,6 +637,21 @@ export function ControllerConsolidationPanel() {
               <Trophy className="h-4 w-4" />
               {dmcExporting ? 'Generating...' : 'Gazette & Merit PDF'}
             </button>
+            <button
+              type="button"
+              disabled={!report?.exam}
+              onClick={() => setAuditExpanded(true)}
+              className={`min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-semibold transition-colors disabled:opacity-50 ${
+                latestAudit?.verdict === 'BLOCKED'
+                  ? 'border-red-300 bg-red-50 text-red-800 hover:bg-red-100'
+                  : latestAudit?.verdict === 'NEEDS_REVIEW'
+                    ? 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
+                    : 'border-slate-300 bg-white text-slate-800 hover:bg-slate-50'
+              }`}
+            >
+              <ShieldCheck className="h-4 w-4" />
+              {latestAudit ? `Audit ${latestAudit.score}%` : 'Readiness Audit'}
+            </button>
             {classMergeModel.enabled && classMergeModel.duplicateGroups.length > 0 ? (
               <label className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 cursor-pointer whitespace-nowrap px-2.5 py-2 rounded-lg border border-slate-200 bg-slate-50 min-h-[40px]">
                 <input
@@ -730,6 +752,58 @@ export function ControllerConsolidationPanel() {
                 </div>
               </div>
             </div>
+          </section>
+
+          {/* Live Pre-Consolidation Readiness & Error Audit Banner */}
+          <section
+            className={`rounded-xl border px-5 py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 ${
+              latestAudit?.verdict === 'BLOCKED'
+                ? 'border-red-200 bg-red-50/70'
+                : latestAudit?.verdict === 'NEEDS_REVIEW'
+                  ? 'border-amber-200 bg-amber-50/70'
+                  : latestAudit?.verdict === 'READY'
+                    ? 'border-emerald-200 bg-emerald-50/70'
+                    : 'border-slate-200 bg-white'
+            }`}
+          >
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <ShieldCheck
+                  className={`h-4 w-4 shrink-0 ${
+                    latestAudit?.verdict === 'BLOCKED'
+                      ? 'text-red-700'
+                      : latestAudit?.verdict === 'NEEDS_REVIEW'
+                        ? 'text-amber-700'
+                        : latestAudit?.verdict === 'READY'
+                          ? 'text-[#15803D]'
+                          : 'text-[#0F294A]'
+                  }`}
+                />
+                <h3 className="text-sm font-semibold text-slate-900">
+                  Pre-Consolidation Readiness &amp; Error Audit
+                </h3>
+                {latestAudit ? (
+                  <span className="font-mono text-xs font-semibold px-2 py-0.5 rounded bg-white/80 border border-slate-200 text-slate-800 tabular-nums">
+                    Score {latestAudit.score}% · {latestAudit.criticalCheckCount} Critical · {latestAudit.warningCheckCount} Warnings
+                  </span>
+                ) : null}
+              </div>
+              <p className="mt-1 text-xs text-slate-600">
+                {latestAudit
+                  ? latestAudit.verdict === 'READY'
+                    ? 'No critical errors or warnings detected across students, scheme subjects, teacher assignments, and mark sheets.'
+                    : `Found ${latestAudit.criticalItemCount} critical issue(s) and ${latestAudit.warningItemCount} warning(s). Review and jump straight to fix before generating DMCs, Gazette, or submitting.`
+                  : 'Check for duplicate Roll/Reg numbers, students missing enrolled subjects, Part-I/II scheme mismatches, unassigned teachers, and pending sheets before submitting.'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setAuditExpanded(true)}
+              className="min-h-[38px] shrink-0 inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#0F294A] text-xs font-semibold text-white hover:bg-[#1a3d6b]"
+            >
+              <ShieldCheck className="h-3.5 w-3.5" />
+              {latestAudit ? 'Inspect Audit Details' : 'Run Readiness Audit'}
+            </button>
           </section>
 
           {/* Subject Submission & Eligibility Breakdown */}
@@ -1128,6 +1202,31 @@ export function ControllerConsolidationPanel() {
                       </span>
                     </div>
                   </div>
+
+                  {latestAudit && latestAudit.verdict !== 'READY' ? (
+                    <div
+                      className={`rounded-lg border px-3.5 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2 ${
+                        latestAudit.verdict === 'BLOCKED'
+                          ? 'border-red-200 bg-red-50 text-red-900'
+                          : 'border-amber-200 bg-amber-50 text-amber-900'
+                      }`}
+                    >
+                      <span>
+                        Readiness Audit ({latestAudit.score}%): {latestAudit.criticalCheckCount} critical check(s) and{' '}
+                        {latestAudit.warningCheckCount} warning(s) flagged.
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setWizardOpen(false);
+                          setAuditExpanded(true);
+                        }}
+                        className="font-semibold underline hover:opacity-80"
+                      >
+                        Review Audit
+                      </button>
+                    </div>
+                  ) : null}
 
                   <div>
                     <h4 className="text-xs font-semibold uppercase text-slate-500 mb-2">
@@ -1558,6 +1657,19 @@ export function ControllerConsolidationPanel() {
             </div>
           </div>
         </div>
+      ) : null}
+
+      {auditExpanded && report?.exam ? (
+        <ReadinessAuditPanel
+          isModal
+          examId={report.exam.exam_id}
+          examLabel={report.exam.exam_title}
+          collegeId={report.college?.college_id}
+          collegeName={report.college?.college_name}
+          onNavigate={onNavigate}
+          onAuditComplete={setLatestAudit}
+          onClose={() => setAuditExpanded(false)}
+        />
       ) : null}
     </div>
   );

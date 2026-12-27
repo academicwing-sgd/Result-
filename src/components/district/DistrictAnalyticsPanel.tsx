@@ -41,6 +41,7 @@ import type {
   ExaminationRecord,
   ResultEntryDetailRow,
 } from '../../types/domain';
+import { ReadinessAuditPanel } from '../controller/ReadinessAuditPanel';
 
 interface DistrictAnalyticsPanelProps {
   onNavigate?: (navId: string) => void;
@@ -108,6 +109,10 @@ export function DistrictAnalyticsPanel({ onNavigate }: DistrictAnalyticsPanelPro
   const [drillLoading, setDrillLoading] = useState(false);
 
   const [remindingTarget, setRemindingTarget] = useState<string | null>(null);
+  const [auditTargetCollege, setAuditTargetCollege] = useState<{
+    college_id: string;
+    college_name: string;
+  } | null>(null);
   const collegeTableScrollRef = useRef<HTMLDivElement | null>(null);
   const drillTableScrollRef = useRef<HTMLDivElement | null>(null);
 
@@ -697,6 +702,19 @@ export function DistrictAnalyticsPanel({ onNavigate }: DistrictAnalyticsPanelPro
                       </td>
                       <td className="py-3 text-right">
                         <div className="inline-flex flex-wrap justify-end items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setAuditTargetCollege({
+                                college_id: c.college_id,
+                                college_name: c.college_name,
+                              })
+                            }
+                            className="min-h-[34px] inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                          >
+                            <ShieldCheck className="h-3.5 w-3.5 text-[#0F294A]" />
+                            Audit
+                          </button>
                           {c.submission_id ? (
                             <button
                               type="button"
@@ -1245,6 +1263,19 @@ export function DistrictAnalyticsPanel({ onNavigate }: DistrictAnalyticsPanelPro
             </div>
           </div>
         </div>
+      ) : null}
+
+      {auditTargetCollege ? (
+        <ReadinessAuditPanel
+          isModal
+          examId={selectedExamId || report?.selected_exam_id || undefined}
+          examLabel={
+            exams.find((e) => e.exam_id === (selectedExamId || report?.selected_exam_id))?.exam_title
+          }
+          collegeId={auditTargetCollege.college_id}
+          collegeName={auditTargetCollege.college_name}
+          onClose={() => setAuditTargetCollege(null)}
+        />
       ) : null}
     </div>
   );
