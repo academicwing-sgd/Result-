@@ -15,6 +15,7 @@ import {
   LayoutDashboard,
   LogOut,
   Menu,
+  QrCode,
   Settings2,
   Shield,
   SlidersHorizontal,
@@ -128,6 +129,13 @@ export const ROLE_NAV_ITEMS: NavItem[] = [
     label: 'Consolidation & Submit',
     icon: <FileText className="h-4 w-4" />,
     roles: ['COLLEGE_CONTROLLER'],
+  },
+  {
+    id: 'gazette-dmc',
+    path: '/gazette-dmc',
+    label: 'Gazette & Bulk DMCs',
+    icon: <QrCode className="h-4 w-4" />,
+    roles: ['COLLEGE_CONTROLLER', 'SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON'],
   },
   {
     id: 'admin-settings',

@@ -76,6 +76,9 @@ const DynamicFormsPanel = lazyWithRetry(() =>
 const ReportsAnalyticsPanel = lazyWithRetry(() =>
   import('../components/reports/ReportsAnalyticsPanel').then((m) => ({ default: m.ReportsAnalyticsPanel }))
 );
+const GazetteDmcStudioPanel = lazyWithRetry(() =>
+  import('../components/reports/GazetteDmcStudioPanel').then((m) => ({ default: m.GazetteDmcStudioPanel }))
+);
 const NotificationCenterPanel = lazyWithRetry(() =>
   import('../components/notifications/NotificationCenterPanel').then((m) => ({ default: m.NotificationCenterPanel }))
 );
@@ -219,6 +222,15 @@ export function RoleDashboard({ user, activeNav, onSelectNav }: RoleDashboardPro
       user.role === 'DISTRICT_FOCAL_PERSON')
   ) {
     return withSuspense(<ExamDatesheetPanel currentUser={user} />);
+  }
+
+  if (
+    activeNav === 'gazette-dmc' &&
+    (user.role === 'COLLEGE_CONTROLLER' ||
+      user.role === 'SYSTEM_ADMIN' ||
+      user.role === 'DISTRICT_FOCAL_PERSON')
+  ) {
+    return withSuspense(<GazetteDmcStudioPanel currentUser={user} />);
   }
 
   // Stage 4: College Controller Routes

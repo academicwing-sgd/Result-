@@ -18,6 +18,7 @@ const NAV_PREFETCHERS: Record<string, () => Promise<unknown>> = {
   'controller-monitoring': () => import('../components/controller/ControllerMonitoringPanel'),
   'controller-datesheet': () => import('../components/controller/ExamDatesheetPanel'),
   'controller-consolidation': () => import('../components/controller/ControllerConsolidationPanel'),
+  'gazette-dmc': () => import('../components/reports/GazetteDmcStudioPanel'),
   results: () => import('../components/teacher/TeacherPortalPanel'),
   'teacher-history': () => import('../components/teacher/TeacherPortalPanel'),
   'teacher-profile': () => import('../components/teacher/TeacherPortalPanel'),

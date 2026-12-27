@@ -3361,12 +3361,19 @@ export async function exportRollNumberSlipsPdf(
 
 export interface GazetteExportOptions {
   collegeName?: string;
+  collegeId?: string;
+  examId?: string;
   examTitle?: string;
   examCode?: string;
   academicSession?: string;
   issuedDate?: string;
   preparedBy?: string;
   batchLabel?: string;
+  originUrl?: string;
+  includeQrCode?: boolean;
+  includeClassSummary?: boolean;
+  includePositionHolders?: boolean;
+  pageBreakPerClass?: boolean;
   brandingByCollege?: Record<string, CollegeBrandingAssets>;
 }
 
@@ -3375,7 +3382,11 @@ export async function exportCollegeGazettePdf(
   options: GazetteExportOptions = {}
 ): Promise<void> {
   if (cards.length === 0) return;
-  const { jsPDF, autoTable } = await loadPdfDeps();
+  const shouldDrawQr = options.includeQrCode !== false;
+  const [{ jsPDF, autoTable }, qrMod] = await Promise.all([
+    loadPdfDeps(),
+    shouldDrawQr ? loadQrModule() : Promise.resolve(null),
+  ]);
   const uniqueCollegeIds = Array.from(new Set(cards.map((c) => c.college_id).filter(Boolean)));
   const isSingleCollege = uniqueCollegeIds.length === 1;
   const preparedBrandingMap = isSingleCollege
@@ -3389,25 +3400,64 @@ export async function exportCollegeGazettePdf(
 
   const collegeDisplay = options.collegeName || cards[0].college_name || 'College Scope';
   const examDisplay = options.examTitle || cards[0].exam_title || 'Consolidated Examination';
-  const sessionDisplay = options.academicSession || '';
+  const sessionDisplay = options.academicSession || cards[0].academic_session || '';
   const dateDisplay = options.issuedDate || new Date().toLocaleDateString('en-PK');
+  const resolvedExamId = options.examId || cards[0].exam_id || '';
+  const resolvedCollegeId = options.collegeId || (isSingleCollege ? uniqueCollegeIds[0] : '');
+  const originUrl =
+    options.originUrl || (typeof window !== 'undefined' ? window.location.origin : '');
 
   // Official Gazette Header
   doc.setFillColor(15, 41, 74);
-  doc.rect(0, 0, pageWidth, 72, 'F');
+  doc.rect(0, 0, pageWidth, 76, 'F');
   doc.setFillColor(21, 128, 61);
-  doc.rect(0, 72, pageWidth, 4, 'F');
+  doc.rect(0, 76, pageWidth, 4, 'F');
 
   const logoDrawn = singleBranding?.logo
-    ? drawCollegeLogoMedallion(doc, 60, 36, 22, singleBranding.logo)
+    ? drawCollegeLogoMedallion(doc, 60, 38, 22, singleBranding.logo)
     : false;
   const headerTextX = logoDrawn ? 94 : 36;
 
+  // Header QR Verification Code (top right) linking directly to Public Result Portal
+  let qrDrawn = false;
+  if (shouldDrawQr && qrMod && typeof qrMod.toDataURL === 'function' && resolvedExamId && originUrl) {
+    try {
+      const q = new URLSearchParams({ exam: resolvedExamId });
+      if (resolvedCollegeId) q.set('college', resolvedCollegeId);
+      const verifyUrl = `${originUrl.replace(/\/+$/, '')}/#/results-lookup?${q.toString()}`;
+      const qrDataUrl = await qrMod.toDataURL(verifyUrl, {
+        width: 140,
+        margin: 1,
+        errorCorrectionLevel: 'M',
+        color: { dark: '#0F294A', light: '#FFFFFF' },
+      });
+      const qrSize = 52;
+      const qrX = pageWidth - 36 - qrSize;
+      doc.setFillColor(255, 255, 255);
+      doc.roundedRect(qrX - 3, 7, qrSize + 6, qrSize + 13, 3, 3, 'F');
+      doc.addImage(qrDataUrl, 'PNG', qrX, 9, qrSize, qrSize);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(5.2);
+      doc.setTextColor(15, 41, 74);
+      doc.text('VERIFY ONLINE', qrX + qrSize / 2, 68, { align: 'center' });
+      qrDrawn = true;
+    } catch {
+      qrDrawn = false;
+    }
+  }
+
+  const maxHeaderW = pageWidth - headerTextX - (qrDrawn ? 104 : 36);
   doc.setTextColor(255, 255, 255);
+  doc.setFont('helvetica', 'bold');
   doc.setFontSize(13.5);
-  doc.text('HIGHER EDUCATION DEPARTMENT PUNJAB · HED ACADEMIC WING, DISTRICT SARGODHA', headerTextX, 26);
+  doc.text('HIGHER EDUCATION DEPARTMENT PUNJAB · HED ACADEMIC WING, DISTRICT SARGODHA', headerTextX, 26, {
+    maxWidth: maxHeaderW,
+  });
+  doc.setFont('helvetica', 'normal');
   doc.setFontSize(11);
-  doc.text(`Official Result Gazette & Merit Honor Roll — ${collegeDisplay}`, headerTextX, 45);
+  doc.text(`Official Result Gazette & Merit Honor Roll — ${collegeDisplay}`, headerTextX, 46, {
+    maxWidth: maxHeaderW,
+  });
   doc.setFontSize(8.5);
   doc.setTextColor(226, 232, 240);
   doc.text(
@@ -3415,7 +3465,8 @@ export async function exportCollegeGazettePdf(
       sessionDisplay ? ` · Session ${sessionDisplay}` : ''
     } · Published: ${dateDisplay}`,
     headerTextX,
-    62
+    64,
+    { maxWidth: maxHeaderW }
   );
 
   // Summary Counts
@@ -3427,7 +3478,7 @@ export async function exportCollegeGazettePdf(
   const overallPassPct = appearedCount > 0 ? ((passedCount / appearedCount) * 100).toFixed(1) : '0.0';
 
   autoTable(doc, {
-    startY: 86,
+    startY: 92,
     head: [['Total Candidates', 'Appeared', 'Absent', 'Overall Passed', 'Fail / Compartment', 'Overall Pass %']],
     body: [[
       String(totalStudents),
@@ -3445,55 +3496,7 @@ export async function exportCollegeGazettePdf(
   const getNextY = (fb = 140) =>
     ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY || fb) + 14;
 
-  // Position Holders / Merit Honor Roll (Top 3 per Year Level among Passed Students)
-  const buildPositionRows = (yearLevel: 1 | 2, yearLabel: string) => {
-    const eligible = cards
-      .filter((c) => c.year_level === yearLevel && c.overall_status === 'PASS' && c.total_max_marks > 0)
-      .sort((a, b) => b.percentage - a.percentage || b.total_obtained_marks - a.total_obtained_marks);
-    return eligible.slice(0, 5).map((c, idx) => [
-      yearLabel,
-      `#${idx + 1}`,
-      c.roll_no,
-      c.student_name,
-      c.father_name || '—',
-      c.class_name,
-      `${c.total_obtained_marks} / ${c.total_max_marks}`,
-      `${c.percentage.toFixed(2)}%`,
-      c.grade,
-    ]);
-  };
-
-  const meritRows = [
-    ...buildPositionRows(1, 'First Year (HSSC-I)'),
-    ...buildPositionRows(2, 'Second Year (HSSC-II)'),
-  ];
-
-  doc.setFontSize(10.5);
-  doc.setTextColor(15, 41, 74);
-  doc.text('Top Position Holders (Merit Honor Roll)', 36, getNextY(140));
-
-  autoTable(doc, {
-    startY: getNextY(140) + 6,
-    head: [['Year Level', 'Pos', 'Roll No', 'Student Name', 'Father Name', 'Class', 'Marks (Obt/Max)', '%', 'Grade']],
-    body:
-      meritRows.length > 0
-        ? meritRows
-        : [['—', '—', '—', 'No passing candidates with numeric marks recorded yet', '—', '—', '—', '—', '—']],
-    styles: { fontSize: 8, cellPadding: 4, textColor: [15, 23, 42] },
-    headStyles: { fillColor: [15, 41, 74], textColor: 255, fontStyle: 'bold' },
-    alternateRowStyles: { fillColor: [248, 250, 252] },
-    columnStyles: {
-      1: { halign: 'center', fontStyle: 'bold', cellWidth: 32 },
-      2: { fontStyle: 'bold', cellWidth: 64 },
-      6: { halign: 'right', fontStyle: 'bold', cellWidth: 82 },
-      7: { halign: 'right', fontStyle: 'bold', cellWidth: 52 },
-      8: { halign: 'center', fontStyle: 'bold', cellWidth: 42 },
-    },
-    theme: 'grid',
-    margin: { left: 36, right: 36 },
-  });
-
-  // Group all candidates by Class Name for the Complete Gazette Register
+  // Group all candidates by Class Name (used for both Summary Table and Complete Gazette Register)
   const groupedByClass = new Map<string, StudentDmcCard[]>();
   cards.forEach((c) => {
     const key = `${c.year_level === 2 ? '2' : '1'}::${c.class_name}`;
@@ -3501,22 +3504,133 @@ export async function exportCollegeGazettePdf(
     list.push(c);
     groupedByClass.set(key, list);
   });
-
   const sortedClassGroups = Array.from(groupedByClass.entries()).sort(([a], [b]) => a.localeCompare(b));
 
-  sortedClassGroups.forEach(([, groupCards]) => {
+  // Optional Part-I / Part-II Class-wise Summary Table
+  if (options.includeClassSummary !== false && sortedClassGroups.length > 0) {
+    const summaryHeadingY = getNextY(140);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10.5);
+    doc.setTextColor(15, 41, 74);
+    doc.text('Part-I & Part-II Class-Wise Result Summary', 36, summaryHeadingY);
+
+    autoTable(doc, {
+      startY: summaryHeadingY + 6,
+      head: [['Year', 'Class / Program', 'Candidates', 'Appeared', 'Passed', 'Fail / Comp', 'Absent', 'Pass %']],
+      body: sortedClassGroups.map(([, groupCards]) => {
+        const total = groupCards.length;
+        const abs = groupCards.filter((c) => c.overall_status === 'ABSENT').length;
+        const pass = groupCards.filter((c) => c.overall_status === 'PASS').length;
+        const fail = total - pass - abs;
+        const app = total - abs;
+        const pct = app > 0 ? ((pass / app) * 100).toFixed(1) : '0.0';
+        return [
+          groupCards[0].year_level === 2 ? 'Part-II' : 'Part-I',
+          groupCards[0].class_name,
+          String(total),
+          String(app),
+          String(pass),
+          String(fail),
+          String(abs),
+          `${pct}%`,
+        ];
+      }),
+      styles: { fontSize: 8, cellPadding: 3.5, textColor: [15, 23, 42] },
+      headStyles: { fillColor: [30, 64, 102], textColor: 255, fontStyle: 'bold' },
+      alternateRowStyles: { fillColor: [248, 250, 252] },
+      columnStyles: {
+        0: { halign: 'center', fontStyle: 'bold', cellWidth: 54 },
+        2: { halign: 'center', cellWidth: 64 },
+        3: { halign: 'center', cellWidth: 60 },
+        4: { halign: 'center', cellWidth: 56 },
+        5: { halign: 'center', cellWidth: 66 },
+        6: { halign: 'center', cellWidth: 52 },
+        7: { halign: 'right', fontStyle: 'bold', cellWidth: 56 },
+      },
+      theme: 'grid',
+      margin: { left: 36, right: 36 },
+    });
+  }
+
+  // Position Holders / Merit Honor Roll (Top 5 per Year Level among Passed Students)
+  if (options.includePositionHolders !== false) {
+    const buildPositionRows = (yearLevel: 1 | 2, yearLabel: string) => {
+      const eligible = cards
+        .filter((c) => c.year_level === yearLevel && c.overall_status === 'PASS' && c.total_max_marks > 0)
+        .sort((a, b) => b.percentage - a.percentage || b.total_obtained_marks - a.total_obtained_marks);
+      return eligible.slice(0, 5).map((c, idx) => [
+        yearLabel,
+        `#${idx + 1}`,
+        c.roll_no,
+        c.student_name,
+        c.father_name || '—',
+        c.class_name,
+        `${c.total_obtained_marks} / ${c.total_max_marks}`,
+        `${c.percentage.toFixed(2)}%`,
+        c.grade,
+      ]);
+    };
+
+    const meritRows = [
+      ...buildPositionRows(1, 'First Year (HSSC-I)'),
+      ...buildPositionRows(2, 'Second Year (HSSC-II)'),
+    ];
+
+    let meritHeadingY = getNextY(180);
+    if (meritHeadingY > pageHeight - 130) {
+      doc.addPage();
+      meritHeadingY = 44;
+    }
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10.5);
+    doc.setTextColor(15, 41, 74);
+    doc.text('Top Position Holders (Merit Honor Roll)', 36, meritHeadingY);
+
+    autoTable(doc, {
+      startY: meritHeadingY + 6,
+      head: [['Year Level', 'Pos', 'Roll No', 'Student Name', 'Father Name', 'Class', 'Marks (Obt/Max)', '%', 'Grade']],
+      body:
+        meritRows.length > 0
+          ? meritRows
+          : [['—', '—', '—', 'No passing candidates with numeric marks recorded yet', '—', '—', '—', '—', '—']],
+      styles: { fontSize: 8, cellPadding: 4, textColor: [15, 23, 42] },
+      headStyles: { fillColor: [15, 41, 74], textColor: 255, fontStyle: 'bold' },
+      alternateRowStyles: { fillColor: [248, 250, 252] },
+      columnStyles: {
+        1: { halign: 'center', fontStyle: 'bold', cellWidth: 32 },
+        2: { fontStyle: 'bold', cellWidth: 64 },
+        6: { halign: 'right', fontStyle: 'bold', cellWidth: 82 },
+        7: { halign: 'right', fontStyle: 'bold', cellWidth: 52 },
+        8: { halign: 'center', fontStyle: 'bold', cellWidth: 42 },
+      },
+      theme: 'grid',
+      margin: { left: 36, right: 36 },
+    });
+  }
+
+  sortedClassGroups.forEach(([, groupCards], gIdx) => {
     const classTitle = groupCards[0].class_name;
     const yearTag = groupCards[0].year_level === 2 ? 'Second Year (HSSC-II)' : 'First Year (HSSC-I)';
     const sortedStudents = [...groupCards].sort((a, b) =>
       a.roll_no.localeCompare(b.roll_no, undefined, { numeric: true })
     );
 
-    let startHeadingY = getNextY(220) + 6;
-    if (startHeadingY > pageHeight - 100) {
+    let startHeadingY: number;
+    if (options.pageBreakPerClass && gIdx > 0) {
       doc.addPage();
       startHeadingY = 44;
+    } else if (options.pageBreakPerClass && gIdx === 0) {
+      doc.addPage();
+      startHeadingY = 44;
+    } else {
+      startHeadingY = getNextY(220) + 6;
+      if (startHeadingY > pageHeight - 100) {
+        doc.addPage();
+        startHeadingY = 44;
+      }
     }
 
+    doc.setFont('helvetica', 'bold');
     doc.setFontSize(10.5);
     doc.setTextColor(15, 41, 74);
     doc.text(`${classTitle} · ${yearTag} (${sortedStudents.length} Students)`, 36, startHeadingY);
