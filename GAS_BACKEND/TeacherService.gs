@@ -37,7 +37,49 @@ const TeacherService = {
     };
   },
 
-  resolveEligibleStudents_: function (collegeId, examId, classId, subjectId) {
+  normalizeSectionToken_: function (raw) {
+    const cleaned = String(raw || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim().toUpperCase();
+    if (!cleaned || cleaned === 'ALL' || cleaned === 'ALL SECTIONS' || cleaned === 'NONE' || cleaned === '-') return '';
+    return cleaned.replace(/^(SECTION|SEC|GRP|GROUP)[\s.\-:#]+/i, '').trim();
+  },
+
+  readRosterExclusionsMap_: function () {
+    const rows = SheetRepository.readAll('Settings');
+    for (let i = 0; i < rows.length; i++) {
+      if (String(rows[i].setting_key) === 'ASSIGNMENT_ROSTER_EXCLUSIONS_JSON') {
+        try {
+          const parsed = JSON.parse(String(rows[i].setting_value || '{}'));
+          return parsed && typeof parsed === 'object' ? parsed : {};
+        } catch (_err) {
+          return {};
+        }
+      }
+    }
+    return {};
+  },
+
+  writeRosterExclusionsMap_: function (map, updatedBy) {
+    const now = new Date().toISOString();
+    const key = 'ASSIGNMENT_ROSTER_EXCLUSIONS_JSON';
+    const existing = SheetRepository.findById('Settings', 'setting_key', key);
+    if (existing) {
+      SheetRepository.updateRow('Settings', existing.rowIndex, {
+        setting_value: JSON.stringify(map),
+        updated_by: updatedBy,
+        updated_at: now
+      });
+    } else {
+      SheetRepository.insertRow('Settings', {
+        setting_key: key,
+        setting_value: JSON.stringify(map),
+        description: 'Per-assignment hidden/excluded irrelevant student IDs for teacher mark sheets',
+        updated_by: updatedBy,
+        updated_at: now
+      });
+    }
+  },
+
+  resolveEligibleStudents_: function (collegeId, examId, classId, subjectId, assignmentId, assignmentSection) {
     const regRows = SheetRepository.readAll('Student_Exam_Registrations').filter(function (r) {
       return (
         String(r.exam_id) === String(examId) &&
@@ -52,6 +94,15 @@ const TeacherService = {
       if (SheetRepository.isTrue(r.is_eligible)) eligibleRegSet[String(r.student_id)] = true;
     });
 
+    const exclusionsMap = this.readRosterExclusionsMap_();
+    const hiddenEntry = assignmentId ? exclusionsMap[String(assignmentId)] : null;
+    const hiddenSet = {};
+    if (hiddenEntry && Array.isArray(hiddenEntry.hidden_student_ids)) {
+      hiddenEntry.hidden_student_ids.forEach(function (id) {
+        if (id) hiddenSet[String(id)] = true;
+      });
+    }
+
     const students = SheetRepository.readAll('Students').filter(function (s) {
       return (
         String(s.college_id) === String(collegeId) &&
@@ -64,7 +115,8 @@ const TeacherService = {
       return String(a.roll_no || '').localeCompare(String(b.roll_no || ''));
     });
 
-    return students.filter(function (st) {
+    let pool = students.filter(function (st) {
+      if (hiddenSet[String(st.student_id)]) return false;
       if (hasRegistrations) return Boolean(eligibleRegSet[String(st.student_id)]);
       try {
         const parsed = JSON.parse(String(st.enrolled_subject_ids || '[]'));
@@ -74,6 +126,17 @@ const TeacherService = {
         return true;
       }
     });
+
+    const aSec = this.normalizeSectionToken_(assignmentSection);
+    if (aSec && pool.length > 0) {
+      const self = this;
+      const matched = pool.filter(function (st) {
+        return self.normalizeSectionToken_(st.section_name) === aSec;
+      });
+      if (matched.length > 0) pool = matched;
+    }
+
+    return pool;
   },
 
   getDashboard: function (token) {
@@ -154,7 +217,7 @@ const TeacherService = {
       const sub = subjectMap[subjectId] || {};
       const subRec = subByKey[examId + '::' + classId + '::' + subjectId];
       const status = subRec ? String(subRec.status) : 'NOT_STARTED';
-      const eligibleCount = TeacherService.resolveEligibleStudents_(collegeId, examId, classId, subjectId).length;
+      const eligibleCount = TeacherService.resolveEligibleStudents_(collegeId, examId, classId, subjectId, String(a.assignment_id || ''), a.section_name).length;
       const enteredCount = allEntries.filter(function (e) {
         return String(e.exam_id) === examId && String(e.class_id) === classId && String(e.subject_id) === subjectId;
       }).length;
@@ -401,7 +464,7 @@ const TeacherService = {
     const maxMarks = Number((examSub && examSub.max_marks) || sub.default_max_marks || 100);
     const passMarks = Number((examSub && examSub.pass_marks) || sub.default_pass_marks || 33);
 
-    const eligibleStudents = this.resolveEligibleStudents_(collegeId, examId, classId, subjectId);
+    const eligibleStudents = this.resolveEligibleStudents_(collegeId, examId, classId, subjectId, assignmentId, asnRow && asnRow.section_name);
     const savedEntries = SheetRepository.readAll('Result_Entries').filter(function (e) {
       return (
         String(e.exam_id) === examId &&
@@ -582,7 +645,7 @@ const TeacherService = {
     const maxMarks = Number(examSub.max_marks || 100);
     const passMarks = Number(examSub.pass_marks || 33);
 
-    const eligibleStudents = this.resolveEligibleStudents_(collegeId, examId, classId, subjectId);
+    const eligibleStudents = this.resolveEligibleStudents_(collegeId, examId, classId, subjectId, assignmentId, asn && asn.section_name);
     if (eligibleStudents.length === 0) {
       throw new Error('VALIDATION: No eligible students are enrolled for this class and subject.');
     }
@@ -782,5 +845,91 @@ const TeacherService = {
 
   submitSheet: function (token, payload, ipHash) {
     return this.saveOrSubmit_(token, payload, 'SUBMIT', ipHash);
+  },
+
+  getControllerRosterExclusions: function (token) {
+    const auth = Security.requireSession(token, ['SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON', 'COLLEGE_CONTROLLER', 'TEACHER']);
+    const allMap = this.readRosterExclusionsMap_();
+    if (auth.user.role === 'COLLEGE_CONTROLLER') {
+      const allowed = {};
+      SheetRepository.readAll('Teacher_Assignments').forEach(function (a) {
+        if (String(a.college_id) === String(auth.user.college_id || '')) allowed[String(a.assignment_id)] = true;
+      });
+      const out = {};
+      Object.keys(allMap).forEach(function (k) { if (allowed[k]) out[k] = allMap[k]; });
+      return out;
+    }
+    if (auth.user.role === 'TEACHER') {
+      const teacher = this.resolveTeacherProfile_(auth.user.user_id);
+      const allowed = {};
+      SheetRepository.readAll('Teacher_Assignments').forEach(function (a) {
+        if (String(a.teacher_id) === String(teacher.teacher_id)) allowed[String(a.assignment_id)] = true;
+      });
+      const out = {};
+      Object.keys(allMap).forEach(function (k) { if (allowed[k]) out[k] = allMap[k]; });
+      return out;
+    }
+    return allMap;
+  },
+
+  setControllerRosterExclusions: function (token, payload, ipHash) {
+    const auth = Security.requireSession(token, ['SYSTEM_ADMIN', 'COLLEGE_CONTROLLER']);
+    const p = payload || {};
+    const assignmentId = String(p.assignment_id || '').trim();
+    if (!assignmentId) throw new Error('VALIDATION: assignment_id is required.');
+    const asn = SheetRepository.readAll('Teacher_Assignments').find(function (a) {
+      return String(a.assignment_id) === assignmentId;
+    });
+    if (!asn) throw new Error('NOT_FOUND: Teacher assignment not found.');
+    if (auth.user.role === 'COLLEGE_CONTROLLER' && String(asn.college_id) !== String(auth.user.college_id || '')) {
+      throw new Error('FORBIDDEN: You can only manage rosters for your own college.');
+    }
+    const hiddenIds = Array.isArray(p.hidden_student_ids)
+      ? Array.from(new Set(p.hidden_student_ids.map(function (id) { return String(id).trim(); }).filter(Boolean)))
+      : [];
+    const now = new Date().toISOString();
+    const map = this.readRosterExclusionsMap_();
+    if (hiddenIds.length === 0) {
+      delete map[assignmentId];
+    } else {
+      map[assignmentId] = { hidden_student_ids: hiddenIds, updated_at: now, updated_by: auth.user.user_id };
+    }
+    this.writeRosterExclusionsMap_(map, auth.user.user_id);
+    AuditNotificationService.writeAudit(
+      auth.user.user_id, auth.user.role, 'ROSTER_EXCLUSIONS_UPDATED', 'Teacher_Assignments', assignmentId,
+      'Updated hidden irrelevant students (' + hiddenIds.length + ') for assignment ' + assignmentId, ipHash
+    );
+    return { assignment_id: assignmentId, hidden_student_ids: hiddenIds, updated_at: now };
+  },
+
+  setTeacherHiddenStudents: function (token, payload, ipHash) {
+    const auth = Security.requireSession(token, ['TEACHER']);
+    const teacher = this.resolveTeacherProfile_(auth.user.user_id);
+    const p = payload || {};
+    const assignmentId = String(p.assignment_id || '').trim();
+    if (!assignmentId) throw new Error('VALIDATION: assignment_id is required.');
+    const asn = SheetRepository.readAll('Teacher_Assignments').find(function (a) {
+      return String(a.assignment_id) === assignmentId;
+    });
+    if (!asn) throw new Error('NOT_FOUND: Teacher assignment not found.');
+    if (String(asn.teacher_id) !== String(teacher.teacher_id) || String(asn.college_id) !== String(teacher.college_id)) {
+      throw new Error('FORBIDDEN: You can only update your own assigned subject list.');
+    }
+    const hiddenIds = Array.isArray(p.hidden_student_ids)
+      ? Array.from(new Set(p.hidden_student_ids.map(function (id) { return String(id).trim(); }).filter(Boolean)))
+      : [];
+    const now = new Date().toISOString();
+    const map = this.readRosterExclusionsMap_();
+    if (hiddenIds.length === 0) {
+      delete map[assignmentId];
+    } else {
+      map[assignmentId] = { hidden_student_ids: hiddenIds, updated_at: now, updated_by: auth.user.user_id };
+    }
+    this.writeRosterExclusionsMap_(map, auth.user.user_id);
+    AuditNotificationService.writeAudit(
+      auth.user.user_id, auth.user.role, 'TEACHER_HIDDEN_STUDENTS_UPDATED', 'Teacher_Assignments', assignmentId,
+      'Teacher updated hidden students list (' + hiddenIds.length + ') for assignment ' + assignmentId, ipHash
+    );
+    return { assignment_id: assignmentId, hidden_student_ids: hiddenIds, updated_at: now };
   }
 };

@@ -1574,4 +1574,30 @@ export const apiClient = {
       body: JSON.stringify({ is_locked: isLocked }),
     });
   },
+
+  getRosterExclusions(): Promise<
+    Record<string, { hidden_student_ids: string[]; updated_at: string; updated_by?: string | null }>
+  > {
+    return requestJson('/api/controller/roster/exclusions');
+  },
+
+  setRosterExclusions(
+    assignmentId: string,
+    hiddenStudentIds: string[]
+  ): Promise<{ assignment_id: string; hidden_student_ids: string[]; updated_at: string }> {
+    return requestJson('/api/controller/roster/exclusions', {
+      method: 'PUT',
+      body: JSON.stringify({ assignment_id: assignmentId, hidden_student_ids: hiddenStudentIds }),
+    });
+  },
+
+  setTeacherHiddenStudents(
+    assignmentId: string,
+    hiddenStudentIds: string[]
+  ): Promise<{ assignment_id: string; hidden_student_ids: string[]; updated_at: string }> {
+    return requestJson('/api/teacher/sheet/hidden-students', {
+      method: 'POST',
+      body: JSON.stringify({ assignment_id: assignmentId, hidden_student_ids: hiddenStudentIds }),
+    });
+  },
 };

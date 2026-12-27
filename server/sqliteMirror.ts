@@ -698,6 +698,98 @@ function assertControllerSchemeUnlocked(db: DatabaseSync, role: string): void {
   }
 }
 
+const ASSIGNMENT_ROSTER_EXCLUSIONS_KEY = 'ASSIGNMENT_ROSTER_EXCLUSIONS_JSON';
+
+interface StoredRosterExclusionEntry {
+  hidden_student_ids: string[];
+  updated_at: string;
+  updated_by?: string | null;
+}
+
+type StoredRosterExclusionsMap = Record<string, StoredRosterExclusionEntry>;
+
+function normalizeSectionTokenLocal(raw: unknown): string {
+  const cleaned = String(raw || '')
+    .replace(/\u00a0/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toUpperCase();
+  if (!cleaned || cleaned === 'ALL' || cleaned === 'ALL SECTIONS' || cleaned === 'NONE' || cleaned === '-') {
+    return '';
+  }
+  return cleaned.replace(/^(SECTION|SEC|GRP|GROUP)[\s.\-:#]+/i, '').trim();
+}
+
+function readRosterExclusionsMap(db: DatabaseSync): StoredRosterExclusionsMap {
+  const raw = getSettingValue(db, ASSIGNMENT_ROSTER_EXCLUSIONS_KEY, '');
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw) as StoredRosterExclusionsMap;
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeRosterExclusionsMap(
+  db: DatabaseSync,
+  map: StoredRosterExclusionsMap,
+  updatedBy: string,
+  now: string
+): void {
+  upsertSettingValue(
+    db,
+    ASSIGNMENT_ROSTER_EXCLUSIONS_KEY,
+    JSON.stringify(map),
+    'Per-assignment hidden/excluded irrelevant student IDs for teacher mark sheets',
+    updatedBy,
+    now
+  );
+}
+
+function filterStudentsForAssignment(
+  db: DatabaseSync,
+  allClassStudents: Array<Record<string, unknown>>,
+  params: {
+    hasRegistrations: boolean;
+    eligibleRegSet: Set<string>;
+    subjectId: string;
+    assignmentId: string;
+    assignmentSection: unknown;
+  }
+): Array<Record<string, unknown>> {
+  const exclusionsMap = readRosterExclusionsMap(db);
+  const hiddenEntry = params.assignmentId ? exclusionsMap[params.assignmentId] : undefined;
+  const hiddenSet = new Set(
+    Array.isArray(hiddenEntry?.hidden_student_ids)
+      ? hiddenEntry!.hidden_student_ids.map(String).filter(Boolean)
+      : []
+  );
+
+  let pool = allClassStudents.filter((st) => {
+    const sid = String(st.student_id);
+    if (hiddenSet.has(sid)) return false;
+    if (params.hasRegistrations) {
+      return params.eligibleRegSet.has(sid);
+    }
+    try {
+      const parsed = JSON.parse(String(st.enrolled_subject_ids || '[]'));
+      return !Array.isArray(parsed) || parsed.length === 0 || parsed.map(String).includes(params.subjectId);
+    } catch {
+      return true;
+    }
+  });
+
+  const aSec = normalizeSectionTokenLocal(params.assignmentSection);
+  if (aSec && pool.length > 0) {
+    const sectionMatched = pool.filter((st) => normalizeSectionTokenLocal(st.section_name) === aSec);
+    if (sectionMatched.length > 0) {
+      pool = sectionMatched;
+    }
+  }
+  return pool;
+}
+
 function validateBrandingDataUrl(val: unknown, label: string): string {
   if (val === null || val === undefined || val === '') return '';
   const str = String(val).trim();
@@ -3841,6 +3933,137 @@ export function handleLocalSqliteAction(
       return readAcademicSchemeState(db);
     }
 
+    case 'controller.roster.getExclusions': {
+      const auth = requireSession(db, token, [
+        'SYSTEM_ADMIN',
+        'DISTRICT_FOCAL_PERSON',
+        'COLLEGE_CONTROLLER',
+        'TEACHER',
+      ]);
+      const allMap = readRosterExclusionsMap(db);
+      if (auth.sanitized.role === 'COLLEGE_CONTROLLER') {
+        const collegeId = String(auth.sanitized.college_id || '');
+        const rows = db
+          .prepare('SELECT assignment_id FROM Teacher_Assignments WHERE college_id = ?')
+          .all(collegeId) as Array<{ assignment_id: string }>;
+        const allowed = new Set(rows.map((r) => String(r.assignment_id)));
+        const scoped: StoredRosterExclusionsMap = {};
+        for (const [k, v] of Object.entries(allMap)) {
+          if (allowed.has(k)) scoped[k] = v;
+        }
+        return scoped;
+      }
+      if (auth.sanitized.role === 'TEACHER') {
+        const tRow = db
+          .prepare('SELECT teacher_id FROM Teachers WHERE user_id = ?')
+          .get(auth.sanitized.user_id) as { teacher_id: string } | undefined;
+        if (!tRow) return {};
+        const rows = db
+          .prepare('SELECT assignment_id FROM Teacher_Assignments WHERE teacher_id = ?')
+          .all(tRow.teacher_id) as Array<{ assignment_id: string }>;
+        const allowed = new Set(rows.map((r) => String(r.assignment_id)));
+        const scoped: StoredRosterExclusionsMap = {};
+        for (const [k, v] of Object.entries(allMap)) {
+          if (allowed.has(k)) scoped[k] = v;
+        }
+        return scoped;
+      }
+      return allMap;
+    }
+
+    case 'controller.roster.setExclusions': {
+      const auth = requireSession(db, token, ['SYSTEM_ADMIN', 'COLLEGE_CONTROLLER']);
+      const assignmentId = String(payload.assignment_id || '').trim();
+      if (!assignmentId) throw new Error('VALIDATION: assignment_id is required.');
+      const asn = db
+        .prepare('SELECT assignment_id, college_id, class_id, subject_id FROM Teacher_Assignments WHERE assignment_id = ?')
+        .get(assignmentId) as Record<string, unknown> | undefined;
+      if (!asn) throw new Error('NOT_FOUND: Teacher assignment not found.');
+      if (
+        auth.sanitized.role === 'COLLEGE_CONTROLLER' &&
+        String(asn.college_id) !== String(auth.sanitized.college_id || '')
+      ) {
+        throw new Error('FORBIDDEN: You can only manage rosters for your own college.');
+      }
+      const hiddenIds = Array.isArray(payload.hidden_student_ids)
+        ? Array.from(new Set(payload.hidden_student_ids.map((id) => String(id).trim()).filter(Boolean)))
+        : [];
+      const now = new Date().toISOString();
+      const map = readRosterExclusionsMap(db);
+      if (hiddenIds.length === 0) {
+        delete map[assignmentId];
+      } else {
+        map[assignmentId] = {
+          hidden_student_ids: hiddenIds,
+          updated_at: now,
+          updated_by: auth.sanitized.user_id,
+        };
+      }
+      writeRosterExclusionsMap(db, map, auth.sanitized.user_id, now);
+      writeAudit(
+        db,
+        auth.sanitized,
+        'ROSTER_EXCLUSIONS_UPDATED',
+        'Teacher_Assignments',
+        assignmentId,
+        `Updated hidden irrelevant students (${hiddenIds.length}) for assignment ${assignmentId}`,
+        ipHash,
+        { college_id: String(asn.college_id) }
+      );
+      return {
+        assignment_id: assignmentId,
+        hidden_student_ids: hiddenIds,
+        updated_at: now,
+      };
+    }
+
+    case 'teacher.portal.setHiddenStudents': {
+      const auth = requireSession(db, token, ['TEACHER']);
+      const teacherRow = db
+        .prepare('SELECT teacher_id, college_id FROM Teachers WHERE user_id = ?')
+        .get(auth.sanitized.user_id) as { teacher_id: string; college_id: string } | undefined;
+      if (!teacherRow) throw new Error('FORBIDDEN: Teacher profile not found.');
+      const assignmentId = String(payload.assignment_id || '').trim();
+      if (!assignmentId) throw new Error('VALIDATION: assignment_id is required.');
+      const asn = db
+        .prepare('SELECT assignment_id, teacher_id, college_id FROM Teacher_Assignments WHERE assignment_id = ?')
+        .get(assignmentId) as { assignment_id: string; teacher_id: string; college_id: string } | undefined;
+      if (!asn) throw new Error('NOT_FOUND: Teacher assignment not found.');
+      if (String(asn.teacher_id) !== String(teacherRow.teacher_id) || String(asn.college_id) !== String(teacherRow.college_id)) {
+        throw new Error('FORBIDDEN: You can only update your own assigned subject list.');
+      }
+      const hiddenIds = Array.isArray(payload.hidden_student_ids)
+        ? Array.from(new Set(payload.hidden_student_ids.map((id) => String(id).trim()).filter(Boolean)))
+        : [];
+      const now = new Date().toISOString();
+      const map = readRosterExclusionsMap(db);
+      if (hiddenIds.length === 0) {
+        delete map[assignmentId];
+      } else {
+        map[assignmentId] = {
+          hidden_student_ids: hiddenIds,
+          updated_at: now,
+          updated_by: auth.sanitized.user_id,
+        };
+      }
+      writeRosterExclusionsMap(db, map, auth.sanitized.user_id, now);
+      writeAudit(
+        db,
+        auth.sanitized,
+        'TEACHER_HIDDEN_STUDENTS_UPDATED',
+        'Teacher_Assignments',
+        assignmentId,
+        `Teacher updated hidden students list (${hiddenIds.length}) for assignment ${assignmentId}`,
+        ipHash,
+        { college_id: String(asn.college_id) }
+      );
+      return {
+        assignment_id: assignmentId,
+        hidden_student_ids: hiddenIds,
+        updated_at: now,
+      };
+    }
+
     case 'academics.scheme.save': {
       const auth = requireSession(db, token, ['SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON']);
       const current = readAcademicSchemeState(db);
@@ -6500,16 +6723,12 @@ export function handleLocalSqliteAction(
         )
         .all(collegeId, classId) as Array<Record<string, unknown>>;
 
-      const eligibleStudents = allClassStudents.filter((st) => {
-        if (hasRegistrations) {
-          return eligibleRegSet.has(String(st.student_id));
-        }
-        try {
-          const parsed = JSON.parse(String(st.enrolled_subject_ids || '[]'));
-          return !Array.isArray(parsed) || parsed.length === 0 || parsed.map(String).includes(subjectId);
-        } catch {
-          return true;
-        }
+      const eligibleStudents = filterStudentsForAssignment(db, allClassStudents, {
+        hasRegistrations,
+        eligibleRegSet,
+        subjectId,
+        assignmentId,
+        assignmentSection: asnRow?.section_name,
       });
 
       const savedEntries = db
@@ -6710,14 +6929,12 @@ export function handleLocalSqliteAction(
         .prepare('SELECT * FROM Students WHERE college_id = ? AND class_id = ? AND is_active = 1 ORDER BY roll_no ASC')
         .all(collegeId, classId) as Array<Record<string, unknown>>;
 
-      const eligibleStudents = allClassStudents.filter((st) => {
-        if (hasRegistrations) return eligibleRegSet.has(String(st.student_id));
-        try {
-          const parsed = JSON.parse(String(st.enrolled_subject_ids || '[]'));
-          return !Array.isArray(parsed) || parsed.length === 0 || parsed.map(String).includes(subjectId);
-        } catch {
-          return true;
-        }
+      const eligibleStudents = filterStudentsForAssignment(db, allClassStudents, {
+        hasRegistrations,
+        eligibleRegSet,
+        subjectId,
+        assignmentId,
+        assignmentSection: asn?.section_name,
       });
 
       const eligibleMap = new Map<string, Record<string, unknown>>();

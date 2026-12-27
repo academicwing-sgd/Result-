@@ -2018,7 +2018,21 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
                   <select
                     required
                     value={studentForm.class_id}
-                    onChange={(e) => setStudentForm((p) => ({ ...p, class_id: e.target.value }))}
+                    onChange={(e) => {
+                      const nextClassId = e.target.value;
+                      const nextCls = classes.find((c) => c.class_id === nextClassId) || null;
+                      const nextScheme = resolveSchemeForClass(scheme, nextCls, subjects);
+                      setStudentForm((p) => ({
+                        ...p,
+                        class_id: nextClassId,
+                        enrolled_subject_ids:
+                          studentModalMode === 'CREATE' &&
+                          p.enrolled_subject_ids.length === 0 &&
+                          nextScheme?.hasConfiguredSubjects
+                            ? [...nextScheme.subjectIds]
+                            : p.enrolled_subject_ids,
+                      }));
+                    }}
                     className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
                   >
                     <option value="">Select Class</option>
@@ -2042,20 +2056,39 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
                   <label className="block text-xs font-medium text-slate-700 mb-1">Section</label>
                   <input
                     type="text"
+                    list="controller-student-section-suggestions"
                     value={studentForm.section_name}
                     onChange={(e) => setStudentForm((p) => ({ ...p, section_name: e.target.value }))}
+                    placeholder="e.g. A, E, O"
                     className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg"
                   />
+                  <datalist id="controller-student-section-suggestions">
+                    {Array.from(
+                      new Set(
+                        students
+                          .filter((st) => !studentForm.class_id || st.class_id === studentForm.class_id)
+                          .map((st) => String(st.section_name || '').trim())
+                          .filter(Boolean)
+                      )
+                    )
+                      .sort()
+                      .map((sec) => (
+                        <option key={sec} value={sec} />
+                      ))}
+                  </datalist>
                 </div>
               </div>
 
               <div>
                 <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
                   <label className="block text-xs font-medium text-slate-700">
-                    Enrolled Subjects (Optional Override)
+                    Enrolled Subjects{' '}
+                    <span className="font-mono text-[11px] text-slate-500">
+                      ({studentForm.enrolled_subject_ids.length} selected)
+                    </span>
                   </label>
-                  {selectedStudentClassScheme?.hasConfiguredSubjects ? (
-                    <div className="flex flex-wrap items-center gap-2.5 text-[11px]">
+                  <div className="flex flex-wrap items-center gap-2.5 text-[11px]">
+                    {selectedStudentClassScheme?.hasConfiguredSubjects ? (
                       <button
                         type="button"
                         onClick={() =>
@@ -2073,6 +2106,17 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
                       >
                         Select Scheme ({selectedStudentClassScheme.subjectIds.length})
                       </button>
+                    ) : null}
+                    {studentForm.enrolled_subject_ids.length > 0 ? (
+                      <button
+                        type="button"
+                        onClick={() => setStudentForm((p) => ({ ...p, enrolled_subject_ids: [] }))}
+                        className="font-medium text-slate-500 hover:text-red-700 hover:underline"
+                      >
+                        Clear
+                      </button>
+                    ) : null}
+                    {selectedStudentClassScheme?.hasConfiguredSubjects ? (
                       <label className="inline-flex items-center gap-1 text-slate-600 cursor-pointer">
                         <input
                           type="checkbox"
@@ -2082,10 +2126,14 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
                         />
                         Show all ({selectableStudentSubjects.length})
                       </label>
-                    </div>
-                  ) : null}
+                    ) : null}
+                  </div>
                 </div>
-                {selectedStudentClassScheme?.hasConfiguredSubjects && !showAllStudentSubjects ? (
+                {studentForm.enrolled_subject_ids.length === 0 ? (
+                  <p className="mb-1.5 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-900">
+                    Warning: Leaving enrolled subjects empty causes this student to appear on EVERY teacher&apos;s mark sheet in this class. Select the relevant subjects above.
+                  </p>
+                ) : selectedStudentClassScheme?.hasConfiguredSubjects && !showAllStudentSubjects ? (
                   <p className="mb-1.5 text-[11px] text-[#15803D]">
                     Showing <span className="font-semibold">{selectedStudentClassScheme.label}</span> scheme subjects. Toggle &ldquo;Show all&rdquo; to enroll additional electives.
                   </p>

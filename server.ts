@@ -1035,6 +1035,51 @@ export async function createApp(options: { attachFrontend?: boolean } = {}) {
     }
   );
 
+  // Per-Assignment Roster Exclusions (Hide / Restore Irrelevant Students)
+  app.get(
+    '/api/controller/roster/exclusions',
+    authenticateRequest(),
+    async (req: AuthedRequest, res: Response) => {
+      try {
+        const data = await dispatchAction('controller.roster.getExclusions', {}, extractBearerToken(req), hashIpAddress(req));
+        res.json({ ok: true, data });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Failed to load roster exclusions';
+        res.status(mapErrorStatus(msg)).json({ ok: false, error: msg });
+      }
+    }
+  );
+
+  app.put(
+    '/api/controller/roster/exclusions',
+    authenticateRequest(),
+    requireRoles('SYSTEM_ADMIN', 'COLLEGE_CONTROLLER'),
+    async (req: AuthedRequest, res: Response) => {
+      try {
+        const data = await dispatchAction('controller.roster.setExclusions', req.body || {}, extractBearerToken(req), hashIpAddress(req));
+        res.json({ ok: true, data });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Failed to update roster exclusions';
+        res.status(mapErrorStatus(msg)).json({ ok: false, error: msg });
+      }
+    }
+  );
+
+  app.post(
+    '/api/teacher/sheet/hidden-students',
+    authenticateRequest(),
+    requireRoles('TEACHER'),
+    async (req: AuthedRequest, res: Response) => {
+      try {
+        const data = await dispatchAction('teacher.portal.setHiddenStudents', req.body || {}, extractBearerToken(req), hashIpAddress(req));
+        res.json({ ok: true, data });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Failed to update hidden students';
+        res.status(mapErrorStatus(msg)).json({ ok: false, error: msg });
+      }
+    }
+  );
+
   app.get(
     '/api/backups',
     authenticateRequest(),

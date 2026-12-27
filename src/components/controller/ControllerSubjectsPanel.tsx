@@ -23,6 +23,7 @@ import {
   resolveSchemeForClass,
   writeCachedAcademicScheme,
 } from '../../utils/academicScheme';
+import { AssignmentRosterModal } from './AssignmentRosterModal';
 import {
   clearCollegeOfferedSubjectIds,
   filterSubjectsForCollege,
@@ -132,6 +133,7 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
   const [assignSaving, setAssignSaving] = useState(false);
   const [assignModalError, setAssignModalError] = useState<string | null>(null);
   const [showAllAssignSubjects, setShowAllAssignSubjects] = useState(false);
+  const [rosterAssignment, setRosterAssignment] = useState<TeacherAssignmentRecord | null>(null);
   const [assignForm, setAssignForm] = useState({
     teacher_id: '',
     class_id: '',
@@ -1239,15 +1241,25 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
                             {a.is_active ? 'Active' : 'Inactive'}
                           </span>
                         </td>
-                        <td className="py-3 pl-4 text-right">
-                          <button
-                            type="button"
-                            disabled={isToggling}
-                            onClick={() => void handleToggleAssignment(a)}
-                            className="min-h-[34px] px-3 py-1 rounded-md border border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
-                          >
-                            {isToggling ? 'Updating...' : a.is_active ? 'Deactivate' : 'Activate'}
-                          </button>
+                        <td className="py-3 pl-4 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setRosterAssignment(a)}
+                              className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[#0F294A] bg-white text-xs font-semibold text-[#0F294A] hover:bg-slate-50"
+                            >
+                              <Users className="h-3.5 w-3.5" />
+                              Manage Roster
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isToggling}
+                              onClick={() => void handleToggleAssignment(a)}
+                              className="min-h-[34px] px-3 py-1 rounded-md border border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                            >
+                              {isToggling ? 'Updating...' : a.is_active ? 'Deactivate' : 'Activate'}
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     );
@@ -2208,6 +2220,14 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
           </div>
         </div>
       ) : null}
+
+      <AssignmentRosterModal
+        assignment={rosterAssignment}
+        classes={classes}
+        subjects={subjects}
+        onClose={() => setRosterAssignment(null)}
+        onChanged={() => void loadAll()}
+      />
     </div>
   );
 }

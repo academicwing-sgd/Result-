@@ -8,6 +8,8 @@ import {
   CheckCircle2,
   ClipboardCheck,
   Download,
+  Eye,
+  EyeOff,
   FileSpreadsheet,
   GraduationCap,
   History,
@@ -38,6 +40,15 @@ import {
   readCollegeClassMergePrefs,
   type CollegeClassMergePrefs,
 } from '../../utils/collegeClassesFilter';
+import { isUnknownActionError } from '../../utils/academicScheme';
+import {
+  getHiddenStudentIdsForAssignment,
+  readCachedRosterExclusions,
+  ROSTER_EXCLUSIONS_EVENT,
+  updateCachedAssignmentExclusions,
+  writeCachedRosterExclusions,
+  type RosterExclusionsMap,
+} from '../../utils/teacherRosterFilter';
 import type {
   ClassRecord,
   TeacherDashboardResponse,
@@ -194,6 +205,32 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
   const [classMergePrefs, setClassMergePrefs] = useState<CollegeClassMergePrefs>(() =>
     readCollegeClassMergePrefs(null)
   );
+  const [rosterExclusionsMap, setRosterExclusionsMap] = useState<RosterExclusionsMap>(() =>
+    readCachedRosterExclusions()
+  );
+  const [showHiddenDrawer, setShowHiddenDrawer] = useState(false);
+  const [hidingBusyId, setHidingBusyId] = useState<string | null>(null);
+  const [hiddenStudentMeta, setHiddenStudentMeta] = useState<
+    Record<string, { roll_no: string; student_name: string }>
+  >({});
+
+  useEffect(() => {
+    apiClient
+      .getRosterExclusions()
+      .then((map) => {
+        setRosterExclusionsMap(map);
+        writeCachedRosterExclusions(map);
+      })
+      .catch(() => {
+        setRosterExclusionsMap(readCachedRosterExclusions());
+      });
+    const onExclusionsChange = (evt: Event) => {
+      const detail = (evt as CustomEvent<RosterExclusionsMap>).detail;
+      if (detail) setRosterExclusionsMap(detail);
+    };
+    window.addEventListener(ROSTER_EXCLUSIONS_EVENT, onExclusionsChange);
+    return () => window.removeEventListener(ROSTER_EXCLUSIONS_EVENT, onExclusionsChange);
+  }, []);
 
   useEffect(() => {
     setClassMergePrefs(readCollegeClassMergePrefs(teacherCollegeId));
@@ -342,11 +379,26 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
     []
   );
 
+  const activeHiddenStudentIds = useMemo(() => {
+    if (!sheet) return [] as string[];
+    return getHiddenStudentIdsForAssignment(rosterExclusionsMap, sheet.assignment.assignment_id);
+  }, [rosterExclusionsMap, sheet]);
+
+  const activeHiddenStudentSet = useMemo(
+    () => new Set(activeHiddenStudentIds),
+    [activeHiddenStudentIds]
+  );
+
+  const visibleDraftRows = useMemo(
+    () => draftRows.filter((r) => !activeHiddenStudentSet.has(r.student_id)),
+    [draftRows, activeHiddenStudentSet]
+  );
+
   const rowValidationErrors = useMemo(() => {
     if (!sheet) return {} as Record<string, string>;
     const errs: Record<string, string> = {};
     if (sheet.config.grading_mode === 'MARKS') {
-      for (const r of draftRows) {
+      for (const r of visibleDraftRows) {
         if (r.is_absent) continue;
         const t = r.marks_input.trim();
         if (!t) continue;
@@ -361,7 +413,7 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
       }
     }
     return errs;
-  }, [draftRows, sheet]);
+  }, [visibleDraftRows, sheet]);
 
   const liveStats = useMemo(() => {
     if (!sheet) {
@@ -379,7 +431,7 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
     let absent = 0;
     let passed = 0;
     let failed = 0;
-    for (const r of draftRows) {
+    for (const r of visibleDraftRows) {
       const outcome = computeRowOutcome(r, sheet.config);
       if (outcome !== 'PENDING') {
         entered += 1;
@@ -391,7 +443,7 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
     const appeared = entered - absent;
     const passPct = appeared > 0 ? Number(((passed / appeared) * 100).toFixed(2)) : 0;
     return {
-      total_students: draftRows.length,
+      total_students: visibleDraftRows.length,
       entered_count: entered,
       appeared_count: appeared,
       absent_count: absent,
@@ -399,7 +451,7 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
       failed_count: failed,
       pass_percentage: passPct,
     };
-  }, [computeRowOutcome, draftRows, sheet]);
+  }, [computeRowOutcome, visibleDraftRows, sheet]);
 
   const updateMarksInput = (studentId: string, rawVal: string) => {
     if (!sheet || sheet.submission.is_readonly) return;
@@ -472,7 +524,7 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
 
   const buildPayloadEntries = (): TeacherMarkEntryInput[] => {
     if (!sheet) return [];
-    return draftRows.map((row) => {
+    return visibleDraftRows.map((row) => {
       if (sheet.config.grading_mode === 'MARKS') {
         const trimmed = row.marks_input.trim();
         return {
@@ -959,10 +1011,66 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
     });
   }, [dashboard, examFilter, statusFilter]);
 
+  const handleHideStudentFromSheet = async (row: DraftRowState) => {
+    if (!sheet || sheet.submission.is_readonly) return;
+    setHidingBusyId(row.student_id);
+    setSheetError(null);
+    const assignmentId = sheet.assignment.assignment_id;
+    const nextHiddenIds = Array.from(new Set([...activeHiddenStudentIds, row.student_id]));
+    setHiddenStudentMeta((prev) => ({
+      ...prev,
+      [row.student_id]: { roll_no: row.roll_no, student_name: row.student_name },
+    }));
+    const updatedMap = updateCachedAssignmentExclusions(assignmentId, nextHiddenIds);
+    setRosterExclusionsMap(updatedMap);
+    try {
+      await apiClient.setTeacherHiddenStudents(assignmentId, nextHiddenIds);
+      setSheetNotice(
+        `Hidden ${row.student_name} (Roll ${row.roll_no}) from this assigned list. You can restore anytime under "Hidden Students".`
+      );
+      await openMarkSheet({ exam_id: sheet.exam.exam_id, assignment_id: assignmentId });
+      await loadDashboard();
+    } catch (err) {
+      if (isUnknownActionError(err)) {
+        setSheetNotice(
+          `Hidden ${row.student_name} (Roll ${row.roll_no}) locally. Ask your College Controller to unlink/fix this student in "Manage Roster" so the server excludes them during final submit.`
+        );
+      } else {
+        setSheetError(err instanceof Error ? err.message : 'Unable to hide student from sheet.');
+      }
+    } finally {
+      setHidingBusyId(null);
+    }
+  };
+
+  const handleRestoreStudentToSheet = async (studentId: string) => {
+    if (!sheet || sheet.submission.is_readonly) return;
+    setHidingBusyId(studentId);
+    setSheetError(null);
+    const assignmentId = sheet.assignment.assignment_id;
+    const nextHiddenIds = activeHiddenStudentIds.filter((id) => id !== studentId);
+    const updatedMap = updateCachedAssignmentExclusions(assignmentId, nextHiddenIds);
+    setRosterExclusionsMap(updatedMap);
+    try {
+      await apiClient.setTeacherHiddenStudents(assignmentId, nextHiddenIds);
+      setSheetNotice('Student restored to this assigned list.');
+      await openMarkSheet({ exam_id: sheet.exam.exam_id, assignment_id: assignmentId });
+      await loadDashboard();
+    } catch (err) {
+      if (isUnknownActionError(err)) {
+        setSheetNotice('Student restored in this browser view.');
+      } else {
+        setSheetError(err instanceof Error ? err.message : 'Unable to restore student.');
+      }
+    } finally {
+      setHidingBusyId(null);
+    }
+  };
+
   const filteredDraftRows = useMemo(() => {
     if (!sheet) return [];
     const q = studentSearch.trim().toLowerCase();
-    return draftRows.filter((row) => {
+    return visibleDraftRows.filter((row) => {
       const outcome = computeRowOutcome(row, sheet.config);
       if (studentStatusFilter !== 'ALL' && outcome !== studentStatusFilter) return false;
       if (q) {
@@ -974,7 +1082,7 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
       }
       return true;
     });
-  }, [computeRowOutcome, draftRows, sheet, studentSearch, studentStatusFilter]);
+  }, [computeRowOutcome, visibleDraftRows, sheet, studentSearch, studentStatusFilter]);
 
   const focusStudentInput = useCallback(
     (studentId: string) => {
@@ -2035,19 +2143,32 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
                               <p className="text-xs text-slate-500 truncate">S/O or D/O {row.father_name}</p>
                             ) : null}
                           </div>
-                          <span
-                            className={`text-xs font-semibold shrink-0 ${
-                              outcome === 'PASS'
-                                ? 'text-[#15803D]'
-                                : outcome === 'FAIL'
-                                  ? 'text-red-700'
-                                  : outcome === 'ABSENT'
-                                    ? 'text-amber-700'
-                                    : 'text-slate-400'
-                            }`}
-                          >
-                            {outcome === 'PENDING' ? 'Pending' : outcome}
-                          </span>
+                          <div className="flex flex-col items-end gap-1.5 shrink-0">
+                            <span
+                              className={`text-xs font-semibold ${
+                                outcome === 'PASS'
+                                  ? 'text-[#15803D]'
+                                  : outcome === 'FAIL'
+                                    ? 'text-red-700'
+                                    : outcome === 'ABSENT'
+                                      ? 'text-amber-700'
+                                      : 'text-slate-400'
+                              }`}
+                            >
+                              {outcome === 'PENDING' ? 'Pending' : outcome}
+                            </span>
+                            {!sheet.submission.is_readonly ? (
+                              <button
+                                type="button"
+                                disabled={hidingBusyId === row.student_id}
+                                onClick={() => void handleHideStudentFromSheet(row)}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-slate-300 bg-slate-50 text-[10px] font-medium text-slate-600 hover:bg-slate-100 disabled:opacity-50"
+                              >
+                                <EyeOff className="h-3 w-3" />
+                                Hide
+                              </button>
+                            ) : null}
+                          </div>
                         </div>
 
                         {sheet.config.grading_mode === 'MARKS' ? (
@@ -2148,6 +2269,54 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
                   })}
                 </div>
 
+                {/* Hidden Irrelevant Students Drawer */}
+                {activeHiddenStudentIds.length > 0 ? (
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 font-semibold text-slate-800">
+                        <EyeOff className="h-3.5 w-3.5 text-slate-600" />
+                        {activeHiddenStudentIds.length} irrelevant student(s) hidden from this list
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setShowHiddenDrawer((v) => !v)}
+                        className="font-semibold text-[#0F294A] hover:underline"
+                      >
+                        {showHiddenDrawer ? 'Hide List' : 'View / Restore'}
+                      </button>
+                    </div>
+                    {showHiddenDrawer ? (
+                      <div className="mt-2.5 pt-2.5 border-t border-slate-200 flex flex-wrap gap-2">
+                        {activeHiddenStudentIds.map((sid) => {
+                          const fromDraft = draftRows.find((r) => r.student_id === sid);
+                          const meta = fromDraft || hiddenStudentMeta[sid];
+                          return (
+                            <span
+                              key={sid}
+                              className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg border border-slate-300 bg-white text-[11px] text-slate-700"
+                            >
+                              <span className="font-mono font-semibold text-slate-900">
+                                {meta ? `${meta.roll_no} · ${meta.student_name}` : sid}
+                              </span>
+                              {!sheet.submission.is_readonly ? (
+                                <button
+                                  type="button"
+                                  disabled={hidingBusyId === sid}
+                                  onClick={() => void handleRestoreStudentToSheet(sid)}
+                                  className="inline-flex items-center gap-1 font-semibold text-[#15803D] hover:underline disabled:opacity-50"
+                                >
+                                  <Eye className="h-3 w-3" />
+                                  Restore
+                                </button>
+                              ) : null}
+                            </span>
+                          );
+                        })}
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+
                 {/* Desktop Table Layout (md+) */}
                 <div className="hidden md:block bg-white border border-slate-200 rounded-xl overflow-hidden">
                   <div
@@ -2167,13 +2336,17 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
                           {sheet.config.grading_mode === 'MARKS' ? <th className="py-3 px-4">Attendance</th> : null}
                           <th className="py-3 px-4">Auto Result</th>
                           <th className="py-3 px-4">Remark</th>
+                          {!sheet.submission.is_readonly ? <th className="py-3 px-3 text-right">List</th> : null}
                         </tr>
                       </thead>
                       <VirtualTableBody
                         items={filteredDraftRows}
                         scrollRef={desktopTableScrollRef}
                         virtualizerRef={desktopVirtualizerRef}
-                        colSpan={sheet.config.grading_mode === 'MARKS' ? 6 : 5}
+                        colSpan={
+                          (sheet.config.grading_mode === 'MARKS' ? 6 : 5) +
+                          (!sheet.submission.is_readonly ? 1 : 0)
+                        }
                         estimateSize={64}
                         virtualizeThreshold={50}
                         className="divide-y divide-slate-100"
@@ -2295,6 +2468,20 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
                                   className="w-full min-w-[150px] min-h-[38px] rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs text-slate-700 disabled:bg-slate-100"
                                 />
                               </td>
+                              {!sheet.submission.is_readonly ? (
+                                <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                                  <button
+                                    type="button"
+                                    disabled={hidingBusyId === row.student_id}
+                                    onClick={() => void handleHideStudentFromSheet(row)}
+                                    title="Hide irrelevant student from this assigned list"
+                                    className="min-h-[34px] inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 bg-white text-[11px] font-medium text-slate-600 hover:border-slate-400 hover:text-slate-900 disabled:opacity-50"
+                                  >
+                                    <EyeOff className="h-3.5 w-3.5" />
+                                    Hide
+                                  </button>
+                                </td>
+                              ) : null}
                             </tr>
                           );
                         }}

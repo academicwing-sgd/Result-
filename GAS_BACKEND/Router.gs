@@ -126,6 +126,15 @@ function doPost(e) {
       case 'academics.scheme.setLock':
         result = MasterDataService.setAcademicSchemeLock(token, payload, ipHash);
         break;
+      case 'controller.roster.getExclusions':
+        result = TeacherService.getControllerRosterExclusions(token);
+        break;
+      case 'controller.roster.setExclusions':
+        result = TeacherService.setControllerRosterExclusions(token, payload, ipHash);
+        break;
+      case 'teacher.portal.setHiddenStudents':
+        result = TeacherService.setTeacherHiddenStudents(token, payload, ipHash);
+        break;
       case 'backups.list':
         result = DriveService.listBackups(token);
         break;

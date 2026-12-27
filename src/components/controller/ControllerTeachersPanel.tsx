@@ -10,6 +10,7 @@ import {
   Unlock,
   Upload,
   UserPlus,
+  Users,
   X,
 } from 'lucide-react';
 import { apiClient } from '../../services/apiClient';
@@ -30,7 +31,15 @@ import {
   type CollegeClassMergePrefs,
 } from '../../utils/collegeClassesFilter';
 import { BulkImportTeachersModal } from './BulkImportTeachersModal';
+import { AssignmentRosterModal } from './AssignmentRosterModal';
+import {
+  ACADEMIC_SCHEME_EVENT,
+  readCachedAcademicScheme,
+  resolveSchemeForClass,
+  writeCachedAcademicScheme,
+} from '../../utils/academicScheme';
 import type {
+  AcademicSchemeState,
   AuthUser,
   ClassRecord,
   ControllerTeacherRecord,
@@ -112,6 +121,9 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
   const [matrixStatusFilter, setMatrixStatusFilter] = useState<'ALL' | 'ACTIVE' | 'INACTIVE'>('ALL');
   const [matrixSessionFilter, setMatrixSessionFilter] = useState('ALL');
   const [togglingAssignmentId, setTogglingAssignmentId] = useState<string | null>(null);
+  const [scheme, setScheme] = useState<AcademicSchemeState | null>(() => readCachedAcademicScheme());
+  const [showAllAssignSubjects, setShowAllAssignSubjects] = useState(false);
+  const [rosterAssignment, setRosterAssignment] = useState<TeacherAssignmentRecord | null>(null);
 
   // Add Subject Modal
   const [showAddSubjectModal, setShowAddSubjectModal] = useState(false);
@@ -164,6 +176,21 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
 
   useEffect(() => {
     void loadAll();
+    apiClient
+      .getAcademicScheme()
+      .then((s) => {
+        setScheme(s);
+        writeCachedAcademicScheme(s);
+      })
+      .catch(() => {
+        setScheme(readCachedAcademicScheme());
+      });
+    const onSchemeChange = (evt: Event) => {
+      const detail = (evt as CustomEvent<AcademicSchemeState>).detail;
+      if (detail) setScheme(detail);
+    };
+    window.addEventListener(ACADEMIC_SCHEME_EVENT, onSchemeChange);
+    return () => window.removeEventListener(ACADEMIC_SCHEME_EVENT, onSchemeChange);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentUser.college_id]);
 
@@ -250,6 +277,23 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
       assignForm.subject_id ? [assignForm.subject_id] : undefined
     );
   }, [subjects, offeredSubjectIds, assignForm.subject_id]);
+
+  const selectedAssignClassScheme = useMemo(() => {
+    if (!assignForm.class_id) return null;
+    const cls = classes.find((c) => c.class_id === assignForm.class_id) || null;
+    return resolveSchemeForClass(scheme, cls, subjects);
+  }, [assignForm.class_id, classes, scheme, subjects]);
+
+  const assignFormSubjectOptions = useMemo(() => {
+    if (showAllAssignSubjects || !selectedAssignClassScheme?.hasConfiguredSubjects) {
+      return assignableSubjects;
+    }
+    const allowed = new Set(selectedAssignClassScheme.subjectIds);
+    const filtered = assignableSubjects.filter(
+      (s) => allowed.has(s.subject_id) || s.subject_id === assignForm.subject_id
+    );
+    return filtered.length > 0 ? filtered : assignableSubjects;
+  }, [assignableSubjects, showAllAssignSubjects, selectedAssignClassScheme, assignForm.subject_id]);
 
   const filteredTeachers = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -768,17 +812,43 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
                                   a.class_name
                                 );
                                 return (
-                                  <span
+                                  <button
                                     key={a.assignment_id}
-                                    title={
-                                      displayClass !== a.class_name
-                                        ? `Original record: ${a.class_name}`
-                                        : undefined
-                                    }
-                                    className="inline-block px-2 py-0.5 text-xs bg-slate-100 text-slate-800 border border-slate-200 rounded"
+                                    type="button"
+                                    onClick={() => {
+                                      const full = assignments.find(
+                                        (item) => item.assignment_id === a.assignment_id
+                                      );
+                                      if (full) {
+                                        setRosterAssignment(full);
+                                      } else {
+                                        setRosterAssignment({
+                                          assignment_id: a.assignment_id,
+                                          college_id: t.college_id,
+                                          teacher_id: t.teacher_id,
+                                          teacher_name: t.full_name,
+                                          teacher_username: t.username,
+                                          subject_id: a.subject_id,
+                                          subject_code: a.subject_code,
+                                          subject_name: a.subject_name,
+                                          class_id: a.class_id,
+                                          class_code:
+                                            classes.find((c) => c.class_id === a.class_id)?.class_code || '',
+                                          class_name: a.class_name,
+                                          year_level: a.year_level,
+                                          academic_session: a.academic_session,
+                                          section_name: a.section_name,
+                                          assigned_by: '',
+                                          is_active: a.is_active,
+                                          created_at: '',
+                                        });
+                                      }
+                                    }}
+                                    title="Click to inspect & manage students on this teacher's assigned list"
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 text-xs bg-slate-100 text-slate-800 border border-slate-200 rounded hover:border-[#0F294A] hover:bg-slate-200/70 transition-colors"
                                   >
                                     {a.subject_code || a.subject_name} · {displayClass}
-                                  </span>
+                                  </button>
                                 );
                               })}
                             </div>
@@ -819,6 +889,19 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
                         </td>
                         <td className="py-3.5 pl-4 text-right">
                           <div className="flex flex-wrap justify-end gap-1.5">
+                            {t.is_active ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setAssignForm((prev) => ({ ...prev, teacher_id: t.teacher_id }));
+                                  setSubTab('assignments');
+                                }}
+                                className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#15803D] bg-emerald-50 text-xs font-semibold text-[#15803D] hover:bg-emerald-100"
+                              >
+                                <BookOpen className="h-3.5 w-3.5" />
+                                Assign
+                              </button>
+                            ) : null}
                             <button
                               type="button"
                               onClick={() => {
@@ -941,7 +1024,22 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
                 <label className="block text-xs font-medium text-slate-700 mb-1">Class</label>
                 <select
                   value={assignForm.class_id}
-                  onChange={(e) => setAssignForm((p) => ({ ...p, class_id: e.target.value }))}
+                  onChange={(e) => {
+                    const nextClassId = e.target.value;
+                    const nextCls = classes.find((c) => c.class_id === nextClassId) || null;
+                    const nextScheme = resolveSchemeForClass(scheme, nextCls, subjects);
+                    setAssignForm((p) => {
+                      const keepSub =
+                        showAllAssignSubjects ||
+                        !nextScheme?.hasConfiguredSubjects ||
+                        nextScheme.subjectIds.includes(p.subject_id);
+                      return {
+                        ...p,
+                        class_id: nextClassId,
+                        subject_id: keepSub ? p.subject_id : nextScheme.subjectIds[0] || p.subject_id,
+                      };
+                    });
+                  }}
                   required
                   className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
                 >
@@ -963,16 +1061,29 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
               </div>
 
               <div>
-                <div className="flex items-center justify-between gap-2 mb-1">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
                   <label className="block text-xs font-medium text-slate-700">Subject</label>
-                  <button
-                    type="button"
-                    onClick={openAddSubjectModal}
-                    className="inline-flex items-center gap-1 text-xs font-semibold text-[#15803D] hover:underline"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    Add Subject
-                  </button>
+                  <div className="flex items-center gap-2">
+                    {selectedAssignClassScheme?.hasConfiguredSubjects ? (
+                      <label className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-600 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={showAllAssignSubjects}
+                          onChange={(e) => setShowAllAssignSubjects(e.target.checked)}
+                          className="h-3 w-3 accent-[#0F294A]"
+                        />
+                        All ({assignableSubjects.length})
+                      </label>
+                    ) : null}
+                    <button
+                      type="button"
+                      onClick={openAddSubjectModal}
+                      className="inline-flex items-center gap-1 text-xs font-semibold text-[#15803D] hover:underline"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      Add
+                    </button>
+                  </div>
                 </div>
                 <select
                   value={assignForm.subject_id}
@@ -981,12 +1092,17 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
                   className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
                 >
                   <option value="">Select Subject</option>
-                  {assignableSubjects.map((s) => (
+                  {assignFormSubjectOptions.map((s) => (
                     <option key={s.subject_id} value={s.subject_id}>
                       {s.subject_code} - {s.subject_name}
                     </option>
                   ))}
                 </select>
+                {selectedAssignClassScheme?.hasConfiguredSubjects && !showAllAssignSubjects ? (
+                  <p className="mt-1 text-[10px] text-[#15803D]">
+                    {selectedAssignClassScheme.label} ({assignFormSubjectOptions.length})
+                  </p>
+                ) : null}
               </div>
 
               <div>
@@ -1226,15 +1342,25 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
                               {a.is_active ? 'Active' : 'Inactive'}
                             </span>
                           </td>
-                          <td className="py-3 pl-4 text-right">
-                            <button
-                              type="button"
-                              disabled={isToggling}
-                              onClick={() => void handleToggleAssignment(a)}
-                              className="min-h-[34px] px-3 py-1 rounded border border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-                            >
-                              {isToggling ? 'Updating...' : a.is_active ? 'Deactivate' : 'Activate'}
-                            </button>
+                          <td className="py-3 pl-4 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setRosterAssignment(a)}
+                                className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#0F294A] bg-white text-xs font-semibold text-[#0F294A] hover:bg-slate-50"
+                              >
+                                <Users className="h-3.5 w-3.5" />
+                                Manage Roster
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isToggling}
+                                onClick={() => void handleToggleAssignment(a)}
+                                className="min-h-[34px] px-3 py-1 rounded border border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                              >
+                                {isToggling ? 'Updating...' : a.is_active ? 'Deactivate' : 'Activate'}
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       );
@@ -1853,6 +1979,14 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
           </div>
         </div>
       ) : null}
+
+      <AssignmentRosterModal
+        assignment={rosterAssignment}
+        classes={classes}
+        subjects={subjects}
+        onClose={() => setRosterAssignment(null)}
+        onChanged={() => void loadAll()}
+      />
     </div>
   );
 }
