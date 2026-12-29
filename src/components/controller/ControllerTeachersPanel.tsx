@@ -33,6 +33,7 @@ import {
 import { BulkImportTeachersModal } from './BulkImportTeachersModal';
 import { AssignmentRosterModal } from './AssignmentRosterModal';
 import { QuickAssignClassesPanel } from './QuickAssignClassesPanel';
+import { ClassTeacherMappingMatrix } from './ClassTeacherMappingMatrix';
 import { normalizeSectionToken } from '../../utils/teacherRosterFilter';
 import {
   ACADEMIC_SCHEME_EVENT,
@@ -127,7 +128,7 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
   const [togglingAssignmentId, setTogglingAssignmentId] = useState<string | null>(null);
   const [scheme, setScheme] = useState<AcademicSchemeState | null>(() => readCachedAcademicScheme());
   const [showAllAssignSubjects, setShowAllAssignSubjects] = useState(false);
-  const [showManualAssign, setShowManualAssign] = useState(false);
+  const [assignViewMode, setAssignViewMode] = useState<'matrix' | 'teacher' | 'manual'>('matrix');
   const [rosterAssignment, setRosterAssignment] = useState<TeacherAssignmentRecord | null>(null);
 
   // Add Subject Modal
@@ -951,6 +952,7 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
                                 type="button"
                                 onClick={() => {
                                   setAssignForm((prev) => ({ ...prev, teacher_id: t.teacher_id }));
+                                  setAssignViewMode('teacher');
                                   setSubTab('assignments');
                                 }}
                                 className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#15803D] bg-emerald-50 text-xs font-semibold text-[#15803D] hover:bg-emerald-100"
@@ -1043,60 +1045,118 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
         <div className="space-y-6">
           {/* Assignment Creation Panel */}
           <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
               <div>
                 <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
                   <BookOpen className="h-4 w-4 text-[#15803D]" />
-                  Quick Assign Classes &amp; Sections to Teacher
+                  {assignViewMode === 'matrix'
+                    ? 'Class–Teacher Mapping Matrix'
+                    : assignViewMode === 'teacher'
+                      ? 'Quick Assign Classes & Sections by Teacher'
+                      : 'Single / Custom Assignment'}
                 </h3>
                 <p className="mt-1 text-xs text-slate-500">
-                  Pick a teacher and subject to see only the real classes and sections containing enrolled students — assign multiple sections in one click with zero irrelevant students.
+                  {assignViewMode === 'matrix'
+                    ? 'Auto-filters faculty to matching subjects and shows only real class sections with enrolled students. Stage multiple cells or auto-fill open slots, then assign all in one batch.'
+                    : assignViewMode === 'teacher'
+                      ? 'Pick one teacher and subject to tap only the real classes and sections containing enrolled students.'
+                      : 'Manually link a teacher to a class and section before students are uploaded. The same teacher can hold multiple sections of the same class.'}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setShowManualAssign((prev) => !prev)}
-                className="min-h-[36px] shrink-0 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
-              >
-                {showManualAssign ? 'Hide Custom Form' : 'Single / Custom Assignment'}
-              </button>
+              <div className="inline-flex items-center p-1 bg-slate-100 rounded-lg self-start lg:self-auto shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setAssignViewMode('matrix')}
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                    assignViewMode === 'matrix'
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Mapping Matrix
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAssignViewMode('teacher')}
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                    assignViewMode === 'teacher'
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  By Teacher
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAssignViewMode('manual')}
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                    assignViewMode === 'manual'
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Custom Form
+                </button>
+              </div>
             </div>
 
-            <QuickAssignClassesPanel
-              teachers={teachers}
-              classes={classes}
-              subjects={subjects}
-              students={students}
-              assignments={assignments}
-              academicSession={assignForm.academic_session}
-              onSessionChange={(nextSession) =>
-                setAssignForm((p) => ({ ...p, academic_session: nextSession }))
-              }
-              getClassDisplayName={(classId, fallback) =>
-                classMergeModel.getDisplayName(classId, fallback)
-              }
-              preferredTeacherId={assignForm.teacher_id}
-              onTeacherChange={(nextTeacherId) =>
-                setAssignForm((p) => ({ ...p, teacher_id: nextTeacherId }))
-              }
-              onAssigned={(summary) => {
-                setError(null);
-                setFeedback(summary);
-                void loadAll();
-              }}
-              onError={(msg) => setError(msg || null)}
-            />
+            {assignViewMode === 'matrix' ? (
+              <ClassTeacherMappingMatrix
+                teachers={teachers}
+                classes={classes}
+                subjects={subjects}
+                students={students}
+                assignments={assignments}
+                academicSession={assignForm.academic_session}
+                onSessionChange={(nextSession) =>
+                  setAssignForm((p) => ({ ...p, academic_session: nextSession }))
+                }
+                getClassDisplayName={(classId, fallback) =>
+                  classMergeModel.getDisplayName(classId, fallback)
+                }
+                onInspectAssignment={(a) => setRosterAssignment(a)}
+                onAssigned={(summary) => {
+                  setError(null);
+                  setFeedback(summary);
+                  void loadAll();
+                }}
+                onError={(msg) => setError(msg || null)}
+              />
+            ) : null}
 
-            {showManualAssign ? (
-              <div className="pt-5 border-t border-slate-200">
-                <h4 className="text-xs font-semibold text-slate-800 uppercase tracking-wider">
-                  Single / Custom Assignment Form
-                </h4>
-                <p className="mt-1 text-xs text-slate-500">
-                  Use this when assigning a class/section manually before students are uploaded. Same teacher can hold multiple sections of the same class.
+            {assignViewMode === 'teacher' ? (
+              <QuickAssignClassesPanel
+                teachers={teachers}
+                classes={classes}
+                subjects={subjects}
+                students={students}
+                assignments={assignments}
+                academicSession={assignForm.academic_session}
+                onSessionChange={(nextSession) =>
+                  setAssignForm((p) => ({ ...p, academic_session: nextSession }))
+                }
+                getClassDisplayName={(classId, fallback) =>
+                  classMergeModel.getDisplayName(classId, fallback)
+                }
+                preferredTeacherId={assignForm.teacher_id}
+                onTeacherChange={(nextTeacherId) =>
+                  setAssignForm((p) => ({ ...p, teacher_id: nextTeacherId }))
+                }
+                onAssigned={(summary) => {
+                  setError(null);
+                  setFeedback(summary);
+                  void loadAll();
+                }}
+                onError={(msg) => setError(msg || null)}
+              />
+            ) : null}
+
+            {assignViewMode === 'manual' ? (
+              <div>
+                <p className="text-xs text-slate-500">
                   {offeredClassIds !== null || offeredSubjectIds !== null
-                    ? ` Showing ${assignableClassOptions.length} class option(s) (${assignableClasses.length}/${classes.length} raw) and ${assignableSubjects.length}/${subjects.length} subject(s).`
-                    : ''}
+                    ? `Showing ${assignableClassOptions.length} class option(s) (${assignableClasses.length}/${classes.length} raw) and ${assignableSubjects.length}/${subjects.length} subject(s).`
+                    : 'All active classes and subjects are available for manual assignment.'}
                   {classMergeModel.enabled && classMergeModel.duplicateGroups.length > 0
                     ? ` ${classMergeModel.duplicateGroups.length} duplicate spelling group(s) merged virtually.`
                     : ''}
@@ -1287,7 +1347,7 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
               <div>
                 <h3 className="text-sm font-semibold text-slate-900">
-                  College Subject Assignment Matrix ({assignments.length})
+                  Saved Assignments Ledger ({assignments.length})
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
                   Search instantly by teacher, subject code, class spelling, or section to find and toggle assignments.
