@@ -696,7 +696,7 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
               className="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-800 hover:bg-slate-50 transition-colors whitespace-nowrap"
             >
               <Upload className="h-4 w-4 text-[#0F294A]" />
-              Import Teachers
+              Bulk Upload (Excel)
             </button>
             <button
               type="button"
@@ -766,7 +766,7 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
             <p className="text-sm text-slate-500 py-4">Loading teachers...</p>
           ) : filteredTeachers.length === 0 ? (
             <div className="border border-slate-200 rounded-lg p-6 text-center text-sm text-slate-600">
-              No teachers found for this college yet. Click &ldquo;Create Teacher&rdquo; to register faculty accounts.
+              No teachers found for this college yet. Click &ldquo;Create Teacher&rdquo; to add one manually or &ldquo;Bulk Upload (Excel)&rdquo; to upload from a 4-column sheet.
             </div>
           ) : (
             <div className="overflow-x-auto">
@@ -1880,10 +1880,13 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
         open={showImportModal}
         onClose={() => setShowImportModal(false)}
         existingUsernames={existingUsernames}
+        subjects={subjects}
         onImported={(res) => {
           setError(null);
           setFeedback(
-            `Bulk import finished: ${res.created_count} teacher(s) created, ${res.assigned_count} initial assignment(s) added, ${res.skipped_count} skipped.`
+            `Bulk upload finished: ${res.created_count} teacher(s) created${
+              res.assigned_count > 0 ? `, ${res.assigned_count} initial assignment(s) added` : ''
+            }${res.skipped_count > 0 ? `, ${res.skipped_count} skipped` : ''}.`
           );
           void loadAll();
         }}
