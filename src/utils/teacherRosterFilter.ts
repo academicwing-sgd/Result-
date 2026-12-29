@@ -139,6 +139,20 @@ export function classifyStudentForAssignment(
     };
   }
 
+  if (sectionMismatch) {
+    return {
+      status: 'SECTION_MISMATCH',
+      isShownOnSheet: false,
+      isIrrelevant: true,
+      badgeLabel: 'Other Section',
+      explanation: `Assignment is strictly for Section ${normalizeSectionToken(assignment.section_name)}; this student is in ${student.section_name || 'no section'} and is excluded.`,
+      explicitlyEnrolled,
+      emptyEnrolledSubjects,
+      sectionMismatch: true,
+      isHidden: false,
+    };
+  }
+
   if (emptyEnrolledSubjects) {
     return {
       status: 'EMPTY_SUBJECTS_FALLBACK',
@@ -146,10 +160,10 @@ export function classifyStudentForAssignment(
       isIrrelevant: true,
       badgeLabel: 'No Subjects Set',
       explanation:
-        'Enrolled subjects are empty, so the server includes this student on EVERY teacher’s sheet in this class.',
+        'Enrolled subjects are empty, so the server includes this student on EVERY teacher’s sheet in this class and section.',
       explicitlyEnrolled: false,
       emptyEnrolledSubjects: true,
-      sectionMismatch,
+      sectionMismatch: false,
       isHidden: false,
     };
   }
@@ -163,21 +177,7 @@ export function classifyStudentForAssignment(
       explanation: 'Student is enrolled in other subjects, not this one.',
       explicitlyEnrolled: false,
       emptyEnrolledSubjects: false,
-      sectionMismatch,
-      isHidden: false,
-    };
-  }
-
-  if (sectionMismatch) {
-    return {
-      status: 'SECTION_MISMATCH',
-      isShownOnSheet: true,
-      isIrrelevant: true,
-      badgeLabel: 'Wrong Section',
-      explanation: `Assignment is for Section ${normalizeSectionToken(assignment.section_name)}, but student is in ${student.section_name || 'no section'}.`,
-      explicitlyEnrolled: true,
-      emptyEnrolledSubjects: false,
-      sectionMismatch: true,
+      sectionMismatch: false,
       isHidden: false,
     };
   }

@@ -45,12 +45,18 @@ import {
 import {
   ACADEMIC_SCHEME_EVENT,
   createEmptyAcademicScheme,
+  doesSubjectMatchYear,
+  isCompulsorySubjectForYear,
+  parseYearLevelFromText,
+  partitionSubjectsByCompulsory,
+  pickBestClassForYearAndSubjects,
   readCachedAcademicScheme,
   resolveSchemeForClass,
   writeCachedAcademicScheme,
 } from '../../utils/academicScheme';
 import type {
   AcademicSchemeState,
+  AcademicYearLevel,
   AuthUser,
   ClassRecord,
   ExaminationRecord,
@@ -70,6 +76,11 @@ interface PreviewImportRow extends StudentImportRowInput {
   father_name: string;
   section_name: string;
   enrolled_subject_ids: string[];
+  optional_subject_ids: string[];
+  compulsory_subject_ids: string[];
+  year_level: AcademicYearLevel | null;
+  raw_year: string;
+  raw_subjects: string;
   admission_year: string;
   raw_class_code: string;
   unmatched_subjects: string[];
@@ -127,7 +138,11 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
   const [previewPage, setPreviewPage] = useState(1);
   const [bulkMapSelections, setBulkMapSelections] = useState<Record<string, string>>({});
   const [autoFillSchemeSubjects, setAutoFillSchemeSubjects] = useState(true);
-  const [showAllStudentSubjects, setShowAllStudentSubjects] = useState(false);
+  const [autoIncludeCompulsory, setAutoIncludeCompulsory] = useState(true);
+  const [studentYearLevel, setStudentYearLevel] = useState<AcademicYearLevel>(1);
+  const [manualClassOverride, setManualClassOverride] = useState(false);
+  const [showStudentMoreOptions, setShowStudentMoreOptions] = useState(false);
+  const [optionalSubjectSearch, setOptionalSubjectSearch] = useState('');
   const [scheme, setScheme] = useState<AcademicSchemeState>(
     () => readCachedAcademicScheme() || createEmptyAcademicScheme()
   );
@@ -313,32 +328,32 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
     );
   }, [subjects, offeredSubjectIds, studentForm.enrolled_subject_ids]);
 
-  const selectedStudentClassScheme = useMemo(() => {
-    if (!studentForm.class_id) return null;
-    const cls = classes.find((c) => c.class_id === studentForm.class_id) || null;
-    return resolveSchemeForClass(scheme, cls, subjects);
-  }, [scheme, studentForm.class_id, classes, subjects]);
+  const studentModalSubjects = useMemo(() => {
+    const activeCollege = selectableStudentSubjects.filter((s) => s.is_active);
+    const { compulsory, optional } = partitionSubjectsByCompulsory(activeCollege, studentYearLevel);
+    // Fallback to full active catalog if college filter accidentally hid compulsory subjects
+    const allCompulsory =
+      compulsory.length > 0
+        ? compulsory
+        : partitionSubjectsByCompulsory(subjects, studentYearLevel).compulsory;
+    const allOptional =
+      optional.length > 0
+        ? optional
+        : partitionSubjectsByCompulsory(subjects, studentYearLevel).optional;
+    return {
+      compulsory: allCompulsory,
+      optional: allOptional,
+    };
+  }, [selectableStudentSubjects, subjects, studentYearLevel]);
 
-  const studentModalSubjectChecklist = useMemo(() => {
-    if (
-      showAllStudentSubjects ||
-      !selectedStudentClassScheme ||
-      !selectedStudentClassScheme.hasConfiguredSubjects
-    ) {
-      return selectableStudentSubjects;
-    }
-    const allowed = new Set([
-      ...selectedStudentClassScheme.subjectIds,
-      ...studentForm.enrolled_subject_ids,
-    ]);
-    const filtered = selectableStudentSubjects.filter((s) => allowed.has(s.subject_id));
-    return filtered.length > 0 ? filtered : selectableStudentSubjects;
-  }, [
-    selectableStudentSubjects,
-    showAllStudentSubjects,
-    selectedStudentClassScheme,
-    studentForm.enrolled_subject_ids,
-  ]);
+  const filteredModalOptionalSubjects = useMemo(() => {
+    const q = optionalSubjectSearch.trim().toLowerCase();
+    if (!q) return studentModalSubjects.optional;
+    return studentModalSubjects.optional.filter(
+      (s) =>
+        s.subject_name.toLowerCase().includes(q) || s.subject_code.toLowerCase().includes(q)
+    );
+  }, [studentModalSubjects.optional, optionalSubjectSearch]);
 
   const filteredStudents = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -373,18 +388,37 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
   const subjectLookupMaps = useMemo(() => {
     const exact = new Map<string, string>();
     const compact = new Map<string, string>();
+    const exactByYear: Record<AcademicYearLevel, Map<string, string>> = {
+      1: new Map(),
+      2: new Map(),
+    };
+    const compactByYear: Record<AcademicYearLevel, Map<string, string>> = {
+      1: new Map(),
+      2: new Map(),
+    };
     const toCompact = (v: string) => v.toLowerCase().replace(/[^a-z0-9]/g, '');
     for (const s of subjects) {
+      if (!s.is_active) continue;
       const id = s.subject_id;
+      const matchesY1 = doesSubjectMatchYear(s, 1);
+      const matchesY2 = doesSubjectMatchYear(s, 2);
       for (const raw of [s.subject_id, s.subject_code, s.subject_name]) {
         const clean = raw.replace(/\u00a0/g, ' ').trim().toLowerCase();
         if (!clean) continue;
-        if (!exact.has(clean)) exact.set(clean, id);
         const c = toCompact(clean);
+        if (!exact.has(clean)) exact.set(clean, id);
         if (c && !compact.has(c)) compact.set(c, id);
+        if (matchesY1) {
+          if (!exactByYear[1].has(clean)) exactByYear[1].set(clean, id);
+          if (c && !compactByYear[1].has(c)) compactByYear[1].set(c, id);
+        }
+        if (matchesY2) {
+          if (!exactByYear[2].has(clean)) exactByYear[2].set(clean, id);
+          if (c && !compactByYear[2].has(c)) compactByYear[2].set(c, id);
+        }
       }
     }
-    return { exact, compact, toCompact };
+    return { exact, compact, exactByYear, compactByYear, toCompact };
   }, [subjects]);
 
   // Precomputed once so large preview tables stay responsive on mobile browsers.
@@ -488,23 +522,66 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
     return filteredPreview.slice(start, start + PREVIEW_PAGE_SIZE);
   }, [filteredPreview, safePreviewPage]);
 
+  function getCompulsorySubjectIds(yearLevel: AcademicYearLevel): string[] {
+    const collegeComp = partitionSubjectsByCompulsory(
+      filterSubjectsForCollege(subjects, offeredSubjectIds),
+      yearLevel
+    ).compulsory;
+    if (collegeComp.length > 0) return collegeComp.map((s) => s.subject_id);
+    return partitionSubjectsByCompulsory(subjects, yearLevel).compulsory.map((s) => s.subject_id);
+  }
+
+  function autoPickClassId(
+    yearLevel: AcademicYearLevel,
+    subjectIds: string[],
+    sectionName: string
+  ): string {
+    const selectedObjs = subjectIds
+      .map((id) => subjectById.get(id))
+      .filter((s): s is SubjectRecord => Boolean(s));
+    const best = pickBestClassForYearAndSubjects(
+      classes,
+      yearLevel,
+      selectedObjs,
+      sectionName,
+      offeredClassIds
+    );
+    return best?.class_id || selectableStudentClassOptions[0]?.class_id || classes[0]?.class_id || '';
+  }
+
   function openCreateModal() {
     setEditingStudent(null);
+    const filteredCls = classFilter ? classById.get(classFilter) : null;
+    const defaultYear: AcademicYearLevel = filteredCls?.year_level === 2 ? 2 : 1;
+    const compIds = getCompulsorySubjectIds(defaultYear);
+    const defaultClassId =
+      filteredCls?.class_id || autoPickClassId(defaultYear, compIds, '');
+
+    setStudentYearLevel(defaultYear);
+    setManualClassOverride(Boolean(filteredCls));
+    setShowStudentMoreOptions(false);
+    setOptionalSubjectSearch('');
     setStudentForm({
       roll_no: '',
       registration_no: '',
       student_name: '',
       father_name: '',
-      class_id: selectableStudentClassOptions[0]?.class_id || classes[0]?.class_id || '',
+      class_id: defaultClassId,
       section_name: '',
       admission_year: String(new Date().getFullYear()),
-      enrolled_subject_ids: [],
+      enrolled_subject_ids: compIds,
     });
     setStudentModalMode('CREATE');
   }
 
   function openEditModal(s: StudentRecord) {
     setEditingStudent(s);
+    const yr: AcademicYearLevel =
+      s.year_level === 2 || classById.get(s.class_id)?.year_level === 2 ? 2 : 1;
+    setStudentYearLevel(yr);
+    setManualClassOverride(true);
+    setShowStudentMoreOptions(false);
+    setOptionalSubjectSearch('');
     setStudentForm({
       roll_no: s.roll_no,
       registration_no: s.registration_no,
@@ -518,18 +595,63 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
     setStudentModalMode('EDIT');
   }
 
-  async function handleSaveStudent(e: FormEvent) {
-    e.preventDefault();
+  function handleStudentYearChange(nextYear: AcademicYearLevel) {
+    if (nextYear === studentYearLevel) return;
+    const prevCompSet = new Set(getCompulsorySubjectIds(studentYearLevel));
+    const nextCompIds = getCompulsorySubjectIds(nextYear);
+    const keptOptional = studentForm.enrolled_subject_ids.filter((id) => {
+      if (prevCompSet.has(id)) return false;
+      const sub = subjectById.get(id);
+      if (!sub) return false;
+      if (isCompulsorySubjectForYear(sub, studentYearLevel)) return false;
+      return doesSubjectMatchYear(sub, nextYear);
+    });
+    const nextSubjectIds = Array.from(new Set([...nextCompIds, ...keptOptional]));
+    const nextClassId = autoPickClassId(nextYear, keptOptional, studentForm.section_name);
+    setStudentYearLevel(nextYear);
+    setManualClassOverride(false);
+    setStudentForm((p) => ({
+      ...p,
+      class_id: nextClassId || p.class_id,
+      enrolled_subject_ids: nextSubjectIds,
+    }));
+  }
+
+  async function saveStudentRecord(keepOpenForNext: boolean) {
+    if (!studentForm.roll_no.trim() || !studentForm.student_name.trim()) {
+      setError('Roll No. and Student Name are required.');
+      return;
+    }
+    const resolvedClassId =
+      studentForm.class_id ||
+      autoPickClassId(studentYearLevel, studentForm.enrolled_subject_ids, studentForm.section_name);
+    if (!resolvedClassId) {
+      setError('No active class found for the selected year. Please pick a class under More options.');
+      return;
+    }
+    const payload = { ...studentForm, class_id: resolvedClassId };
+
     setSaving(true);
     setError(null);
     setFeedback(null);
     try {
       if (studentModalMode === 'CREATE') {
-        await apiClient.createCollegeStudent(studentForm);
-        setFeedback(`Added student ${studentForm.student_name} (Roll #${studentForm.roll_no}).`);
+        await apiClient.createCollegeStudent(payload);
+        setFeedback(`Added student ${payload.student_name} (Roll #${payload.roll_no}).`);
+        if (keepOpenForNext) {
+          setStudentForm((p) => ({
+            ...p,
+            roll_no: '',
+            registration_no: '',
+            student_name: '',
+            father_name: '',
+          }));
+          void loadAll();
+          return;
+        }
       } else if (studentModalMode === 'EDIT' && editingStudent) {
-        await apiClient.updateCollegeStudent(editingStudent.student_id, studentForm);
-        setFeedback(`Updated profile for ${studentForm.student_name}.`);
+        await apiClient.updateCollegeStudent(editingStudent.student_id, payload);
+        setFeedback(`Updated profile for ${payload.student_name}.`);
       }
       setStudentModalMode(null);
       await loadAll();
@@ -538,6 +660,11 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
     } finally {
       setSaving(false);
     }
+  }
+
+  async function handleSaveStudent(e: FormEvent) {
+    e.preventDefault();
+    await saveStudentRecord(false);
   }
 
   async function handleToggleStudentStatus(s: StudentRecord) {
@@ -577,23 +704,62 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
     return { ids: [], filled: false };
   }
 
+  function mergeStudentImportSubjects(
+    optionalIds: string[],
+    compulsoryIds: string[],
+    includeCompulsory: boolean,
+    hadEmpty: boolean,
+    classId: string
+  ): { ids: string[]; autoFilled: boolean } {
+    if (hadEmpty) {
+      if (autoFillSchemeSubjects) {
+        const auto = getAutoFilledSubjects(classId, true);
+        if (auto.filled) return { ids: auto.ids, autoFilled: true };
+      }
+      return includeCompulsory
+        ? { ids: [...compulsoryIds], autoFilled: false }
+        : { ids: [], autoFilled: false };
+    }
+    const merged = includeCompulsory
+      ? Array.from(new Set([...compulsoryIds, ...optionalIds]))
+      : [...optionalIds];
+    return { ids: merged, autoFilled: false };
+  }
+
   function handleImportPartChange(nextPart: 'AUTO' | '1' | '2') {
     setImportPartLevel(nextPart);
     setBulkMapSelections({});
     setPreviewRows((prev) => {
       if (!prev) return prev;
       return prev.map((r) => {
-        const nextClassId = resolveClassId(r.raw_class_code, nextPart);
-        if (r.had_empty_subjects) {
-          const auto = getAutoFilledSubjects(nextClassId, autoFillSchemeSubjects);
-          return {
-            ...r,
-            class_id: nextClassId,
-            enrolled_subject_ids: auto.ids,
-            subjects_auto_filled: auto.filled,
-          };
+        const yearFromPart = parsePreferredYear(nextPart);
+        const yearLevel =
+          yearFromPart || parseYearLevelFromText(r.raw_year) || parseYearLevelFromText(r.raw_class_code) || r.year_level;
+        const resolvedSub = resolveSubjectTokens(r.raw_subjects, yearLevel);
+        let nextClassId = resolveClassId(r.raw_class_code || r.raw_year, nextPart);
+        if (!nextClassId && yearLevel) {
+          nextClassId = autoPickClassId(yearLevel, resolvedSub.ids, r.section_name);
         }
-        return { ...r, class_id: nextClassId };
+        const effectiveYear: AcademicYearLevel =
+          yearLevel || (classById.get(nextClassId)?.year_level === 2 ? 2 : 1);
+        const compIds = getCompulsorySubjectIds(effectiveYear);
+        const merged = mergeStudentImportSubjects(
+          resolvedSub.ids,
+          compIds,
+          autoIncludeCompulsory,
+          Boolean(r.had_empty_subjects),
+          nextClassId
+        );
+        return {
+          ...r,
+          class_id: nextClassId,
+          year_level: effectiveYear,
+          optional_subject_ids: resolvedSub.ids,
+          compulsory_subject_ids: compIds,
+          unmatched_subjects: resolvedSub.unmatched,
+          enrolled_subject_ids: merged.ids,
+          subjects_auto_filled: merged.autoFilled,
+        };
       });
     });
     setPreviewPage(1);
@@ -605,11 +771,37 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
       if (!prev) return prev;
       return prev.map((r) => {
         if (!r.had_empty_subjects) return r;
-        const auto = getAutoFilledSubjects(r.class_id, enabled);
+        const merged = enabled
+          ? getAutoFilledSubjects(r.class_id, true)
+          : {
+              ids: autoIncludeCompulsory ? [...r.compulsory_subject_ids] : [],
+              filled: false,
+            };
         return {
           ...r,
-          enrolled_subject_ids: auto.ids,
-          subjects_auto_filled: auto.filled,
+          enrolled_subject_ids: merged.ids,
+          subjects_auto_filled: merged.filled,
+        };
+      });
+    });
+  }
+
+  function handleToggleAutoIncludeCompulsory(enabled: boolean) {
+    setAutoIncludeCompulsory(enabled);
+    setPreviewRows((prev) => {
+      if (!prev) return prev;
+      return prev.map((r) => {
+        const merged = mergeStudentImportSubjects(
+          r.optional_subject_ids,
+          r.compulsory_subject_ids,
+          enabled,
+          Boolean(r.had_empty_subjects),
+          r.class_id
+        );
+        return {
+          ...r,
+          enrolled_subject_ids: merged.ids,
+          subjects_auto_filled: merged.autoFilled,
         };
       });
     });
@@ -710,19 +902,25 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
     }
   }
 
-  function resolveSubjectTokens(rawSubjects: string): { ids: string[]; unmatched: string[] } {
+  function resolveSubjectTokens(
+    rawSubjects: string,
+    preferredYear?: AcademicYearLevel | null
+  ): { ids: string[]; unmatched: string[] } {
     if (!rawSubjects.trim()) return { ids: [], unmatched: [] };
     const tokens = rawSubjects
-      .split(/[,;|]+/)
+      .split(/[,;|/&]+/)
       .map((t) => t.replace(/\u00a0/g, ' ').trim())
       .filter(Boolean);
     const ids: string[] = [];
     const unmatched: string[] = [];
     for (const token of tokens) {
       const lower = token.toLowerCase();
+      const compactKey = subjectLookupMaps.toCompact(lower);
       const matchedId =
+        (preferredYear ? subjectLookupMaps.exactByYear[preferredYear].get(lower) : undefined) ||
+        (preferredYear ? subjectLookupMaps.compactByYear[preferredYear].get(compactKey) : undefined) ||
         subjectLookupMaps.exact.get(lower) ||
-        subjectLookupMaps.compact.get(subjectLookupMaps.toCompact(lower));
+        subjectLookupMaps.compact.get(compactKey);
       if (matchedId) {
         if (!ids.includes(matchedId)) ids.push(matchedId);
       } else if (!unmatched.includes(token)) {
@@ -757,23 +955,64 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
       const regNo = pick(r, ['registrationno', 'regno', 'boardregno', 'regnumber']);
       const studentName = pick(r, ['studentname', 'name', 'fullname', 'nameofstudent']);
       const fatherName = pick(r, ['fathername', 'guardianname', 'father', 'fathersname']);
+      const rawYear = pick(r, ['year', 'part', 'yearlevel', 'academicpart', 'studyyear']);
       const rawClassCode = pick(r, ['classcode', 'classname', 'class', 'classid', 'program', 'discipline']);
       const sectionName = pick(r, ['sectionname', 'section', 'group', 'shift']);
-      const rawSubjects = pick(r, ['enrolledsubjects', 'enrolledsubject', 'subjects', 'subjectcodes', 'subjectcode']);
-      const admissionYear = pick(r, ['admissionyear', 'year', 'session']) || currentYear;
+      const rawSubjects = pick(r, [
+        'optionalsubjects',
+        'optionalsubject',
+        'electivesubjects',
+        'electivesubject',
+        'electives',
+        'elective',
+        'optional',
+        'enrolledsubjects',
+        'enrolledsubject',
+        'subjects',
+        'subject',
+        'subjectcodes',
+        'subjectcode',
+      ]);
+      const admissionYear = pick(r, ['admissionyear', 'session']) || currentYear;
 
       // Skip blank formatted rows that contain no student identity or class information.
-      if (!rollNo && !regNo && !studentName && !fatherName && !rawClassCode) {
+      if (!rollNo && !regNo && !studentName && !fatherName && !rawClassCode && !rawYear) {
         continue;
       }
 
-      const resolvedClassId = resolveClassId(rawClassCode);
-      const resolvedSubjects = resolveSubjectTokens(rawSubjects);
+      const preferredPartYear = parsePreferredYear(importPartLevel);
+      const parsedYear =
+        preferredPartYear ||
+        parseYearLevelFromText(rawYear) ||
+        parseYearLevelFromText(rawClassCode);
+
+      let resolvedClassId = resolveClassId(rawClassCode || rawYear);
+      const effectiveYearForSubjects: AcademicYearLevel | null =
+        parsedYear ||
+        (resolvedClassId && classById.has(resolvedClassId)
+          ? classById.get(resolvedClassId)!.year_level === 2
+            ? 2
+            : 1
+          : null);
+
+      const resolvedSubjects = resolveSubjectTokens(rawSubjects, effectiveYearForSubjects);
+      if (!resolvedClassId && parsedYear) {
+        resolvedClassId = autoPickClassId(parsedYear, resolvedSubjects.ids, sectionName);
+      }
+
+      const finalYear: AcademicYearLevel =
+        parsedYear ||
+        (resolvedClassId && classById.get(resolvedClassId)?.year_level === 2 ? 2 : 1);
+      const compIds = getCompulsorySubjectIds(finalYear);
       const hadEmptySubjects = !rawSubjects.trim();
-      const autoSub =
-        hadEmptySubjects && autoFillSchemeSubjects
-          ? getAutoFilledSubjects(resolvedClassId, true)
-          : { ids: [] as string[], filled: false };
+      const merged = mergeStudentImportSubjects(
+        resolvedSubjects.ids,
+        compIds,
+        autoIncludeCompulsory,
+        hadEmptySubjects,
+        resolvedClassId
+      );
+
       mapped.push({
         row_index: mapped.length + 1,
         roll_no: rollNo,
@@ -781,13 +1020,18 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
         student_name: studentName,
         father_name: fatherName,
         class_id: resolvedClassId,
-        raw_class_code: rawClassCode,
+        raw_class_code: rawClassCode || rawYear,
+        raw_year: rawYear,
+        raw_subjects: rawSubjects,
+        year_level: finalYear,
         section_name: sectionName,
-        enrolled_subject_ids: hadEmptySubjects ? autoSub.ids : resolvedSubjects.ids,
+        optional_subject_ids: resolvedSubjects.ids,
+        compulsory_subject_ids: compIds,
+        enrolled_subject_ids: merged.ids,
         unmatched_subjects: resolvedSubjects.unmatched,
         admission_year: admissionYear,
         had_empty_subjects: hadEmptySubjects,
-        subjects_auto_filled: autoSub.filled,
+        subjects_auto_filled: merged.autoFilled,
       });
     }
 
@@ -1126,17 +1370,17 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
           <div>
             <h2 className="text-lg font-semibold text-slate-900">College Student Roster &amp; Bulk Import</h2>
             <p className="mt-1 text-sm text-slate-600">
-              Upload Excel/CSV student lists with pre-import validation &amp; duplicate detection, manage individual profiles, and export filtered lists.
+              Enroll students manually or via Excel using just 6 fields: Roll No., Name, Father Name, Year, Section, and Optional Subjects. Compulsory subjects are included automatically.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => void downloadStudentImportTemplateExcel(classes[0]?.class_code || 'FSC-1')}
+              onClick={() => void downloadStudentImportTemplateExcel()}
               className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50"
             >
               <FileSpreadsheet className="h-4 w-4 text-[#15803D]" />
-              Template
+              6-Field Template
             </button>
             <select
               aria-label="Part level for bulk upload"
@@ -1391,21 +1635,38 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
             </div>
           ) : null}
 
-          {previewRows && previewRows.some((r) => r.had_empty_subjects) ? (
+          {previewRows ? (
             <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-950">
-              <label className="inline-flex items-center gap-2 font-medium cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={autoFillSchemeSubjects}
-                  onChange={(e) => handleToggleAutoFillScheme(e.target.checked)}
-                  className="h-4 w-4 accent-[#15803D]"
-                />
-                <span>
-                  Auto-fill empty &ldquo;Enrolled Subjects&rdquo; from the Part-I / Part-II scheme
-                </span>
-              </label>
+              <div className="flex flex-wrap items-center gap-4">
+                <label className="inline-flex items-center gap-2 font-medium cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={autoIncludeCompulsory}
+                    onChange={(e) => handleToggleAutoIncludeCompulsory(e.target.checked)}
+                    className="h-4 w-4 accent-[#15803D]"
+                  />
+                  <span>
+                    Auto-include compulsory subjects (Urdu, English, Islamiat / Pak Studies, THQ)
+                  </span>
+                </label>
+                {previewRows.some((r) => r.had_empty_subjects) ? (
+                  <label className="inline-flex items-center gap-2 font-medium cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={autoFillSchemeSubjects}
+                      onChange={(e) => handleToggleAutoFillScheme(e.target.checked)}
+                      className="h-4 w-4 accent-[#15803D]"
+                    />
+                    <span>
+                      Auto-fill blank subject rows from scheme
+                    </span>
+                  </label>
+                ) : null}
+              </div>
               <span className="font-mono text-[11px] text-[#15803D] font-semibold">
-                {previewRows.filter((r) => r.subjects_auto_filled).length} row(s) auto-filled
+                {autoIncludeCompulsory
+                  ? 'Compulsory auto-added'
+                  : 'Optional only'}
               </span>
             </div>
           ) : null}
@@ -1523,17 +1784,25 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
               <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 text-slate-600 uppercase">
                 <tr>
                   <th className="py-2 px-2">#</th>
-                  <th className="py-2 px-2">Roll No</th>
-                  <th className="py-2 px-2">Student Name</th>
+                  <th className="py-2 px-2">Roll No.</th>
+                  <th className="py-2 px-2">Name</th>
                   <th className="py-2 px-2">Father Name</th>
-                  <th className="py-2 px-2">Class</th>
+                  <th className="py-2 px-2">Year / Class</th>
                   <th className="py-2 px-2">Section</th>
+                  <th className="py-2 px-2">Optional Subjects</th>
                   <th className="py-2 px-2">Validation Status</th>
                   <th className="py-2 px-2 text-right">Remove</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {paginatedPreview.map(({ row, originalIndex, status, reasons }) => (
+                {paginatedPreview.map(({ row, originalIndex, status, reasons }) => {
+                  const optLabels = row.optional_subject_ids
+                    .map((id) => subjectById.get(id)?.subject_code || subjectById.get(id)?.subject_name || '')
+                    .filter(Boolean);
+                  const compCount = autoIncludeCompulsory
+                    ? row.compulsory_subject_ids.filter((id) => row.enrolled_subject_ids.includes(id)).length
+                    : 0;
+                  return (
                   <tr key={`${row.row_index}-${originalIndex}`} className={status === 'INVALID' ? 'bg-red-50/40' : ''}>
                     <td className="py-2 px-2 font-mono text-slate-400">{row.row_index}</td>
                     <td className="py-2 px-2">
@@ -1549,7 +1818,7 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
                         type="text"
                         value={row.student_name}
                         onChange={(e) => updatePreviewRow(originalIndex, { student_name: e.target.value })}
-                        className="w-40 px-2 py-1 border border-slate-300 rounded bg-white"
+                        className="w-36 px-2 py-1 border border-slate-300 rounded bg-white"
                       />
                     </td>
                     <td className="py-2 px-2">
@@ -1557,14 +1826,36 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
                         type="text"
                         value={row.father_name}
                         onChange={(e) => updatePreviewRow(originalIndex, { father_name: e.target.value })}
-                        className="w-36 px-2 py-1 border border-slate-300 rounded bg-white"
+                        className="w-32 px-2 py-1 border border-slate-300 rounded bg-white"
                       />
                     </td>
                     <td className="py-2 px-2">
                       <select
                         value={row.class_id}
-                        onChange={(e) => updatePreviewRow(originalIndex, { class_id: e.target.value })}
-                        className="px-2 py-1 border border-slate-300 rounded bg-white"
+                        onChange={(e) => {
+                          const nextCid = e.target.value;
+                          const nextYr: AcademicYearLevel =
+                            classById.get(nextCid)?.year_level === 2 ? 2 : 1;
+                          const nextSub = resolveSubjectTokens(row.raw_subjects, nextYr);
+                          const nextComp = getCompulsorySubjectIds(nextYr);
+                          const merged = mergeStudentImportSubjects(
+                            nextSub.ids,
+                            nextComp,
+                            autoIncludeCompulsory,
+                            Boolean(row.had_empty_subjects),
+                            nextCid
+                          );
+                          updatePreviewRow(originalIndex, {
+                            class_id: nextCid,
+                            year_level: nextYr,
+                            optional_subject_ids: nextSub.ids,
+                            compulsory_subject_ids: nextComp,
+                            unmatched_subjects: nextSub.unmatched,
+                            enrolled_subject_ids: merged.ids,
+                            subjects_auto_filled: merged.autoFilled,
+                          });
+                        }}
+                        className="px-2 py-1 border border-slate-300 rounded bg-white max-w-[180px]"
                       >
                         <option value="">Select Class</option>
                         {previewBaseClassOptions.map((c) => {
@@ -1574,8 +1865,7 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
                               : c.class_id;
                           return (
                             <option key={c.canonical_key} value={optionVal}>
-                              {c.display_name} (Part-{c.year_level === 2 ? 'II' : 'I'})
-                              {c.is_merged ? ` · ${c.merged_count} merged` : ''}
+                              Part-{c.year_level === 2 ? 'II' : 'I'} · {c.display_name}
                             </option>
                           );
                         })}
@@ -1583,8 +1873,8 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
                         classById.has(row.class_id) &&
                         !previewBaseClassOptions.some((c) => c.member_ids.includes(row.class_id)) ? (
                           <option value={row.class_id}>
-                            {classById.get(row.class_id)?.class_name} (Part-
-                            {classById.get(row.class_id)?.year_level === 2 ? 'II' : 'I'})
+                            Part-{classById.get(row.class_id)?.year_level === 2 ? 'II' : 'I'} ·{' '}
+                            {classById.get(row.class_id)?.class_name}
                           </option>
                         ) : null}
                       </select>
@@ -1596,6 +1886,35 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
                         onChange={(e) => updatePreviewRow(originalIndex, { section_name: e.target.value })}
                         className="w-16 px-2 py-1 border border-slate-300 rounded bg-white"
                       />
+                    </td>
+                    <td className="py-2 px-2 max-w-[200px]">
+                      {optLabels.length > 0 ? (
+                        <div className="space-y-0.5">
+                          <p className="text-[11px] text-slate-800 font-mono truncate" title={optLabels.join(', ')}>
+                            {optLabels.join(', ')}
+                          </p>
+                          {compCount > 0 ? (
+                            <p className="text-[10px] text-[#15803D] font-medium">
+                              + {compCount} compulsory
+                            </p>
+                          ) : null}
+                        </div>
+                      ) : row.subjects_auto_filled ? (
+                        <span className="text-[11px] text-[#15803D] font-medium">
+                          Scheme ({row.enrolled_subject_ids.length})
+                        </span>
+                      ) : compCount > 0 ? (
+                        <span className="text-[11px] text-slate-500">
+                          {compCount} compulsory only
+                        </span>
+                      ) : (
+                        <span className="text-[11px] text-slate-400">None</span>
+                      )}
+                      {row.unmatched_subjects.length > 0 ? (
+                        <p className="text-[10px] text-amber-700 truncate" title={row.unmatched_subjects.join(', ')}>
+                          Skipped: {row.unmatched_subjects.join(', ')}
+                        </p>
+                      ) : null}
                     </td>
                     <td className="py-2 px-2">
                       <span
@@ -1623,7 +1942,8 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
                       </button>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -1956,9 +2276,14 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
           <div className="bg-white border border-slate-200 rounded-xl w-full max-w-lg max-h-[90vh] overflow-y-auto p-6">
             <div className="flex items-center justify-between pb-3 border-b border-slate-200">
-              <h3 className="text-base font-semibold text-slate-900">
-                {studentModalMode === 'CREATE' ? 'Add Individual Student' : 'Edit Student Profile'}
-              </h3>
+              <div>
+                <h3 className="text-base font-semibold text-slate-900">
+                  {studentModalMode === 'CREATE' ? 'Enroll Student' : 'Edit Student Profile'}
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Only 6 quick fields needed — compulsory subjects are included automatically.
+                </p>
+              </div>
               <button
                 type="button"
                 onClick={() => setStudentModalMode(null)}
@@ -1967,30 +2292,20 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <form onSubmit={handleSaveStudent} className="mt-4 space-y-3">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <form onSubmit={handleSaveStudent} className="mt-4 space-y-3.5">
+              {/* Row 1: Roll No., Name, Father Name */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Roll Number *</label>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Roll No. *</label>
                   <input
                     type="text"
                     required
                     value={studentForm.roll_no}
                     onChange={(e) => setStudentForm((p) => ({ ...p, roll_no: e.target.value }))}
+                    placeholder="e.g. 1001"
                     className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono"
                   />
                 </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Registration No</label>
-                  <input
-                    type="text"
-                    value={studentForm.registration_no}
-                    onChange={(e) => setStudentForm((p) => ({ ...p, registration_no: e.target.value }))}
-                    className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg font-mono"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">Student Name *</label>
                   <input
@@ -1998,6 +2313,7 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
                     required
                     value={studentForm.student_name}
                     onChange={(e) => setStudentForm((p) => ({ ...p, student_name: e.target.value }))}
+                    placeholder="Full name"
                     className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg"
                   />
                 </div>
@@ -2007,50 +2323,40 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
                     type="text"
                     value={studentForm.father_name}
                     onChange={(e) => setStudentForm((p) => ({ ...p, father_name: e.target.value }))}
+                    placeholder="Father name"
                     className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg"
                   />
                 </div>
               </div>
 
+              {/* Row 2: Year & Section */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div className="sm:col-span-2">
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Class *</label>
-                  <select
-                    required
-                    value={studentForm.class_id}
-                    onChange={(e) => {
-                      const nextClassId = e.target.value;
-                      const nextCls = classes.find((c) => c.class_id === nextClassId) || null;
-                      const nextScheme = resolveSchemeForClass(scheme, nextCls, subjects);
-                      setStudentForm((p) => ({
-                        ...p,
-                        class_id: nextClassId,
-                        enrolled_subject_ids:
-                          studentModalMode === 'CREATE' &&
-                          p.enrolled_subject_ids.length === 0 &&
-                          nextScheme?.hasConfiguredSubjects
-                            ? [...nextScheme.subjectIds]
-                            : p.enrolled_subject_ids,
-                      }));
-                    }}
-                    className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
-                  >
-                    <option value="">Select Class</option>
-                    {selectableStudentClassOptions.map((c) => {
-                      const optionVal =
-                        studentModalMode === 'EDIT' &&
-                        editingStudent &&
-                        c.member_ids.includes(editingStudent.class_id)
-                          ? editingStudent.class_id
-                          : c.class_id;
-                      return (
-                        <option key={c.canonical_key} value={optionVal}>
-                          {c.display_name} (Year {c.year_level})
-                          {c.is_merged ? ` · ${c.merged_count} spellings merged` : ''}
-                        </option>
-                      );
-                    })}
-                  </select>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Year *</label>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleStudentYearChange(1)}
+                      className={`min-h-[40px] px-3 py-2 rounded-lg text-xs font-semibold border transition-colors ${
+                        studentYearLevel === 1
+                          ? 'bg-[#0F294A] text-white border-[#0F294A]'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                      }`}
+                    >
+                      Part-I (1st Year)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleStudentYearChange(2)}
+                      className={`min-h-[40px] px-3 py-2 rounded-lg text-xs font-semibold border transition-colors ${
+                        studentYearLevel === 2
+                          ? 'bg-[#0F294A] text-white border-[#0F294A]'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                      }`}
+                    >
+                      Part-II (2nd Year)
+                    </button>
+                  </div>
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">Section</label>
@@ -2058,15 +2364,24 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
                     type="text"
                     list="controller-student-section-suggestions"
                     value={studentForm.section_name}
-                    onChange={(e) => setStudentForm((p) => ({ ...p, section_name: e.target.value }))}
-                    placeholder="e.g. A, E, O"
+                    onChange={(e) => {
+                      const nextSection = e.target.value;
+                      setStudentForm((p) => {
+                        const nextCid =
+                          !manualClassOverride && studentModalMode === 'CREATE'
+                            ? autoPickClassId(studentYearLevel, p.enrolled_subject_ids, nextSection)
+                            : p.class_id;
+                        return { ...p, section_name: nextSection, class_id: nextCid || p.class_id };
+                      });
+                    }}
+                    placeholder="e.g. A, B, Pre-Med"
                     className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg"
                   />
                   <datalist id="controller-student-section-suggestions">
                     {Array.from(
                       new Set(
                         students
-                          .filter((st) => !studentForm.class_id || st.class_id === studentForm.class_id)
+                          .filter((st) => (st.year_level === 2 ? 2 : 1) === studentYearLevel)
                           .map((st) => String(st.section_name || '').trim())
                           .filter(Boolean)
                       )
@@ -2079,91 +2394,223 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
                 </div>
               </div>
 
+              {/* Row 3: Optional Subjects only */}
               <div>
-                <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
                   <label className="block text-xs font-medium text-slate-700">
-                    Enrolled Subjects{' '}
+                    Optional Subjects{' '}
                     <span className="font-mono text-[11px] text-slate-500">
-                      ({studentForm.enrolled_subject_ids.length} selected)
+                      (
+                      {
+                        studentModalSubjects.optional.filter((s) =>
+                          studentForm.enrolled_subject_ids.includes(s.subject_id)
+                        ).length
+                      }{' '}
+                      selected)
                     </span>
                   </label>
-                  <div className="flex flex-wrap items-center gap-2.5 text-[11px]">
-                    {selectedStudentClassScheme?.hasConfiguredSubjects ? (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setStudentForm((p) => ({
-                            ...p,
-                            enrolled_subject_ids: Array.from(
-                              new Set([
-                                ...p.enrolled_subject_ids,
-                                ...selectedStudentClassScheme.subjectIds,
-                              ])
-                            ),
-                          }))
-                        }
-                        className="font-semibold text-[#15803D] hover:underline"
-                      >
-                        Select Scheme ({selectedStudentClassScheme.subjectIds.length})
-                      </button>
-                    ) : null}
-                    {studentForm.enrolled_subject_ids.length > 0 ? (
-                      <button
-                        type="button"
-                        onClick={() => setStudentForm((p) => ({ ...p, enrolled_subject_ids: [] }))}
-                        className="font-medium text-slate-500 hover:text-red-700 hover:underline"
-                      >
-                        Clear
-                      </button>
-                    ) : null}
-                    {selectedStudentClassScheme?.hasConfiguredSubjects ? (
-                      <label className="inline-flex items-center gap-1 text-slate-600 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={showAllStudentSubjects}
-                          onChange={(e) => setShowAllStudentSubjects(e.target.checked)}
-                          className="h-3.5 w-3.5 accent-[#0F294A]"
-                        />
-                        Show all ({selectableStudentSubjects.length})
-                      </label>
-                    ) : null}
-                  </div>
+                  {studentModalSubjects.optional.some((s) =>
+                    studentForm.enrolled_subject_ids.includes(s.subject_id)
+                  ) ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const compIds = studentModalSubjects.compulsory.map((s) => s.subject_id);
+                        setStudentForm((p) => ({
+                          ...p,
+                          enrolled_subject_ids: p.enrolled_subject_ids.filter((id) =>
+                            compIds.includes(id)
+                          ),
+                        }));
+                      }}
+                      className="text-[11px] font-medium text-slate-500 hover:text-red-700 hover:underline"
+                    >
+                      Clear optional
+                    </button>
+                  ) : null}
                 </div>
-                {studentForm.enrolled_subject_ids.length === 0 ? (
-                  <p className="mb-1.5 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-900">
-                    Warning: Leaving enrolled subjects empty causes this student to appear on EVERY teacher&apos;s mark sheet in this class. Select the relevant subjects above.
-                  </p>
-                ) : selectedStudentClassScheme?.hasConfiguredSubjects && !showAllStudentSubjects ? (
-                  <p className="mb-1.5 text-[11px] text-[#15803D]">
-                    Showing <span className="font-semibold">{selectedStudentClassScheme.label}</span> scheme subjects. Toggle &ldquo;Show all&rdquo; to enroll additional electives.
+
+                {studentModalSubjects.compulsory.length > 0 ? (
+                  <p className="mb-2 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-1.5 text-[11px] text-emerald-900">
+                    <span className="font-semibold">Compulsory auto-included:</span>{' '}
+                    {studentModalSubjects.compulsory.map((s) => s.subject_name).join(', ')}
                   </p>
                 ) : null}
-                <div className="max-h-36 overflow-y-auto border border-slate-200 rounded-lg p-2.5 grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                  {studentModalSubjectChecklist.map((sub) => {
-                    const checked = studentForm.enrolled_subject_ids.includes(sub.subject_id);
-                    return (
-                      <label key={sub.subject_id} className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={(e) => {
-                            const next = e.target.checked
-                              ? [...studentForm.enrolled_subject_ids, sub.subject_id]
-                              : studentForm.enrolled_subject_ids.filter((id) => id !== sub.subject_id);
-                            setStudentForm((p) => ({ ...p, enrolled_subject_ids: next }));
-                          }}
-                          className="rounded border-slate-300"
-                        />
-                        <span>
-                          <span className="font-mono text-slate-500">{sub.subject_code}</span> {sub.subject_name}
-                        </span>
-                      </label>
-                    );
-                  })}
+
+                {studentModalSubjects.optional.length > 8 ? (
+                  <input
+                    type="text"
+                    value={optionalSubjectSearch}
+                    onChange={(e) => setOptionalSubjectSearch(e.target.value)}
+                    placeholder="Filter optional subjects (e.g. Biology, Statistics, Computer)..."
+                    className="w-full mb-2 px-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-slate-50/60"
+                  />
+                ) : null}
+
+                <div className="max-h-44 overflow-y-auto border border-slate-200 rounded-lg p-2.5 grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                  {filteredModalOptionalSubjects.length === 0 ? (
+                    <p className="col-span-2 text-xs text-slate-500 py-2 text-center">
+                      No matching optional subjects found for Part-{studentYearLevel === 2 ? 'II' : 'I'}.
+                    </p>
+                  ) : (
+                    filteredModalOptionalSubjects.map((sub) => {
+                      const checked = studentForm.enrolled_subject_ids.includes(sub.subject_id);
+                      return (
+                        <label
+                          key={sub.subject_id}
+                          className={`inline-flex items-center gap-2 px-2 py-1.5 rounded text-xs cursor-pointer transition-colors ${
+                            checked
+                              ? 'bg-[#0F294A]/5 text-[#0F294A] font-medium'
+                              : 'text-slate-700 hover:bg-slate-50'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) => {
+                              const nextIds = e.target.checked
+                                ? Array.from(new Set([...studentForm.enrolled_subject_ids, sub.subject_id]))
+                                : studentForm.enrolled_subject_ids.filter((id) => id !== sub.subject_id);
+                              setStudentForm((p) => {
+                                const nextCid =
+                                  !manualClassOverride && studentModalMode === 'CREATE'
+                                    ? autoPickClassId(studentYearLevel, nextIds, p.section_name)
+                                    : p.class_id;
+                                return {
+                                  ...p,
+                                  enrolled_subject_ids: nextIds,
+                                  class_id: nextCid || p.class_id,
+                                };
+                              });
+                            }}
+                            className="rounded border-slate-300 accent-[#0F294A]"
+                          />
+                          <span className="truncate">
+                            {sub.subject_name}{' '}
+                            <span className="font-mono text-[10px] text-slate-400">
+                              {sub.subject_code}
+                            </span>
+                          </span>
+                        </label>
+                      );
+                    })
+                  )}
                 </div>
               </div>
 
-              <div className="pt-3 flex justify-end gap-2 border-t border-slate-200">
+              {/* Collapsed More Options (Class mapping, Reg. No., Compulsory overrides) */}
+              <div className="pt-1">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setShowStudentMoreOptions((v) => !v)}
+                    className="font-medium text-slate-500 hover:text-[#0F294A] underline underline-offset-2"
+                  >
+                    {showStudentMoreOptions
+                      ? 'Hide extra options'
+                      : 'More options (Class, Reg. No., Compulsory)'}
+                  </button>
+                  {studentForm.class_id && classById.has(studentForm.class_id) ? (
+                    <span className="text-slate-500">
+                      Class:{' '}
+                      <span className="font-medium text-slate-700">
+                        {classMergeModel.getDisplayName(
+                          studentForm.class_id,
+                          classById.get(studentForm.class_id)?.class_name || ''
+                        )}
+                      </span>
+                    </span>
+                  ) : null}
+                </div>
+
+                {showStudentMoreOptions ? (
+                  <div className="mt-2.5 p-3 rounded-lg border border-slate-200 bg-slate-50/70 space-y-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-medium text-slate-700 mb-1">
+                          Assigned Class
+                        </label>
+                        <select
+                          value={studentForm.class_id}
+                          onChange={(e) => {
+                            const nextClassId = e.target.value;
+                            const nextCls = classById.get(nextClassId);
+                            setManualClassOverride(true);
+                            if (nextCls) {
+                              setStudentYearLevel(nextCls.year_level === 2 ? 2 : 1);
+                            }
+                            setStudentForm((p) => ({ ...p, class_id: nextClassId }));
+                          }}
+                          className="w-full min-h-[38px] px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+                        >
+                          <option value="">Auto-assign from Year &amp; Subjects</option>
+                          {selectableStudentClassOptions.map((c) => {
+                            const optionVal =
+                              studentModalMode === 'EDIT' &&
+                              editingStudent &&
+                              c.member_ids.includes(editingStudent.class_id)
+                                ? editingStudent.class_id
+                                : c.class_id;
+                            return (
+                              <option key={c.canonical_key} value={optionVal}>
+                                {c.display_name} (Part-{c.year_level === 2 ? 'II' : 'I'})
+                              </option>
+                            );
+                          })}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-slate-700 mb-1">
+                          Registration No.
+                        </label>
+                        <input
+                          type="text"
+                          value={studentForm.registration_no}
+                          onChange={(e) =>
+                            setStudentForm((p) => ({ ...p, registration_no: e.target.value }))
+                          }
+                          placeholder="Optional"
+                          className="w-full min-h-[38px] px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg font-mono bg-white"
+                        />
+                      </div>
+                    </div>
+
+                    {studentModalSubjects.compulsory.length > 0 ? (
+                      <div>
+                        <p className="text-[11px] font-medium text-slate-600 mb-1.5">
+                          Compulsory Subjects (override only if needed, e.g. non-Muslim Ethics):
+                        </p>
+                        <div className="flex flex-wrap gap-x-4 gap-y-1.5">
+                          {studentModalSubjects.compulsory.map((sub) => {
+                            const checked = studentForm.enrolled_subject_ids.includes(sub.subject_id);
+                            return (
+                              <label
+                                key={sub.subject_id}
+                                className="inline-flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer"
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={(e) => {
+                                    const next = e.target.checked
+                                      ? Array.from(new Set([...studentForm.enrolled_subject_ids, sub.subject_id]))
+                                      : studentForm.enrolled_subject_ids.filter((id) => id !== sub.subject_id);
+                                    setStudentForm((p) => ({ ...p, enrolled_subject_ids: next }));
+                                  }}
+                                  className="rounded border-slate-300 accent-[#15803D]"
+                                />
+                                <span>{sub.subject_name}</span>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+
+              <div className="pt-3 flex flex-wrap items-center justify-end gap-2 border-t border-slate-200">
                 <button
                   type="button"
                   onClick={() => setStudentModalMode(null)}
@@ -2171,6 +2618,16 @@ export function ControllerStudentsPanel({ currentUser }: ControllerStudentsPanel
                 >
                   Cancel
                 </button>
+                {studentModalMode === 'CREATE' ? (
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => void saveStudentRecord(true)}
+                    className="min-h-[40px] px-4 py-2 rounded-lg border border-[#0F294A] bg-white text-xs font-semibold text-[#0F294A] hover:bg-slate-50 disabled:opacity-50"
+                  >
+                    {saving ? 'Saving...' : 'Save & Add Next'}
+                  </button>
+                ) : null}
                 <button
                   type="submit"
                   disabled={saving}

@@ -399,15 +399,25 @@ const ControllerService = {
     }
 
     if (isActive) {
+      const normSec = function (raw) {
+        const cleaned = String(raw || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim().toUpperCase();
+        if (!cleaned || cleaned === 'ALL' || cleaned === 'ALL SECTIONS' || cleaned === 'NONE' || cleaned === '-') return '';
+        return cleaned.replace(/^(SECTION|SEC|GRP|GROUP)[\s.\-:#]+/i, '').trim();
+      };
+      const targetSecNorm = normSec(p.section_name);
       const dup = SheetRepository.readAll('Teacher_Assignments').find(function (a) {
         return String(a.college_id) === String(collegeId) &&
           String(a.teacher_id) === teacherId &&
           String(a.subject_id) === subjectId &&
           String(a.class_id) === classId &&
           String(a.academic_session) === session &&
-          SheetRepository.isTrue(a.is_active);
+          SheetRepository.isTrue(a.is_active) &&
+          normSec(a.section_name) === targetSecNorm;
       });
-      if (dup) throw new Error('VALIDATION: Duplicate active assignment for this teacher, class, subject, and session.');
+      if (dup) {
+        const secLabel = targetSecNorm ? ' (Section ' + targetSecNorm + ')' : ' (All Sections)';
+        throw new Error('VALIDATION: Duplicate active assignment for this teacher, class, subject, and session' + secLabel + '.');
+      }
     }
 
     const assignmentId = 'ASN-' + Utilities.getUuid().slice(0, 10);
@@ -902,8 +912,12 @@ const ControllerService = {
 
     const rows = assignments.map(function (a) {
       const sub = submissions.find(function (s) {
-        return String(s.assignment_id) === a.assignment_id ||
-          (String(s.teacher_id) === a.teacher_id && String(s.class_id) === a.class_id && String(s.subject_id) === a.subject_id);
+        return String(s.assignment_id) === a.assignment_id;
+      }) || submissions.find(function (s) {
+        return !String(s.assignment_id || '').trim() &&
+          String(s.teacher_id) === a.teacher_id &&
+          String(s.class_id) === a.class_id &&
+          String(s.subject_id) === a.subject_id;
       });
       return {
         assignment_id: a.assignment_id,

@@ -468,3 +468,183 @@ export function resolveSchemeForClass(
   };
 }
 
+/**
+ * Returns true if the given SubjectRecord matches the requested HSSC year (or is year-agnostic).
+ */
+export function doesSubjectMatchYear(
+  sub: SubjectRecord,
+  yearLevel: AcademicYearLevel
+): boolean {
+  return subjectMatchesYear(sub, yearLevel);
+}
+
+/**
+ * Identifies compulsory HSSC subjects for a given year:
+ * - Part-I: Urdu, English, Tarjuma-tul-Quran, Islamiat Compulsory
+ * - Part-II: Urdu, English, Tarjuma-tul-Quran, Pakistan Studies
+ * Ethics stays selectable under optional subjects for non-Muslim students.
+ */
+export function isCompulsorySubjectForYear(
+  sub: SubjectRecord,
+  yearLevel: AcademicYearLevel
+): boolean {
+  const blob = getSubjectSearchBlob(sub);
+  const code = (sub.subject_code || '').toUpperCase();
+
+  const isUrdu = /\burdu\b/.test(blob) || code.startsWith('URD');
+  const isEnglish = /\benglish\b/.test(blob) || code.startsWith('ENG');
+  const isIslamiatComp =
+    (/\bislamiat\b|\bislamiyat\b|\bislamic\s+studies\b/.test(blob) &&
+      !/elective|ikh|isl\s*e/.test(blob) &&
+      !code.startsWith('ISL-E') &&
+      !code.startsWith('ISLE')) ||
+    code === 'ISLC' ||
+    code.startsWith('ISLC-');
+  const isPakStudies =
+    /\bpak(?:istan)?\s+stud/.test(blob) || code.startsWith('PS-') || code.startsWith('PST');
+  const isThq = /\btarjuma|\bthq\b|\bquran\b/.test(blob) || code.startsWith('THQ');
+
+  return isUrdu || isEnglish || isThq || (yearLevel === 1 ? isIslamiatComp : isPakStudies);
+}
+
+/**
+ * Splits active subjects for the selected year into compulsory (auto-included)
+ * and optional/elective (chosen by the controller).
+ */
+export function partitionSubjectsByCompulsory(
+  subjects: SubjectRecord[],
+  yearLevel: AcademicYearLevel
+): { compulsory: SubjectRecord[]; optional: SubjectRecord[] } {
+  const compulsory: SubjectRecord[] = [];
+  const optional: SubjectRecord[] = [];
+  for (const sub of subjects) {
+    if (!sub.is_active) continue;
+    if (!subjectMatchesYear(sub, yearLevel)) continue;
+    if (isCompulsorySubjectForYear(sub, yearLevel)) {
+      compulsory.push(sub);
+    } else {
+      optional.push(sub);
+    }
+  }
+  return { compulsory, optional };
+}
+
+/**
+ * Parses a pure Year / Part token like "Part-I", "1st Year", "1", "Part-II", "2nd Year", "2",
+ * "HSSC-I", "HSSC-II", "11", "12", etc. Returns null if the text is not a recognizable year.
+ */
+export function parseYearLevelFromText(raw: string): AcademicYearLevel | null {
+  const cleaned = String(raw || '')
+    .replace(/[-_./(),:]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+  if (!cleaned) return null;
+
+  if (
+    /^(2|ii|y2|yr\s*2|year\s*2|part\s*2|part\s*ii|2nd|2nd\s*year|second\s*year|hssc\s*2|hssc\s*ii|inter\s*2|inter\s*ii|12|12th|grade\s*12|class\s*12)$/.test(
+      cleaned
+    ) ||
+    /\b(part\s*(?:ii|2)|2nd\s*year|second\s*year|hssc\s*(?:ii|2))\b/.test(cleaned)
+  ) {
+    return 2;
+  }
+
+  if (
+    /^(1|i|y1|yr\s*1|year\s*1|part\s*1|part\s*i|1st|1st\s*year|first\s*year|hssc\s*1|hssc\s*i|inter\s*1|inter\s*i|11|11th|grade\s*11|class\s*11)$/.test(
+      cleaned
+    ) ||
+    /\b(part\s*(?:i|1)|1st\s*year|first\s*year|hssc\s*(?:i|1))\b/.test(cleaned)
+  ) {
+    return 1;
+  }
+
+  return null;
+}
+
+/**
+ * Infers the most likely HSSC stream from selected optional subjects and/or section label.
+ */
+export function inferStreamFromSubjectsOrSection(
+  selectedSubjects: SubjectRecord[],
+  sectionText = ''
+): AcademicSchemeStreamKey | null {
+  const sec = sectionText.trim().toLowerCase();
+  if (/\bpre\s*[- ]?med|\bmedical\b/.test(sec)) return 'FSC_PRE_MED';
+  if (/\bpre\s*[- ]?eng|\bengineering\b/.test(sec)) return 'FSC_PRE_ENG';
+  if (/\bics\b|\bcomp(?:uter)?\s*sci/.test(sec)) return 'ICS';
+  if (/\bfa\s*[- ]?it\b|\barts\s*it\b/.test(sec)) return 'FA_IT';
+
+  if (selectedSubjects.length === 0) {
+    if (/\bf\s*\.?\s*a\b|\barts\b|\bhumanities\b/.test(sec)) return 'FA';
+    return null;
+  }
+
+  let hasBio = false;
+  let hasChem = false;
+  let hasPhy = false;
+  let hasMath = false;
+  let hasComp = false;
+  let hasStat = false;
+  let hasEcon = false;
+  let hasArts = false;
+
+  for (const sub of selectedSubjects) {
+    const blob = getSubjectSearchBlob(sub);
+    const code = (sub.subject_code || '').toUpperCase();
+    if (/\bbiology\b|\bbio\b/.test(blob) || code.startsWith('BIO')) hasBio = true;
+    else if (/\bchemistry\b|\bchem\b/.test(blob) || code.startsWith('CHEM')) hasChem = true;
+    else if (/\bphysics\b|\bphy\b/.test(blob) || code.startsWith('PHY')) hasPhy = true;
+    else if (/\bmath(?:ematic|s)?\b/.test(blob) || code.startsWith('MATH')) hasMath = true;
+    else if (/\bcomputer\b|\bcomp\b|\binformation\s+tech|\bics\b/.test(blob) || code.startsWith('COMP')) hasComp = true;
+    else if (/\bstat(?:istic)?s?\b/.test(blob) || code.startsWith('STG') || code.startsWith('STAT')) hasStat = true;
+    else if (/\beconomic/.test(blob) || code.startsWith('ECO')) hasEcon = true;
+    else if (!isCompulsorySubjectForYear(sub, 1) && !isCompulsorySubjectForYear(sub, 2)) hasArts = true;
+  }
+
+  if (hasBio) return 'FSC_PRE_MED';
+  if (hasComp && hasMath) return 'ICS';
+  if (hasComp && hasArts) return 'FA_IT';
+  if (hasComp && (hasPhy || hasStat || hasEcon)) return 'ICS';
+  if (hasMath && (hasChem || hasPhy)) return 'FSC_PRE_ENG';
+  if (hasArts || hasStat || hasEcon) return 'FA';
+  if (hasComp) return 'ICS';
+  return null;
+}
+
+/**
+ * Picks the best matching ClassRecord for a given (yearLevel, optionalSubjects, sectionName),
+ * preferring college-offered classes and falling back cleanly to the first class of that year.
+ */
+export function pickBestClassForYearAndSubjects(
+  classes: ClassRecord[],
+  yearLevel: AcademicYearLevel,
+  selectedSubjects: SubjectRecord[],
+  sectionText = '',
+  preferredClassIds?: string[] | null
+): ClassRecord | null {
+  const active = classes.filter((c) => c.is_active);
+  if (active.length === 0) return null;
+
+  const sameYear = active.filter((c) => (c.year_level === 2 ? 2 : 1) === yearLevel);
+  const pool = sameYear.length > 0 ? sameYear : active;
+
+  const preferredSet =
+    preferredClassIds && preferredClassIds.length > 0 ? new Set(preferredClassIds) : null;
+  const preferredPool = preferredSet
+    ? pool.filter((c) => preferredSet.has(c.class_id))
+    : pool;
+  const candidates = preferredPool.length > 0 ? preferredPool : pool;
+
+  const stream = inferStreamFromSubjectsOrSection(selectedSubjects, sectionText);
+  if (stream) {
+    const exactMatch = candidates.find((c) => classifyClassToSchemeStream(c) === stream);
+    if (exactMatch) return exactMatch;
+    if (preferredPool.length > 0) {
+      const broaderMatch = pool.find((c) => classifyClassToSchemeStream(c) === stream);
+      if (broaderMatch) return broaderMatch;
+    }
+  }
+
+  return candidates[0] || null;
+}

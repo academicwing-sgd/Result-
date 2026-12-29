@@ -156,11 +156,20 @@ const KNOWN_IMPORT_HEADER_TOKENS = new Set([
   'group',
   'enrolledsubjects',
   'enrolledsubject',
+  'optionalsubjects',
+  'optionalsubject',
+  'electivesubjects',
+  'electivesubject',
+  'electives',
+  'elective',
+  'optional',
   'subjects',
+  'subject',
   'subjectcodes',
   'subjectcode',
   'subjectname',
   'admissionyear',
+  'part',
   'year',
   'session',
   'username',
@@ -519,32 +528,16 @@ export async function exportDistrictReportPdf(report: DistrictAnalyticsReport): 
   doc.save(`HED_Sargodha_${safeTitle}.pdf`);
 }
 
-export async function downloadStudentImportTemplateExcel(sampleClassCode = 'FSC-1'): Promise<void> {
+export async function downloadStudentImportTemplateExcel(_sampleClassCode = 'Part-I'): Promise<void> {
   const XLSX = await loadXlsx();
   const wb = XLSX.utils.book_new();
   const rows = [
-    [
-      'roll_no',
-      'registration_no',
-      'student_name',
-      'father_name',
-      'class_code',
-      'section_name',
-      'enrolled_subjects',
-      'admission_year',
-    ],
-    [
-      '1001',
-      'SGD-2026-1001',
-      'Muhammad Bilal',
-      'Abdul Hameed',
-      sampleClassCode,
-      'A',
-      'ENG-101, URDU-101, PHY-101',
-      '2026',
-    ],
+    ['Roll No.', 'Name', 'Father Name', 'Year', 'Section', 'Optional Subjects'],
+    ['1001', 'Muhammad Bilal', 'Abdul Hameed', 'Part-I', 'A', 'Physics, Chemistry, Biology'],
+    ['1002', 'Ayesha Siddiqua', 'Tariq Mahmood', 'Part-II', 'B', 'Mathematics, Computer Science, Physics'],
   ];
   const ws = XLSX.utils.aoa_to_sheet(rows);
+  ws['!cols'] = [{ wch: 12 }, { wch: 24 }, { wch: 24 }, { wch: 12 }, { wch: 10 }, { wch: 38 }];
   XLSX.utils.book_append_sheet(wb, ws, 'Students_Import');
   XLSX.writeFile(wb, 'HED_Sargodha_Student_Import_Template.xlsx');
 }

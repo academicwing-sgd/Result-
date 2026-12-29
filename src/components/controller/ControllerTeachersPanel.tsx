@@ -32,6 +32,8 @@ import {
 } from '../../utils/collegeClassesFilter';
 import { BulkImportTeachersModal } from './BulkImportTeachersModal';
 import { AssignmentRosterModal } from './AssignmentRosterModal';
+import { QuickAssignClassesPanel } from './QuickAssignClassesPanel';
+import { normalizeSectionToken } from '../../utils/teacherRosterFilter';
 import {
   ACADEMIC_SCHEME_EVENT,
   readCachedAcademicScheme,
@@ -43,6 +45,7 @@ import type {
   AuthUser,
   ClassRecord,
   ControllerTeacherRecord,
+  StudentRecord,
   SubjectRecord,
   TeacherActivityResponse,
   TeacherAssignmentRecord,
@@ -58,6 +61,7 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
   const [assignments, setAssignments] = useState<TeacherAssignmentRecord[]>([]);
   const [classes, setClasses] = useState<ClassRecord[]>([]);
   const [subjects, setSubjects] = useState<SubjectRecord[]>([]);
+  const [students, setStudents] = useState<StudentRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -123,6 +127,7 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
   const [togglingAssignmentId, setTogglingAssignmentId] = useState<string | null>(null);
   const [scheme, setScheme] = useState<AcademicSchemeState | null>(() => readCachedAcademicScheme());
   const [showAllAssignSubjects, setShowAllAssignSubjects] = useState(false);
+  const [showManualAssign, setShowManualAssign] = useState(false);
   const [rosterAssignment, setRosterAssignment] = useState<TeacherAssignmentRecord | null>(null);
 
   // Add Subject Modal
@@ -141,16 +146,18 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
   async function loadAll() {
     setLoading(true);
     try {
-      const [tList, aList, cList, sList] = await Promise.all([
+      const [tList, aList, cList, sList, stList] = await Promise.all([
         apiClient.listCollegeTeachers(),
         apiClient.listTeacherAssignments(),
         apiClient.listClasses(),
         apiClient.listSubjects(),
+        apiClient.listCollegeStudents().catch(() => [] as StudentRecord[]),
       ]);
       setTeachers(tList);
       setAssignments(aList);
       setClasses(cList);
       setSubjects(sList);
+      setStudents(stList);
       setError(null);
       if (!assignForm.teacher_id && tList.length > 0) {
         const firstActive = tList.find((t) => t.is_active) || tList[0];
@@ -384,8 +391,57 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
     [teachers]
   );
 
+  const activeStudents = useMemo(
+    () => students.filter((s) => s.is_active !== false),
+    [students]
+  );
+
+  const sectionSuggestionsForAssignClass = useMemo(() => {
+    if (!assignForm.class_id) return [] as string[];
+    const seen = new Set<string>();
+    for (const st of activeStudents) {
+      if (st.class_id !== assignForm.class_id) continue;
+      const norm = normalizeSectionToken(st.section_name);
+      if (norm) seen.add(norm);
+    }
+    return Array.from(seen).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  }, [activeStudents, assignForm.class_id]);
+
+  const studentCountsByAssignmentId = useMemo(() => {
+    const map = new Map<string, { enrolled: number; emptyFallback: number; total: number }>();
+    const byClass = new Map<string, StudentRecord[]>();
+    for (const st of activeStudents) {
+      let arr = byClass.get(st.class_id);
+      if (!arr) {
+        arr = [];
+        byClass.set(st.class_id, arr);
+      }
+      arr.push(st);
+    }
+    for (const a of assignments) {
+      const pool = byClass.get(a.class_id) || [];
+      const aSec = normalizeSectionToken(a.section_name);
+      let enrolled = 0;
+      let emptyFallback = 0;
+      for (const st of pool) {
+        if (aSec && normalizeSectionToken(st.section_name) !== aSec) continue;
+        const list = Array.isArray(st.enrolled_subject_ids)
+          ? st.enrolled_subject_ids.map(String).filter(Boolean)
+          : [];
+        if (list.length === 0) {
+          emptyFallback += 1;
+        } else if (list.includes(a.subject_id)) {
+          enrolled += 1;
+        }
+      }
+      map.set(a.assignment_id, { enrolled, emptyFallback, total: enrolled + emptyFallback });
+    }
+    return map;
+  }, [activeStudents, assignments]);
+
   const duplicateAssignMatch = useMemo(() => {
     if (!assignForm.is_active) return null;
+    const formSec = normalizeSectionToken(assignForm.section_name);
     return (
       assignments.find(
         (a) =>
@@ -393,7 +449,8 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
           a.teacher_id === assignForm.teacher_id &&
           a.class_id === assignForm.class_id &&
           a.subject_id === assignForm.subject_id &&
-          a.academic_session.trim() === assignForm.academic_session.trim()
+          a.academic_session.trim() === assignForm.academic_session.trim() &&
+          normalizeSectionToken(a.section_name) === formSec
       ) || null
     );
   }, [assignments, assignForm]);
@@ -985,22 +1042,67 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
       ) : (
         <div className="space-y-6">
           {/* Assignment Creation Panel */}
-          <section className="bg-white border border-slate-200 rounded-xl p-6">
-            <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
-              <BookOpen className="h-4 w-4 text-[#15803D]" />
-              Assign Subject &amp; Class to Teacher
-            </h3>
-            <p className="mt-1 text-xs text-slate-500">
-              One teacher may hold multiple subjects across First Year and Second Year classes. Duplicate active assignments are automatically blocked.
-              {offeredClassIds !== null || offeredSubjectIds !== null
-                ? ` Currently showing ${assignableClassOptions.length} class option(s) (${assignableClasses.length}/${classes.length} raw) and ${assignableSubjects.length}/${subjects.length} subject(s) for your college.`
-                : ' You can hide irrelevant classes or subjects anytime in Subjects & Assignments without deleting any shared data.'}
-              {classMergeModel.enabled && classMergeModel.duplicateGroups.length > 0
-                ? ` ${classMergeModel.duplicateGroups.length} duplicate spelling group(s) merged virtually.`
-                : ''}
-            </p>
+          <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+                  <BookOpen className="h-4 w-4 text-[#15803D]" />
+                  Quick Assign Classes &amp; Sections to Teacher
+                </h3>
+                <p className="mt-1 text-xs text-slate-500">
+                  Pick a teacher and subject to see only the real classes and sections containing enrolled students — assign multiple sections in one click with zero irrelevant students.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowManualAssign((prev) => !prev)}
+                className="min-h-[36px] shrink-0 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+              >
+                {showManualAssign ? 'Hide Custom Form' : 'Single / Custom Assignment'}
+              </button>
+            </div>
 
-            <form onSubmit={handleCreateAssignment} className="mt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end">
+            <QuickAssignClassesPanel
+              teachers={teachers}
+              classes={classes}
+              subjects={subjects}
+              students={students}
+              assignments={assignments}
+              academicSession={assignForm.academic_session}
+              onSessionChange={(nextSession) =>
+                setAssignForm((p) => ({ ...p, academic_session: nextSession }))
+              }
+              getClassDisplayName={(classId, fallback) =>
+                classMergeModel.getDisplayName(classId, fallback)
+              }
+              preferredTeacherId={assignForm.teacher_id}
+              onTeacherChange={(nextTeacherId) =>
+                setAssignForm((p) => ({ ...p, teacher_id: nextTeacherId }))
+              }
+              onAssigned={(summary) => {
+                setError(null);
+                setFeedback(summary);
+                void loadAll();
+              }}
+              onError={(msg) => setError(msg || null)}
+            />
+
+            {showManualAssign ? (
+              <div className="pt-5 border-t border-slate-200">
+                <h4 className="text-xs font-semibold text-slate-800 uppercase tracking-wider">
+                  Single / Custom Assignment Form
+                </h4>
+                <p className="mt-1 text-xs text-slate-500">
+                  Use this when assigning a class/section manually before students are uploaded. Same teacher can hold multiple sections of the same class.
+                  {offeredClassIds !== null || offeredSubjectIds !== null
+                    ? ` Showing ${assignableClassOptions.length} class option(s) (${assignableClasses.length}/${classes.length} raw) and ${assignableSubjects.length}/${subjects.length} subject(s).`
+                    : ''}
+                  {classMergeModel.enabled && classMergeModel.duplicateGroups.length > 0
+                    ? ` ${classMergeModel.duplicateGroups.length} duplicate spelling group(s) merged virtually.`
+                    : ''}
+                </p>
+
+                <form onSubmit={handleCreateAssignment} className="mt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end">
               <div className="lg:col-span-2">
                 <label className="block text-xs font-medium text-slate-700 mb-1">Teacher</label>
                 <select
@@ -1130,14 +1232,29 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
               </div>
 
               <div className="sm:col-span-2 lg:col-span-4">
-                <label className="block text-xs font-medium text-slate-700 mb-1">Section / Group (Optional)</label>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Section / Group (Optional)
+                  {sectionSuggestionsForAssignClass.length > 0 ? (
+                    <span className="ml-2 font-normal text-slate-500">
+                      Uploaded: {sectionSuggestionsForAssignClass.join(', ')}
+                    </span>
+                  ) : null}
+                </label>
                 <input
                   type="text"
+                  list="controller-assign-section-suggestions"
                   value={assignForm.section_name}
                   onChange={(e) => setAssignForm((p) => ({ ...p, section_name: e.target.value }))}
-                  placeholder="e.g. Section A, Morning"
+                  placeholder="e.g. A, B, Morning (leave blank for all sections)"
                   className="w-full min-h-[40px] px-3 py-2 text-sm border border-slate-300 rounded-lg"
                 />
+                {sectionSuggestionsForAssignClass.length > 0 ? (
+                  <datalist id="controller-assign-section-suggestions">
+                    {sectionSuggestionsForAssignClass.map((sec) => (
+                      <option key={sec} value={sec} />
+                    ))}
+                  </datalist>
+                ) : null}
               </div>
 
               <div className="lg:col-span-2 flex justify-end">
@@ -1154,12 +1271,14 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
 
             {duplicateAssignMatch ? (
               <p className="mt-3 text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
-                Duplicate active assignment detected: this teacher is already actively assigned to this subject and class for session {assignForm.academic_session}.
+                Duplicate active assignment detected: this teacher is already actively assigned to this subject, class, and section ({assignForm.section_name.trim() || 'All Sections'}) for session {assignForm.academic_session}.
               </p>
             ) : similarClassAssignWarning ? (
               <p className="mt-3 text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
                 Possible duplicate class spelling: this teacher is already assigned to {similarClassAssignWarning.subject_name} in &ldquo;{similarClassAssignWarning.class_name}&rdquo; for session {assignForm.academic_session}. Verify before saving.
               </p>
+            ) : null}
+              </div>
             ) : null}
           </section>
 
@@ -1295,6 +1414,7 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
                       <th className="py-3 px-4">Class</th>
                       <th className="py-3 px-4">Subject</th>
                       <th className="py-3 px-4">Session &amp; Section</th>
+                      <th className="py-3 px-4">Students</th>
                       <th className="py-3 px-4">Status</th>
                       <th className="py-3 pl-4 text-right">Action</th>
                     </tr>
@@ -1303,6 +1423,11 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
                     {filteredAssignments.map((a) => {
                       const isToggling = togglingAssignmentId === a.assignment_id;
                       const displayClass = classMergeModel.getDisplayName(a.class_id, a.class_name);
+                      const counts = studentCountsByAssignmentId.get(a.assignment_id) || {
+                        enrolled: 0,
+                        emptyFallback: 0,
+                        total: 0,
+                      };
                       return (
                         <tr key={a.assignment_id} className="hover:bg-slate-50/70">
                           <td className="py-3 pr-4">
@@ -1329,7 +1454,26 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
                             <span className="font-medium text-slate-900">{a.subject_name}</span>
                           </td>
                           <td className="py-3 px-4 font-mono text-xs text-slate-600">
-                            {a.academic_session} {a.section_name ? `· ${a.section_name}` : ''}
+                            {a.academic_session} {a.section_name ? `· Sec ${a.section_name}` : '· All'}
+                          </td>
+                          <td className="py-3 px-4">
+                            <button
+                              type="button"
+                              onClick={() => setRosterAssignment(a)}
+                              title="Click to inspect exact student roster for this assignment"
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-xs font-mono tabular-nums transition-colors ${
+                                counts.total === 0
+                                  ? 'border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100'
+                                  : 'border-slate-200 bg-slate-50 text-slate-800 hover:border-[#0F294A] hover:bg-slate-100'
+                              }`}
+                            >
+                              <span>{counts.total}</span>
+                              {counts.emptyFallback > 0 ? (
+                                <span className="text-amber-700 font-semibold">
+                                  (+{counts.emptyFallback} blank)
+                                </span>
+                              ) : null}
+                            </button>
                           </td>
                           <td className="py-3 px-4">
                             <span

@@ -128,12 +128,11 @@ const TeacherService = {
     });
 
     const aSec = this.normalizeSectionToken_(assignmentSection);
-    if (aSec && pool.length > 0) {
+    if (aSec) {
       const self = this;
-      const matched = pool.filter(function (st) {
+      pool = pool.filter(function (st) {
         return self.normalizeSectionToken_(st.section_name) === aSec;
       });
-      if (matched.length > 0) pool = matched;
     }
 
     return pool;
@@ -200,9 +199,14 @@ const TeacherService = {
     const submissions = SheetRepository.readAll('Teacher_Submissions').filter(function (s) {
       return String(s.teacher_id) === teacherId && String(s.college_id) === collegeId;
     });
+    const subByAssignment = {};
     const subByKey = {};
     submissions.forEach(function (s) {
-      subByKey[String(s.exam_id) + '::' + String(s.class_id) + '::' + String(s.subject_id)] = s;
+      if (s.assignment_id) {
+        subByAssignment[String(s.exam_id) + '::' + String(s.assignment_id)] = s;
+      } else {
+        subByKey[String(s.exam_id) + '::' + String(s.class_id) + '::' + String(s.subject_id)] = s;
+      }
     });
 
     const allEntries = SheetRepository.readAll('Result_Entries').filter(function (e) {
@@ -213,13 +217,17 @@ const TeacherService = {
       const examId = String(exam.exam_id);
       const classId = String(a.class_id);
       const subjectId = String(a.subject_id);
+      const assignmentId = String(a.assignment_id || '');
       const cls = classMap[classId] || {};
       const sub = subjectMap[subjectId] || {};
-      const subRec = subByKey[examId + '::' + classId + '::' + subjectId];
+      const subRec = subByAssignment[examId + '::' + assignmentId] || subByKey[examId + '::' + classId + '::' + subjectId];
       const status = subRec ? String(subRec.status) : 'NOT_STARTED';
-      const eligibleCount = TeacherService.resolveEligibleStudents_(collegeId, examId, classId, subjectId, String(a.assignment_id || ''), a.section_name).length;
+      const eligiblePool = TeacherService.resolveEligibleStudents_(collegeId, examId, classId, subjectId, assignmentId, a.section_name);
+      const eligibleCount = eligiblePool.length;
+      const eligibleIdMap = {};
+      eligiblePool.forEach(function (st) { eligibleIdMap[String(st.student_id)] = true; });
       const enteredCount = allEntries.filter(function (e) {
-        return String(e.exam_id) === examId && String(e.class_id) === classId && String(e.subject_id) === subjectId;
+        return String(e.exam_id) === examId && String(e.class_id) === classId && String(e.subject_id) === subjectId && eligibleIdMap[String(e.student_id)];
       }).length;
 
       let isReadonly = false;
@@ -433,13 +441,20 @@ const TeacherService = {
         assignmentId = String(asnRow.assignment_id);
       }
 
-      existingSub = allSubs.find(function (s) {
+      existingSub = (assignmentId
+        ? allSubs.find(function (s) {
+            return String(s.exam_id) === examId &&
+              String(s.college_id) === collegeId &&
+              String(s.assignment_id) === assignmentId;
+          })
+        : null) || allSubs.find(function (s) {
         return (
           String(s.exam_id) === examId &&
           String(s.college_id) === collegeId &&
           String(s.teacher_id) === ownTeacherId &&
           String(s.class_id) === classId &&
-          String(s.subject_id) === subjectId
+          String(s.subject_id) === subjectId &&
+          !String(s.assignment_id || '').trim()
         );
       });
     }
@@ -632,13 +647,21 @@ const TeacherService = {
     });
     if (!examSub) throw new Error('FORBIDDEN: This subject and class are not configured in the selected examination.');
 
-    const existingSub = SheetRepository.readAll('Teacher_Submissions').find(function (s) {
+    const allSubsForSave = SheetRepository.readAll('Teacher_Submissions');
+    const existingSub = (assignmentId
+      ? allSubsForSave.find(function (s) {
+          return String(s.exam_id) === examId &&
+            String(s.college_id) === collegeId &&
+            String(s.assignment_id) === assignmentId;
+        })
+      : null) || allSubsForSave.find(function (s) {
       return (
         String(s.exam_id) === examId &&
         String(s.college_id) === collegeId &&
         String(s.teacher_id) === ownTeacherId &&
         String(s.class_id) === classId &&
-        String(s.subject_id) === subjectId
+        String(s.subject_id) === subjectId &&
+        !String(s.assignment_id || '').trim()
       );
     });
     if (existingSub) {

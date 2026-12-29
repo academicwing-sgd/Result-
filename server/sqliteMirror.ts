@@ -892,11 +892,8 @@ function filterStudentsForAssignment(
   });
 
   const aSec = normalizeSectionTokenLocal(params.assignmentSection);
-  if (aSec && pool.length > 0) {
-    const sectionMatched = pool.filter((st) => normalizeSectionTokenLocal(st.section_name) === aSec);
-    if (sectionMatched.length > 0) {
-      pool = sectionMatched;
-    }
+  if (aSec) {
+    pool = pool.filter((st) => normalizeSectionTokenLocal(st.section_name) === aSec);
   }
   return pool;
 }
@@ -5301,15 +5298,23 @@ export function handleLocalSqliteAction(
       if (!sub) throw new Error('NOT_FOUND: Selected subject not found.');
 
       if (isActive) {
-        const duplicate = db
+        const targetSecNorm = normalizeSectionTokenLocal(sectionName);
+        const existingActive = db
           .prepare(
-            `SELECT assignment_id FROM Teacher_Assignments
+            `SELECT assignment_id, section_name FROM Teacher_Assignments
              WHERE college_id = ? AND teacher_id = ? AND subject_id = ? AND class_id = ? AND academic_session = ? AND is_active = 1`
           )
-          .get(collegeId, teacherId, subjectId, classId, academicSession);
+          .all(collegeId, teacherId, subjectId, classId, academicSession) as Array<{
+            assignment_id: string;
+            section_name: string;
+          }>;
+        const duplicate = existingActive.find(
+          (row) => normalizeSectionTokenLocal(row.section_name) === targetSecNorm
+        );
         if (duplicate) {
+          const secLabel = targetSecNorm ? ` (Section ${targetSecNorm})` : ' (All Sections)';
           throw new Error(
-            'VALIDATION: An active assignment for this teacher, class, subject, and academic session already exists.'
+            `VALIDATION: An active assignment for this teacher, class, subject, and session${secLabel} already exists.`
           );
         }
       }
@@ -6107,7 +6112,7 @@ export function handleLocalSqliteAction(
       const subByComposite = new Map<string, Record<string, unknown>>();
       for (const s of submissions) {
         if (s.assignment_id) subByAssignment.set(String(s.assignment_id), s);
-        subByComposite.set(`${s.teacher_id}::${s.class_id}::${s.subject_id}`, s);
+        else subByComposite.set(`${s.teacher_id}::${s.class_id}::${s.subject_id}`, s);
       }
 
       const rows = assignments.map((a) => {
@@ -6674,12 +6679,18 @@ export function handleLocalSqliteAction(
       const submissions = db
         .prepare('SELECT * FROM Teacher_Submissions WHERE teacher_id = ? AND college_id = ? ORDER BY updated_at DESC')
         .all(teacherId, collegeId) as Array<Record<string, unknown>>;
+      const subByAssignment = new Map<string, Record<string, unknown>>();
       const subByKey = new Map<string, Record<string, unknown>>();
       for (const s of submissions) {
-        subByKey.set(`${s.exam_id}::${s.class_id}::${s.subject_id}`, s);
+        if (s.assignment_id) {
+          subByAssignment.set(`${s.exam_id}::${s.assignment_id}`, s);
+        } else {
+          subByKey.set(`${s.exam_id}::${s.class_id}::${s.subject_id}`, s);
+        }
       }
 
-      // Batch-load registrations, active students, and entered result counts to eliminate N+1 queries per sheet card.
+      // Batch-load registrations, active students, exclusions, and entered result counts.
+      const exclusionsMap = readRosterExclusionsMap(db);
       const allCollegeRegistrations = db
         .prepare(
           'SELECT exam_id, class_id, subject_id, student_id, is_eligible FROM Student_Exam_Registrations WHERE college_id = ?'
@@ -6705,9 +6716,17 @@ export function handleLocalSqliteAction(
       }
 
       const allCollegeStudents = db
-        .prepare('SELECT student_id, class_id, enrolled_subject_ids FROM Students WHERE college_id = ? AND is_active = 1')
-        .all(collegeId) as Array<{ student_id: string; class_id: string; enrolled_subject_ids: string }>;
-      const studentsByClass = new Map<string, Array<{ student_id: string; subjectSet: Set<string> | null }>>();
+        .prepare('SELECT student_id, class_id, section_name, enrolled_subject_ids FROM Students WHERE college_id = ? AND is_active = 1')
+        .all(collegeId) as Array<{
+          student_id: string;
+          class_id: string;
+          section_name: string;
+          enrolled_subject_ids: string;
+        }>;
+      const studentsByClass = new Map<
+        string,
+        Array<{ student_id: string; section_norm: string; subjectSet: Set<string> | null }>
+      >();
       for (const s of allCollegeStudents) {
         let subjectSet: Set<string> | null = null;
         try {
@@ -6719,54 +6738,93 @@ export function handleLocalSqliteAction(
           subjectSet = null;
         }
         const clsList = studentsByClass.get(s.class_id) || [];
-        clsList.push({ student_id: String(s.student_id), subjectSet });
+        clsList.push({
+          student_id: String(s.student_id),
+          section_norm: normalizeSectionTokenLocal(s.section_name),
+          subjectSet,
+        });
         studentsByClass.set(s.class_id, clsList);
       }
 
       const enteredCountRows = db
         .prepare(
-          'SELECT exam_id, class_id, subject_id, COUNT(*) AS cnt FROM Result_Entries WHERE college_id = ? AND teacher_id = ? GROUP BY exam_id, class_id, subject_id'
+          'SELECT exam_id, class_id, subject_id, student_id FROM Result_Entries WHERE college_id = ? AND teacher_id = ?'
         )
-        .all(collegeId, teacherId) as Array<{ exam_id: string; class_id: string; subject_id: string; cnt: number }>;
-      const enteredCountByKey = new Map<string, number>();
+        .all(collegeId, teacherId) as Array<{
+          exam_id: string;
+          class_id: string;
+          subject_id: string;
+          student_id: string;
+        }>;
+      const enteredStudentsByKey = new Map<string, Set<string>>();
       for (const row of enteredCountRows) {
-        enteredCountByKey.set(`${row.exam_id}::${row.class_id}::${row.subject_id}`, Number(row.cnt || 0));
+        const k = `${row.exam_id}::${row.class_id}::${row.subject_id}`;
+        let set = enteredStudentsByKey.get(k);
+        if (!set) {
+          set = new Set<string>();
+          enteredStudentsByKey.set(k, set);
+        }
+        set.add(String(row.student_id));
       }
 
-      const getEligibleCount = (examId: string, classId: string, subjectId: string): number => {
+      const getEligibleStudentsForCard = (
+        examId: string,
+        classId: string,
+        subjectId: string,
+        assignmentId: string,
+        assignmentSection: unknown
+      ): Set<string> => {
         const clsStudents = studentsByClass.get(classId) || [];
+        const hiddenEntry = assignmentId ? exclusionsMap[assignmentId] : undefined;
+        const hiddenSet = new Set(
+          Array.isArray(hiddenEntry?.hidden_student_ids)
+            ? hiddenEntry!.hidden_student_ids.map(String).filter(Boolean)
+            : []
+        );
+        const aSec = normalizeSectionTokenLocal(assignmentSection);
         const regBucket = regsByScopeKey.get(`${examId}::${classId}::${subjectId}`);
-        if (regBucket && regBucket.hasRows) {
-          let cnt = 0;
-          for (const s of clsStudents) {
-            if (regBucket.eligibleIds.has(s.student_id)) cnt += 1;
-          }
-          return cnt;
-        }
-        let cnt = 0;
+        const eligibleIds = new Set<string>();
         for (const s of clsStudents) {
-          if (!s.subjectSet || s.subjectSet.has(subjectId)) cnt += 1;
+          if (hiddenSet.has(s.student_id)) continue;
+          if (aSec && s.section_norm !== aSec) continue;
+          if (regBucket && regBucket.hasRows) {
+            if (regBucket.eligibleIds.has(s.student_id)) eligibleIds.add(s.student_id);
+          } else if (!s.subjectSet || s.subjectSet.has(subjectId)) {
+            eligibleIds.add(s.student_id);
+          }
         }
-        return cnt;
-      };
-
-      const countEnteredEntries = (examId: string, classId: string, subjectId: string): number => {
-        return enteredCountByKey.get(`${examId}::${classId}::${subjectId}`) || 0;
+        return eligibleIds;
       };
 
       const buildSheetCard = (exam: Record<string, unknown>, a: Record<string, unknown>, es: Record<string, unknown>) => {
         const examId = String(exam.exam_id);
         const classId = String(a.class_id);
         const subjectId = String(a.subject_id);
-        const sub = subByKey.get(`${examId}::${classId}::${subjectId}`);
+        const assignmentId = String(a.assignment_id);
+        const sub =
+          subByAssignment.get(`${examId}::${assignmentId}`) ||
+          subByKey.get(`${examId}::${classId}::${subjectId}`);
         const status = (sub ? String(sub.status) : 'NOT_STARTED') as
           | 'NOT_STARTED'
           | 'DRAFT'
           | 'SUBMITTED'
           | 'RETURNED'
           | 'APPROVED';
-        const eligibleCount = getEligibleCount(examId, classId, subjectId);
-        const enteredCount = countEnteredEntries(examId, classId, subjectId);
+        const eligibleSet = getEligibleStudentsForCard(
+          examId,
+          classId,
+          subjectId,
+          assignmentId,
+          a.section_name
+        );
+        const enteredSet = enteredStudentsByKey.get(`${examId}::${classId}::${subjectId}`);
+        let enteredCount = 0;
+        if (enteredSet) {
+          for (const sid of eligibleSet) {
+            if (enteredSet.has(sid)) enteredCount += 1;
+          }
+        }
+        const eligibleCount = eligibleSet.size;
 
         let isReadonly = false;
         let readonlyReason: string | null = null;
@@ -7031,11 +7089,19 @@ export function handleLocalSqliteAction(
           assignmentId = String(asn.assignment_id);
         }
 
-        existingSub = db
-          .prepare(
-            'SELECT * FROM Teacher_Submissions WHERE exam_id = ? AND college_id = ? AND teacher_id = ? AND class_id = ? AND subject_id = ?'
-          )
-          .get(examId, collegeId, ownTeacherId, classId, subjectId) as Record<string, unknown> | undefined;
+        existingSub =
+          (assignmentId
+            ? (db
+                .prepare(
+                  'SELECT * FROM Teacher_Submissions WHERE exam_id = ? AND college_id = ? AND assignment_id = ?'
+                )
+                .get(examId, collegeId, assignmentId) as Record<string, unknown> | undefined)
+            : undefined) ||
+          (db
+            .prepare(
+              "SELECT * FROM Teacher_Submissions WHERE exam_id = ? AND college_id = ? AND teacher_id = ? AND class_id = ? AND subject_id = ? AND (assignment_id = '' OR assignment_id IS NULL)"
+            )
+            .get(examId, collegeId, ownTeacherId, classId, subjectId) as Record<string, unknown> | undefined);
       }
 
       const exam = checkExamPermissionLocal(auth.sanitized, examId, 'READ');
@@ -7255,11 +7321,19 @@ export function handleLocalSqliteAction(
         throw new Error('FORBIDDEN: This subject and class are not configured in the selected examination.');
       }
 
-      const existingSub = db
-        .prepare(
-          'SELECT * FROM Teacher_Submissions WHERE exam_id = ? AND college_id = ? AND teacher_id = ? AND class_id = ? AND subject_id = ?'
-        )
-        .get(examId, collegeId, ownTeacherId, classId, subjectId) as Record<string, unknown> | undefined;
+      const existingSub =
+        (assignmentId
+          ? (db
+              .prepare(
+                'SELECT * FROM Teacher_Submissions WHERE exam_id = ? AND college_id = ? AND assignment_id = ?'
+              )
+              .get(examId, collegeId, assignmentId) as Record<string, unknown> | undefined)
+          : undefined) ||
+        (db
+          .prepare(
+            "SELECT * FROM Teacher_Submissions WHERE exam_id = ? AND college_id = ? AND teacher_id = ? AND class_id = ? AND subject_id = ? AND (assignment_id = '' OR assignment_id IS NULL)"
+          )
+          .get(examId, collegeId, ownTeacherId, classId, subjectId) as Record<string, unknown> | undefined);
 
       if (existingSub) {
         if (String(existingSub.status) === 'APPROVED') {
