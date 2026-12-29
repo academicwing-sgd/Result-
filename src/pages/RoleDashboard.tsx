@@ -79,6 +79,21 @@ const ReportsAnalyticsPanel = lazyWithRetry(() =>
 const GazetteDmcStudioPanel = lazyWithRetry(() =>
   import('../components/reports/GazetteDmcStudioPanel').then((m) => ({ default: m.GazetteDmcStudioPanel }))
 );
+const InvigilationControlPanel = lazyWithRetry(() =>
+  import('../components/controller/InvigilationControlPanel').then((m) => ({
+    default: m.InvigilationControlPanel,
+  }))
+);
+const ModerationRecheckingPanel = lazyWithRetry(() =>
+  import('../components/controller/ModerationRecheckingPanel').then((m) => ({
+    default: m.ModerationRecheckingPanel,
+  }))
+);
+const ResultDispatchStudioPanel = lazyWithRetry(() =>
+  import('../components/reports/ResultDispatchStudioPanel').then((m) => ({
+    default: m.ResultDispatchStudioPanel,
+  }))
+);
 const NotificationCenterPanel = lazyWithRetry(() =>
   import('../components/notifications/NotificationCenterPanel').then((m) => ({ default: m.NotificationCenterPanel }))
 );
@@ -231,6 +246,33 @@ export function RoleDashboard({ user, activeNav, onSelectNav }: RoleDashboardPro
       user.role === 'DISTRICT_FOCAL_PERSON')
   ) {
     return withSuspense(<GazetteDmcStudioPanel currentUser={user} />);
+  }
+
+  if (
+    activeNav === 'invigilation-control' &&
+    (user.role === 'COLLEGE_CONTROLLER' ||
+      user.role === 'SYSTEM_ADMIN' ||
+      user.role === 'DISTRICT_FOCAL_PERSON')
+  ) {
+    return withSuspense(<InvigilationControlPanel currentUser={user} />);
+  }
+
+  if (
+    activeNav === 'moderation-rechecking' &&
+    (user.role === 'COLLEGE_CONTROLLER' ||
+      user.role === 'SYSTEM_ADMIN' ||
+      user.role === 'DISTRICT_FOCAL_PERSON')
+  ) {
+    return withSuspense(<ModerationRecheckingPanel currentUser={user} />);
+  }
+
+  if (
+    activeNav === 'result-dispatch' &&
+    (user.role === 'COLLEGE_CONTROLLER' ||
+      user.role === 'SYSTEM_ADMIN' ||
+      user.role === 'DISTRICT_FOCAL_PERSON')
+  ) {
+    return withSuspense(<ResultDispatchStudioPanel currentUser={user} />);
   }
 
   // Stage 4: College Controller Routes
