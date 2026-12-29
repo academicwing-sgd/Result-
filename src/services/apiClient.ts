@@ -106,7 +106,11 @@ function isPersistableUrl(url: string): boolean {
     url.startsWith('/api/settings') ||
     url.startsWith('/api/forms/catalogs') ||
     url.startsWith('/api/examinations') ||
+    url.startsWith('/api/academics/scheme') ||
     url.startsWith('/api/controller/profile') ||
+    url.startsWith('/api/controller/teachers') ||
+    url.startsWith('/api/controller/assignments') ||
+    url.startsWith('/api/controller/datesheet') ||
     url.startsWith('/api/dashboard/summary')
   );
 }
@@ -118,11 +122,19 @@ function getSwrGraceMs(url: string): number {
     url.startsWith('/api/subjects') ||
     url.startsWith('/api/settings') ||
     url.startsWith('/api/forms/catalogs') ||
-    url.startsWith('/api/examinations')
+    url.startsWith('/api/examinations') ||
+    url.startsWith('/api/academics/scheme')
   ) {
-    return 5 * 60_000;
+    return 15 * 60_000;
   }
-  return 90_000;
+  if (
+    url.startsWith('/api/controller/teachers') ||
+    url.startsWith('/api/controller/assignments') ||
+    url.startsWith('/api/controller/profile')
+  ) {
+    return 10 * 60_000;
+  }
+  return 5 * 60_000;
 }
 
 function readPersistedCache(url: string): CachedGetEntry | undefined {
@@ -361,7 +373,7 @@ function getCacheTtlMs(url: string): number {
   if (url.startsWith('/api/sessions/')) return 0;
   if (url.startsWith('/api/system/gas-status')) return 0;
   if (url.startsWith('/api/public/results/')) return 0;
-  if (url.startsWith('/api/controller/branding')) return 120_000;
+  if (url.startsWith('/api/controller/branding')) return 5 * 60_000;
   if (
     url.startsWith('/api/colleges') ||
     url.startsWith('/api/classes') ||
@@ -369,16 +381,18 @@ function getCacheTtlMs(url: string): number {
     url.startsWith('/api/settings') ||
     url.startsWith('/api/forms/catalogs')
   ) {
-    return 180_000;
+    return 5 * 60_000;
   }
-  if (url.startsWith('/api/academics/scheme')) return 30_000;
+  if (url.startsWith('/api/academics/scheme') || url.startsWith('/api/controller/datesheet')) {
+    return 2 * 60_000;
+  }
   if (
     url.startsWith('/api/examinations') ||
     url.startsWith('/api/controller/profile') ||
     url.startsWith('/api/controller/teachers') ||
     url.startsWith('/api/controller/assignments')
   ) {
-    return 60_000;
+    return 2 * 60_000;
   }
   if (
     url.startsWith('/api/controller/students') ||
@@ -389,9 +403,9 @@ function getCacheTtlMs(url: string): number {
     url.startsWith('/api/district/') ||
     url.startsWith('/api/reports/')
   ) {
-    return 45_000;
+    return 60_000;
   }
-  return 25_000;
+  return 45_000;
 }
 
 export function setAuthToken(token: string | null): void {
@@ -471,9 +485,13 @@ async function requestJson<T>(url: string, options: RequestInit = {}, retries = 
     }
 
     const targetUrl = `${API_BASE}${url}`;
+    const timeoutSignal =
+      !options.signal && typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+        ? AbortSignal.timeout(isGet ? 25_000 : 40_000)
+        : options.signal;
     let res: Response;
     try {
-      res = await fetch(targetUrl, { ...options, headers });
+      res = await fetch(targetUrl, { ...options, headers, signal: timeoutSignal });
     } catch (networkErr) {
       if (remainingRetries > 0 && isGet) {
         await new Promise((r) => setTimeout(r, 350));
@@ -1629,5 +1647,31 @@ export const apiClient = {
       method: 'PUT',
       body: JSON.stringify(payload),
     });
+  },
+
+  /**
+   * Silently warms read-mostly catalogs in the background immediately after login/restore
+   * so switching between tabs, forms, and data-entry screens feels instantaneous.
+   */
+  warmRoleCache(user: AuthUser): void {
+    if (!memoryToken) return;
+    const warm = (fn: () => Promise<unknown>) => {
+      void fn().catch(() => {
+        // Non-blocking background prefetch
+      });
+    };
+    window.setTimeout(() => {
+      warm(() => apiClient.listExaminations());
+      warm(() => apiClient.listClasses());
+      warm(() => apiClient.listSubjects());
+      if (user.role === 'SYSTEM_ADMIN' || user.role === 'DISTRICT_FOCAL_PERSON') {
+        warm(() => apiClient.listColleges());
+      } else if (user.role === 'COLLEGE_CONTROLLER') {
+        warm(() => apiClient.listCollegeTeachers(user.college_id || undefined));
+        warm(() => apiClient.listTeacherAssignments(user.college_id || undefined));
+      } else if (user.role === 'TEACHER') {
+        warm(() => apiClient.getTeacherPortalDashboard());
+      }
+    }, 150);
   },
 };

@@ -1823,6 +1823,7 @@ const ControllerService = {
       throw new Error('VALIDATION: Default temporary password must be at least 8 characters.');
     }
 
+    SheetRepository.prefetch(['Settings', 'Users', 'Classes', 'Subjects']);
     const enforceTeacherReset = MasterDataService.getSetting_('enforce_teacher_first_login_reset', 'true') !== 'false';
     const defaultHash = Security.hashPassword(defaultPassword);
 
@@ -1958,9 +1959,19 @@ const ControllerService = {
         }
       });
 
-      if (newUsers.length > 0) SheetRepository.appendRows('Users', newUsers);
+      if (newUsers.length > 0) SheetRepository.appendRows('Users', newUsers, { skipAuthBump: true });
       if (newTeachers.length > 0) SheetRepository.appendRows('Teachers', newTeachers);
       if (newAssignments.length > 0) SheetRepository.appendRows('Teacher_Assignments', newAssignments);
+
+      AuditNotificationService.log(
+        auth.user,
+        'TEACHERS_BULK_IMPORTED',
+        'Teachers',
+        String(collegeId),
+        'Bulk imported ' + newUsers.length + ' teacher(s) with ' + newAssignments.length + ' initial assignment(s)',
+        { college_id: String(collegeId) },
+        ipHash
+      );
 
       return {
         total_rows: rows.length,
@@ -1971,15 +1982,6 @@ const ControllerService = {
       };
     });
 
-    AuditNotificationService.log(
-      auth.user,
-      'TEACHERS_BULK_IMPORTED',
-      'Teachers',
-      String(collegeId),
-      'Bulk imported ' + summary.created_count + ' teacher(s) with ' + summary.assigned_count + ' initial assignment(s)',
-      { college_id: String(collegeId) },
-      ipHash
-    );
     return summary;
   },
 

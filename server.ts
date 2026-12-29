@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
+import { promisify } from 'node:util';
 import { createServer as createViteServer, type ViteDevServer } from 'vite';
 import {
   authenticateRequest,
@@ -17,9 +18,11 @@ import {
 import { handleLocalSqliteAction, initLocalDatabase, runBackgroundGovernanceTick } from './server/sqliteMirror.ts';
 import { WORKSHEET_NAMES } from './src/types/domain.ts';
 
+const gzipAsync = promisify(zlib.gzip);
 const PORT = Number(process.env.PORT) || 3000;
 const rateBucket = new Map<string, { count: number; resetAt: number }>();
 let bootstrapStatusCache: { expiresAt: number; payload: Record<string, unknown> } | null = null;
+let publicMetaCache: { expiresAt: number; data: unknown } | null = null;
 
 function checkRateLimit(key: string, maxRequests: number, windowMs: number): boolean {
   const now = Date.now();
@@ -53,6 +56,7 @@ async function callGasAction(
   const response = await fetch(gasUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
+    signal: AbortSignal.timeout(45_000),
     body: JSON.stringify({
       action,
       payload: payload || {},
@@ -190,18 +194,30 @@ export async function createApp(options: { attachFrontend?: boolean } = {}) {
 
       const acceptEncoding = String(req.headers['accept-encoding'] || '');
       if (buffer.length >= 1024 && /\bgzip\b/i.test(acceptEncoding) && !res.getHeader('Content-Encoding')) {
-        const compressed = zlib.gzipSync(buffer, { level: 6 });
-        if (compressed.length < buffer.length) {
-          res.setHeader('Content-Encoding', 'gzip');
-          const existingVary = res.getHeader('Vary');
-          res.setHeader(
-            'Vary',
-            existingVary ? `${String(existingVary)}, Accept-Encoding` : 'Accept-Encoding'
-          );
-          res.setHeader('Content-Length', String(compressed.length));
-          res.send(compressed);
-          return res;
-        }
+        void gzipAsync(buffer, { level: 4 })
+          .then((compressed) => {
+            if (res.headersSent) return;
+            if (compressed.length < buffer.length) {
+              res.setHeader('Content-Encoding', 'gzip');
+              const existingVary = res.getHeader('Vary');
+              res.setHeader(
+                'Vary',
+                existingVary ? `${String(existingVary)}, Accept-Encoding` : 'Accept-Encoding'
+              );
+              res.setHeader('Content-Length', String(compressed.length));
+              res.send(compressed);
+            } else {
+              res.setHeader('Content-Length', String(buffer.length));
+              res.send(buffer);
+            }
+          })
+          .catch(() => {
+            if (!res.headersSent) {
+              res.setHeader('Content-Length', String(buffer.length));
+              res.send(buffer);
+            }
+          });
+        return res;
       }
 
       res.setHeader('Content-Length', String(buffer.length));
@@ -222,7 +238,12 @@ export async function createApp(options: { attachFrontend?: boolean } = {}) {
   // Public Student Result Lookup Portal (strictly returns approved/published marks only; rate-limited by IP)
   app.get('/api/public/results/meta', async (req: Request, res: Response) => {
     try {
+      if (publicMetaCache && publicMetaCache.expiresAt > Date.now() && req.query.fresh !== '1') {
+        res.json({ ok: true, data: publicMetaCache.data });
+        return;
+      }
       const data = await dispatchAction('public.results.meta', {}, null, hashIpAddress(req));
+      publicMetaCache = { expiresAt: Date.now() + 90_000, data };
       res.json({ ok: true, data });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to load published examinations';

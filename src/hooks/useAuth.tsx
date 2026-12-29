@@ -24,6 +24,31 @@ interface AuthContextValue {
 const AuthContext = createContext<AuthContextValue | null>(null);
 
 const BOOTSTRAP_READY_KEY = 'hed_sargodha_bootstrap_ready';
+const CACHED_USER_KEY = 'hed_sargodha_cached_user_v1';
+
+function readCachedUser(): AuthUser | null {
+  try {
+    if (!getAuthToken()) return null;
+    const raw = window.sessionStorage.getItem(CACHED_USER_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as AuthUser;
+    return parsed && typeof parsed.user_id === 'string' && parsed.role ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedUser(user: AuthUser | null): void {
+  try {
+    if (user) {
+      window.sessionStorage.setItem(CACHED_USER_KEY, JSON.stringify(user));
+    } else {
+      window.sessionStorage.removeItem(CACHED_USER_KEY);
+    }
+  } catch {
+    // Ignore storage unavailability
+  }
+}
 
 function hasBootstrapReadyHint(): boolean {
   try {
@@ -48,7 +73,8 @@ function saveBootstrapReadyHint(ready: boolean): void {
 export function AuthProvider({ children }: { children: ReactNode }) {
   const initialReadyHint = hasBootstrapReadyHint();
   const hasStoredToken = Boolean(getAuthToken());
-  const [user, setUser] = useState<AuthUser | null>(null);
+  const initialCachedUser = hasStoredToken ? readCachedUser() : null;
+  const [user, setUser] = useState<AuthUser | null>(initialCachedUser);
   const [bootstrap, setBootstrap] = useState<BootstrapStatus | null>(() =>
     initialReadyHint
       ? {
@@ -60,7 +86,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
       : null
   );
-  const [loading, setLoading] = useState(!initialReadyHint || hasStoredToken);
+  const [loading, setLoading] = useState((!initialReadyHint || hasStoredToken) && !initialCachedUser);
   const [error, setError] = useState<string | null>(null);
 
   const refreshBootstrap = useCallback(async () => {
@@ -87,15 +113,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const meTask = apiClient
           .me()
           .then((res) => {
-            if (active) setUser(res.user);
+            if (active) {
+              setUser(res.user);
+              writeCachedUser(res.user);
+              apiClient.warmRoleCache(res.user);
+            }
           })
           .catch(() => {
             if (active) {
               setAuthToken(null);
+              writeCachedUser(null);
               setUser(null);
             }
           });
-        if (hasReadyHint) {
+        if (initialCachedUser) {
+          // User shell rendered immediately from session cache; verify silently in background
+          void refreshBootstrap();
+          void meTask;
+        } else if (hasReadyHint) {
           // Verify bootstrap silently in the background so returning users render immediately after auth.me().
           void refreshBootstrap();
           await meTask;
@@ -127,13 +162,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           // ignore cleanup failure
         } finally {
           setAuthToken(null);
+          writeCachedUser(null);
         }
         throw new Error(
           'Selected role does not match this account. Please choose your assigned role under "Log in as".'
         );
       }
       setAuthToken(res.token);
+      writeCachedUser(res.user);
       setUser(res.user);
+      apiClient.warmRoleCache(res.user);
     },
     []
   );
@@ -142,7 +180,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     async (payload: { username: string; password: string; full_name: string; email: string; phone: string }) => {
       const res = await apiClient.claimAdmin(payload);
       setAuthToken(res.token);
+      writeCachedUser(res.user);
       setUser(res.user);
+      apiClient.warmRoleCache(res.user);
       await refreshBootstrap();
     },
     [refreshBootstrap]
@@ -155,16 +195,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // Clear local session regardless of network error
     } finally {
       setAuthToken(null);
+      writeCachedUser(null);
       setUser(null);
     }
   }, []);
 
   const refreshUser = useCallback(async () => {
     const res = await apiClient.me();
+    writeCachedUser(res.user);
     setUser(res.user);
   }, []);
 
   const updateUser = useCallback((updatedUser: AuthUser) => {
+    writeCachedUser(updatedUser);
     setUser(updatedUser);
   }, []);
 

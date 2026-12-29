@@ -163,7 +163,7 @@ const Security = {
               lastActivityMs: lastActivityMs,
               idleLimitMs: idleLimitMs
             }),
-            25
+            90
           );
         } catch (_e) {
           // Ignore CacheService quota errors
@@ -192,13 +192,38 @@ const Security = {
     if (!recentlyTouched && (!isFinite(lastActivityMs) || nowMs - lastActivityMs > 300000)) {
       SheetRepository.updateRowByKey('Sessions', 'session_id', session.session_id, {
         last_activity_at: new Date(nowMs).toISOString()
-      });
+      }, { skipAuthBump: true });
       if (scriptCache) {
         try { scriptCache.put(actCacheKey, String(nowMs), 300); } catch (_e) { /* ignore */ }
       }
     }
 
     return { session: session, user: user };
+  },
+
+  warmSessionAuthCache_: function (rawToken, session, user, ttlMs) {
+    try {
+      const scriptCache = CacheService.getScriptCache();
+      if (!scriptCache) return;
+      const tokenHash = Security.sha256Hex(rawToken);
+      const authVer = SheetRepository.getAuthCacheVersion();
+      const authCacheKey = 'SESS_AUTH_' + authVer + '_' + tokenHash;
+      const idleMinutes = Security.getSettingNumber_('session_idle_minutes', CONFIG.SESSION_IDLE_TTL_MS / 60000);
+      const nowMs = Date.now();
+      scriptCache.put(
+        authCacheKey,
+        JSON.stringify({
+          session: session,
+          user: user,
+          expiresMs: nowMs + ttlMs,
+          lastActivityMs: nowMs,
+          idleLimitMs: Math.max(5, idleMinutes) * 60 * 1000
+        }),
+        90
+      );
+    } catch (_e) {
+      // Non-fatal cache warm failure
+    }
   },
 
   revokeAllUserSessions: function (userId) {
@@ -387,39 +412,171 @@ const Security = {
     return out;
   },
 
-  hmacSha256Bytes_: function (keyBytes, msgBytes) {
-    const k = keyBytes.length > 64 ? Security.sha256Bytes_(keyBytes) : keyBytes.slice();
-    while (k.length < 64) k.push(0);
-    const ipad = new Array(64);
-    const opad = new Array(64);
-    for (let i = 0; i < 64; i++) {
-      ipad[i] = k[i] ^ 0x36;
-      opad[i] = k[i] ^ 0x5c;
+  sha256Compress_: function (state, w, block) {
+    const K = Security.SHA256_K_;
+    for (let i = 0; i < 16; i++) {
+      const idx = i * 4;
+      w[i] = (block[idx] << 24) | (block[idx + 1] << 16) | (block[idx + 2] << 8) | block[idx + 3];
     }
-    const inner = Security.sha256Bytes_(ipad.concat(msgBytes));
-    return Security.sha256Bytes_(opad.concat(inner));
+    for (let i = 16; i < 64; i++) {
+      const x = w[i - 15];
+      const y = w[i - 2];
+      const s0 = ((x >>> 7) | (x << 25)) ^ ((x >>> 18) | (x << 14)) ^ (x >>> 3);
+      const s1 = ((y >>> 17) | (y << 15)) ^ ((y >>> 19) | (y << 13)) ^ (y >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) | 0;
+    }
+    let a = state[0], b = state[1], c = state[2], d = state[3];
+    let e = state[4], f = state[5], g = state[6], h = state[7];
+    for (let i = 0; i < 64; i++) {
+      const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+      const ch = (e & f) ^ (~e & g);
+      const temp1 = (h + S1 + ch + K[i] + w[i]) | 0;
+      const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const temp2 = (S0 + maj) | 0;
+      h = g; g = f; f = e; e = (d + temp1) | 0;
+      d = c; c = b; b = a; a = (temp1 + temp2) | 0;
+    }
+    state[0] = (state[0] + a) | 0;
+    state[1] = (state[1] + b) | 0;
+    state[2] = (state[2] + c) | 0;
+    state[3] = (state[3] + d) | 0;
+    state[4] = (state[4] + e) | 0;
+    state[5] = (state[5] + f) | 0;
+    state[6] = (state[6] + g) | 0;
+    state[7] = (state[7] + h) | 0;
   },
 
   pbkdf2Sha256_: function (password, salt, iterations) {
-    const keyBytes = Security.utf8Bytes_(password);
-    const saltBytes = Security.utf8Bytes_(salt).concat([0, 0, 0, 1]);
-    let u = Security.hmacSha256Bytes_(keyBytes, saltBytes);
-    const result = u.slice();
-    const rounds = Math.min(Number(iterations) || CONFIG.PBKDF2_ITERATIONS, 10000);
-    for (let i = 1; i < rounds; i++) {
-      u = Security.hmacSha256Bytes_(keyBytes, u);
-      for (let j = 0; j < 32; j++) {
-        result[j] = result[j] ^ u[j];
+    let keyBytes = Security.utf8Bytes_(password);
+    const w = new Int32Array(64);
+    const blk = new Uint8Array(64);
+    if (keyBytes.length > 64) {
+      const kSt = new Int32Array([
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19
+      ]);
+      const kPadLen = Math.ceil((keyBytes.length + 9) / 64) * 64;
+      const kBuf = new Uint8Array(kPadLen);
+      for (let i = 0; i < keyBytes.length; i++) kBuf[i] = keyBytes[i];
+      kBuf[keyBytes.length] = 0x80;
+      const kBits = keyBytes.length * 8;
+      kBuf[kPadLen - 4] = (kBits >>> 24) & 0xff;
+      kBuf[kPadLen - 3] = (kBits >>> 16) & 0xff;
+      kBuf[kPadLen - 2] = (kBits >>> 8) & 0xff;
+      kBuf[kPadLen - 1] = kBits & 0xff;
+      for (let o = 0; o < kPadLen; o += 64) {
+        for (let b = 0; b < 64; b++) blk[b] = kBuf[o + b];
+        Security.sha256Compress_(kSt, w, blk);
+      }
+      keyBytes = new Array(32);
+      for (let i = 0; i < 8; i++) {
+        keyBytes[i * 4] = (kSt[i] >>> 24) & 0xff;
+        keyBytes[i * 4 + 1] = (kSt[i] >>> 16) & 0xff;
+        keyBytes[i * 4 + 2] = (kSt[i] >>> 8) & 0xff;
+        keyBytes[i * 4 + 3] = kSt[i] & 0xff;
       }
     }
-    return Security.bytesToHex_(result);
+
+    // Precompute inner (K^ipad) and outer (K^opad) SHA-256 states ONCE (eliminates 20,000 redundant block compressions)
+    const ipad = new Uint8Array(64);
+    const opad = new Uint8Array(64);
+    for (let i = 0; i < 64; i++) {
+      const kb = i < keyBytes.length ? keyBytes[i] : 0;
+      ipad[i] = kb ^ 0x36;
+      opad[i] = kb ^ 0x5c;
+    }
+    const iBase = new Int32Array([
+      0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+      0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19
+    ]);
+    const oBase = new Int32Array([
+      0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+      0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19
+    ]);
+    Security.sha256Compress_(iBase, w, ipad);
+    Security.sha256Compress_(oBase, w, opad);
+
+    const st = new Int32Array(8);
+    const u = new Uint8Array(64);
+    const result = new Int32Array(8);
+
+    // Round 0: HMAC(K, salt || 0x00000001)
+    const saltBytes = Security.utf8Bytes_(salt).concat([0, 0, 0, 1]);
+    st.set(iBase);
+    const sPadLen = Math.ceil((saltBytes.length + 9) / 64) * 64;
+    const sBuf = new Uint8Array(sPadLen);
+    for (let i = 0; i < saltBytes.length; i++) sBuf[i] = saltBytes[i];
+    sBuf[saltBytes.length] = 0x80;
+    const sBits = (64 + saltBytes.length) * 8;
+    const sHigh = Math.floor(sBits / 0x100000000);
+    const sLow = sBits >>> 0;
+    sBuf[sPadLen - 8] = (sHigh >>> 24) & 0xff;
+    sBuf[sPadLen - 7] = (sHigh >>> 16) & 0xff;
+    sBuf[sPadLen - 6] = (sHigh >>> 8) & 0xff;
+    sBuf[sPadLen - 5] = sHigh & 0xff;
+    sBuf[sPadLen - 4] = (sLow >>> 24) & 0xff;
+    sBuf[sPadLen - 3] = (sLow >>> 16) & 0xff;
+    sBuf[sPadLen - 2] = (sLow >>> 8) & 0xff;
+    sBuf[sPadLen - 1] = sLow & 0xff;
+    for (let o = 0; o < sPadLen; o += 64) {
+      for (let b = 0; b < 64; b++) blk[b] = sBuf[o + b];
+      Security.sha256Compress_(st, w, blk);
+    }
+
+    // All 32-byte messages after 64-byte key block pad identically to 96 bytes = 768 bits (0x0300)
+    for (let j = 0; j < 8; j++) {
+      u[j * 4] = (st[j] >>> 24) & 0xff;
+      u[j * 4 + 1] = (st[j] >>> 16) & 0xff;
+      u[j * 4 + 2] = (st[j] >>> 8) & 0xff;
+      u[j * 4 + 3] = st[j] & 0xff;
+    }
+    u[32] = 0x80;
+    u[62] = 0x03;
+    u[63] = 0x00;
+    st.set(oBase);
+    Security.sha256Compress_(st, w, u);
+    result.set(st);
+
+    // Zero-allocation inner loop for rounds 1..N-1
+    const rounds = Math.min(Math.max(1, Number(iterations) || CONFIG.PBKDF2_ITERATIONS), 10000);
+    for (let i = 1; i < rounds; i++) {
+      for (let j = 0; j < 8; j++) {
+        u[j * 4] = (st[j] >>> 24) & 0xff;
+        u[j * 4 + 1] = (st[j] >>> 16) & 0xff;
+        u[j * 4 + 2] = (st[j] >>> 8) & 0xff;
+        u[j * 4 + 3] = st[j] & 0xff;
+      }
+      st.set(iBase);
+      Security.sha256Compress_(st, w, u);
+      for (let j = 0; j < 8; j++) {
+        u[j * 4] = (st[j] >>> 24) & 0xff;
+        u[j * 4 + 1] = (st[j] >>> 16) & 0xff;
+        u[j * 4 + 2] = (st[j] >>> 8) & 0xff;
+        u[j * 4 + 3] = st[j] & 0xff;
+      }
+      st.set(oBase);
+      Security.sha256Compress_(st, w, u);
+      for (let j = 0; j < 8; j++) {
+        result[j] ^= st[j];
+      }
+    }
+
+    let hex = '';
+    for (let j = 0; j < 8; j++) {
+      const part = (result[j] >>> 0).toString(16);
+      hex += '00000000'.slice(part.length) + part;
+    }
+    return hex;
   },
 
   bytesToHex_: function (bytes) {
-    return bytes.map(function (b) {
-      const v = (b & 0xff).toString(16);
-      return v.length === 1 ? '0' + v : v;
-    }).join('');
+    let hex = '';
+    for (let i = 0; i < bytes.length; i++) {
+      const v = (bytes[i] & 0xff).toString(16);
+      hex += v.length === 1 ? '0' + v : v;
+    }
+    return hex;
   },
 
   constantTimeEqual_: function (a, b) {

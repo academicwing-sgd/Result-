@@ -500,6 +500,8 @@ function initializeAll28Tables(db: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS idx_sessions_token ON Sessions(token_hash, revoked);
     CREATE INDEX IF NOT EXISTS idx_sessions_user ON Sessions(user_id, revoked);
     CREATE INDEX IF NOT EXISTS idx_users_role_college ON Users(role, college_id, is_active);
+    CREATE INDEX IF NOT EXISTS idx_users_username ON Users(username);
+    CREATE INDEX IF NOT EXISTS idx_teachers_college_user ON Teachers(college_id, user_id, is_active);
     CREATE INDEX IF NOT EXISTS idx_students_college_class ON Students(college_id, class_id, is_active);
     CREATE INDEX IF NOT EXISTS idx_students_college_active ON Students(college_id, is_active, class_id, roll_no);
     CREATE INDEX IF NOT EXISTS idx_assignments_scope ON Teacher_Assignments(college_id, teacher_id, is_active);

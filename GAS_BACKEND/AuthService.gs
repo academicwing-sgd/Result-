@@ -69,6 +69,7 @@ const AuthService = {
     if (!username || !password) {
       throw new Error('VALIDATION: Username and password are required.');
     }
+    SheetRepository.prefetch(['Users', 'Colleges', 'Teachers', 'Settings']);
     const users = SheetRepository.readAll('Users');
     const user = users.find(function (u) { return String(u.username).toLowerCase() === username; });
     if (!user) {
@@ -89,24 +90,32 @@ const AuthService = {
       if (attempts >= CONFIG.MAX_FAILED_LOGINS) {
         updates.locked_until = new Date(Date.now() + CONFIG.LOCKOUT_DURATION_MS).toISOString();
       }
-      SheetRepository.updateRowByKey('Users', 'user_id', user.user_id, updates);
-      AuditNotificationService.log(user, 'LOGIN_FAILED', 'Users', user.user_id, 'Invalid password attempt #' + attempts, null, ipHash);
+      SheetRepository.withLock(function () {
+        SheetRepository.updateRowByKey('Users', 'user_id', user.user_id, updates, { skipAuthBump: true });
+        AuditNotificationService.log(user, 'LOGIN_FAILED', 'Users', user.user_id, 'Invalid password attempt #' + attempts, null, ipHash);
+      });
       throw new Error('UNAUTHORIZED: Invalid username or password.');
     }
 
     const now = new Date().toISOString();
-    SheetRepository.updateRowByKey('Users', 'user_id', user.user_id, {
-      failed_attempts: 0,
-      locked_until: '',
-      last_login_at: now,
-      updated_at: now
-    });
-
     const collegeName = AuthService.resolveCollegeName_(user.college_id);
     const teacherId = AuthService.resolveTeacherId_(user.user_id);
     const updatedUser = Object.assign({}, user, { last_login_at: now, failed_attempts: 0, locked_until: '' });
-    const session = AuthService.issueSession_(updatedUser, ipHash, (payload && payload.userAgent) || '');
-    AuditNotificationService.log(updatedUser, 'LOGIN_SUCCESS', 'Sessions', session.sessionId, 'User signed in', null, ipHash);
+
+    // Coalesce login writes into a single ScriptLock acquisition and avoid blowing away other users' session caches
+    const session = SheetRepository.withLock(function () {
+      SheetRepository.updateRowByKey('Users', 'user_id', user.user_id, {
+        failed_attempts: 0,
+        locked_until: '',
+        last_login_at: now,
+        updated_at: now
+      }, { skipAuthBump: true });
+      const issued = AuthService.issueSession_(updatedUser, ipHash, (payload && payload.userAgent) || '');
+      AuditNotificationService.log(updatedUser, 'LOGIN_SUCCESS', 'Sessions', issued.sessionId, 'User signed in', null, ipHash);
+      return issued;
+    });
+
+    Security.warmSessionAuthCache_(session.rawToken, session.record, updatedUser, session.ttlMs);
     return { token: session.rawToken, user: AuthService.sanitizeUser_(updatedUser, collegeName, teacherId) };
   },
 
@@ -223,7 +232,7 @@ const AuthService = {
     const now = Date.now();
     const ttlMinutes = Security.getSettingNumber_('session_ttl_minutes', CONFIG.SESSION_ABSOLUTE_TTL_MS / 60000);
     const ttlMs = Math.max(15, ttlMinutes) * 60 * 1000;
-    SheetRepository.appendRow('Sessions', {
+    const record = {
       session_id: sessionId,
       token_hash: Security.sha256Hex(rawToken),
       user_id: user.user_id,
@@ -235,8 +244,9 @@ const AuthService = {
       last_activity_at: new Date(now).toISOString(),
       expires_at: new Date(now + ttlMs).toISOString(),
       revoked: 'FALSE'
-    });
-    return { sessionId: sessionId, rawToken: rawToken };
+    };
+    SheetRepository.appendRow('Sessions', record, { skipAuthBump: true });
+    return { sessionId: sessionId, rawToken: rawToken, record: record, ttlMs: ttlMs };
   },
 
   resolveCollegeName_: function (collegeId) {

@@ -136,6 +136,7 @@ const UsersService = {
       throw new Error('VALIDATION: Username, full name, and password (min 8 chars) are required.');
     }
 
+    SheetRepository.prefetch(['Settings', 'Colleges', 'Users']);
     let collegeId = '';
     if (targetRole === 'COLLEGE_CONTROLLER' || targetRole === 'TEACHER') {
       collegeId = Security.enforceCollegeScope(auth.user, payload && payload.college_id);
@@ -153,11 +154,12 @@ const UsersService = {
     const userId = 'USR-' + Utilities.getUuid().slice(0, 12);
     const enforceTeacherReset = this.getSetting_('enforce_teacher_first_login_reset', 'true') !== 'false';
     const mustChange = (targetRole === 'TEACHER' && enforceTeacherReset) || Boolean(payload && payload.must_change_password === true);
+    const passwordHash = Security.hashPassword(password);
 
     const record = {
       user_id: userId,
       username: username,
-      password_hash: Security.hashPassword(password),
+      password_hash: passwordHash,
       full_name: fullName,
       email: String((payload && payload.email) || '').trim(),
       phone: String((payload && payload.phone) || '').trim(),
@@ -172,35 +174,36 @@ const UsersService = {
       created_at: now,
       updated_at: now
     };
-    SheetRepository.appendRow('Users', record);
 
-    if (targetRole === 'TEACHER') {
-      const teacherId = 'TCH-' + Utilities.getUuid().slice(0, 10);
-      SheetRepository.appendRow('Teachers', {
-        teacher_id: teacherId,
-        user_id: userId,
-        college_id: collegeId,
-        employee_code: String((payload && payload.employee_code) || '').trim(),
-        cnic_last4: '',
-        designation: String((payload && payload.designation) || 'Lecturer').trim(),
-        department: String((payload && payload.department) || '').trim(),
-        phone: String((payload && payload.phone) || '').trim(),
-        qualification: String((payload && payload.qualification) || '').trim(),
-        is_active: 'TRUE',
-        created_at: now,
-        updated_at: now
-      });
-      AuditNotificationService.writeNotification({
-        recipient_user_id: userId,
-        college_id: collegeId,
-        title: 'Welcome: Teacher Account Created',
-        message: 'Your Teacher account (' + username + ') has been created. Sign in' + (mustChange ? ' and change your temporary password.' : ' to access your assigned subjects.'),
-        category: 'SYSTEM',
-        reference_id: teacherId
-      });
-    }
-
-    AuditNotificationService.log(auth.user, 'USER_CREATED', 'Users', userId, 'Created ' + targetRole + ' account ' + username, { college_id: collegeId }, ipHash);
+    SheetRepository.withLock(function () {
+      SheetRepository.appendRow('Users', record, { skipAuthBump: true });
+      if (targetRole === 'TEACHER') {
+        const teacherId = 'TCH-' + Utilities.getUuid().slice(0, 10);
+        SheetRepository.appendRow('Teachers', {
+          teacher_id: teacherId,
+          user_id: userId,
+          college_id: collegeId,
+          employee_code: String((payload && payload.employee_code) || '').trim(),
+          cnic_last4: '',
+          designation: String((payload && payload.designation) || 'Lecturer').trim(),
+          department: String((payload && payload.department) || '').trim(),
+          phone: String((payload && payload.phone) || '').trim(),
+          qualification: String((payload && payload.qualification) || '').trim(),
+          is_active: 'TRUE',
+          created_at: now,
+          updated_at: now
+        });
+        AuditNotificationService.writeNotification({
+          recipient_user_id: userId,
+          college_id: collegeId,
+          title: 'Welcome: Teacher Account Created',
+          message: 'Your Teacher account (' + username + ') has been created. Sign in' + (mustChange ? ' and change your temporary password.' : ' to access your assigned subjects.'),
+          category: 'SYSTEM',
+          reference_id: teacherId
+        });
+      }
+      AuditNotificationService.log(auth.user, 'USER_CREATED', 'Users', userId, 'Created ' + targetRole + ' account ' + username, { college_id: collegeId }, ipHash);
+    });
     return { user_id: userId, username: username, role: targetRole, college_id: collegeId || null };
   },
 

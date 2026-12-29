@@ -400,7 +400,7 @@ const SheetRepository = {
     }
   },
 
-  invalidateCache: function (sheetName) {
+  invalidateCache: function (sheetName, options) {
     if (!sheetName) return;
     delete this._execCache[sheetName];
     const newVer = this._newVersionToken_();
@@ -413,7 +413,7 @@ const SheetRepository = {
         // Ignore CacheService unavailability
       }
     }
-    if (sheetName === 'Sessions' || sheetName === 'Users') {
+    if ((sheetName === 'Sessions' || sheetName === 'Users') && !(options && options.skipAuthBump)) {
       this.bumpAuthCacheVersion();
     }
   },
@@ -645,12 +645,12 @@ const SheetRepository = {
     return this._cloneRows_(this._execCache[sheetName] || []);
   },
 
-  appendRow: function (sheetName, record) {
-    this.appendRows(sheetName, [record]);
+  appendRow: function (sheetName, record, options) {
+    this.appendRows(sheetName, [record], options);
     return record;
   },
 
-  appendRows: function (sheetName, records) {
+  appendRows: function (sheetName, records, options) {
     if (!Array.isArray(records) || records.length === 0) return [];
     const self = this;
     return this.withLock(function () {
@@ -666,19 +666,19 @@ const SheetRepository = {
       const range = sheet.getRange(startRow, 1, rowsToWrite.length, headers.length);
       range.setNumberFormat('@');
       range.setValues(rowsToWrite);
-      self.invalidateCache(sheetName);
+      self.invalidateCache(sheetName, options);
       return records;
     });
   },
 
-  updateRowByKey: function (sheetName, keyColumn, keyValue, updates) {
+  updateRowByKey: function (sheetName, keyColumn, keyValue, updates, options) {
     const map = {};
     map[String(keyValue)] = updates;
-    const res = this.batchUpsertByKey(sheetName, keyColumn, map, []);
+    const res = this.batchUpsertByKey(sheetName, keyColumn, map, [], options);
     return res.updated > 0;
   },
 
-  batchUpsertByKey: function (sheetName, keyColumn, updatesByKey, newRecords) {
+  batchUpsertByKey: function (sheetName, keyColumn, updatesByKey, newRecords, options) {
     const self = this;
     const hasUpdates = updatesByKey && Object.keys(updatesByKey).length > 0;
     const hasInserts = Array.isArray(newRecords) && newRecords.length > 0;
@@ -695,7 +695,7 @@ const SheetRepository = {
       let updatedCount = 0;
       if (hasUpdates) {
         const values = sheet.getDataRange().getValues();
-        let dirty = false;
+        const changedRowIndices = [];
         for (let i = 1; i < values.length; i++) {
           const key = String(values[i][keyIdx]);
           const patch = updatesByKey[key];
@@ -709,10 +709,23 @@ const SheetRepository = {
               }
             }
             updatedCount += 1;
-            dirty = true;
+            changedRowIndices.push(i);
           }
         }
-        if (dirty && values.length > 1) {
+        // Fast path: write only the modified row(s) instead of rewriting the entire sheet
+        if (changedRowIndices.length === 1) {
+          const idx = changedRowIndices[0];
+          const singleRange = sheet.getRange(idx + 1, 1, 1, headers.length);
+          singleRange.setNumberFormat('@');
+          singleRange.setValues([values[idx]]);
+        } else if (changedRowIndices.length > 1 && changedRowIndices.length <= 5) {
+          for (let r = 0; r < changedRowIndices.length; r++) {
+            const idx = changedRowIndices[r];
+            const rowRange = sheet.getRange(idx + 1, 1, 1, headers.length);
+            rowRange.setNumberFormat('@');
+            rowRange.setValues([values[idx]]);
+          }
+        } else if (changedRowIndices.length > 5 && values.length > 1) {
           const updateRange = sheet.getRange(2, 1, values.length - 1, headers.length);
           updateRange.setNumberFormat('@');
           updateRange.setValues(values.slice(1));
@@ -733,7 +746,7 @@ const SheetRepository = {
         insertedCount = rowsToWrite.length;
       }
 
-      self.invalidateCache(sheetName);
+      self.invalidateCache(sheetName, options);
       return { updated: updatedCount, inserted: insertedCount };
     });
   },
