@@ -116,6 +116,7 @@ function mapErrorStatus(message: string): number {
   if (message.startsWith('FORBIDDEN:')) return 403;
   if (message.startsWith('NOT_FOUND:')) return 404;
   if (message.startsWith('LOCKED:')) return 423;
+  if (message.startsWith('RATE_LIMITED:')) return 429;
   if (message.startsWith('VALIDATION:')) return 400;
   if (message.startsWith('GAS_GATEWAY_ERROR:')) return 502;
   return 500;
@@ -252,9 +253,20 @@ export async function createApp(options: { attachFrontend?: boolean } = {}) {
   });
 
   app.get('/api/public/results/lookup', async (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
     const ipHash = hashIpAddress(req);
+    const collegeId = req.query.college_id ? String(req.query.college_id).trim() : '';
     if (!checkRateLimit(`public-result:${ipHash}`, 30, 5 * 60 * 1000)) {
       res.status(429).json({ ok: false, error: 'Too many result lookup requests. Please wait a few minutes.' });
+      return;
+    }
+    const failBucketKey = `public-result-code-fail:${ipHash}:${collegeId || 'none'}`;
+    const existingFail = rateBucket.get(failBucketKey);
+    if (existingFail && Date.now() <= existingFail.resetAt && existingFail.count >= 10) {
+      res.status(429).json({
+        ok: false,
+        error: 'Too many invalid access code attempts. Please wait 10 minutes and try again.',
+      });
       return;
     }
     try {
@@ -262,19 +274,24 @@ export async function createApp(options: { attachFrontend?: boolean } = {}) {
         'public.results.lookup',
         {
           exam_id: req.query.exam_id ? String(req.query.exam_id) : '',
-          college_id: req.query.college_id ? String(req.query.college_id) : '',
+          college_id: collegeId,
           roll_no: req.query.roll_no ? String(req.query.roll_no) : '',
           registration_no: req.query.registration_no ? String(req.query.registration_no) : '',
           year_level: req.query.year_level ? String(req.query.year_level) : '',
           class_id: req.query.class_id ? String(req.query.class_id) : '',
           student_id: req.query.student_id ? String(req.query.student_id) : '',
+          access_code: req.query.access_code ? String(req.query.access_code) : '',
         },
         null,
         ipHash
       );
+      rateBucket.delete(failBucketKey);
       res.json({ ok: true, data });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Result lookup failed';
+      if (msg.includes('Invalid College Result Access Code')) {
+        checkRateLimit(failBucketKey, 10, 10 * 60 * 1000);
+      }
       res.status(mapErrorStatus(msg)).json({ ok: false, error: msg });
     }
   });
@@ -1380,6 +1397,39 @@ export async function createApp(options: { attachFrontend?: boolean } = {}) {
       res.json({ ok: true, data });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to save college branding';
+      res.status(mapErrorStatus(msg)).json({ ok: false, error: msg });
+    }
+  });
+
+  app.get('/api/controller/result-access-code', authenticateRequest(), controllerRoles, controllerCollegeGuard, async (req: AuthedRequest, res: Response) => {
+    try {
+      const data = await dispatchAction(
+        'controller.resultAccessCode.get',
+        { college_id: req.query.college_id ? String(req.query.college_id) : '' },
+        extractBearerToken(req),
+        hashIpAddress(req)
+      );
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ ok: true, data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to load result access code';
+      res.status(mapErrorStatus(msg)).json({ ok: false, error: msg });
+    }
+  });
+
+  app.put('/api/controller/result-access-code', authenticateRequest(), controllerRoles, controllerCollegeGuard, async (req: AuthedRequest, res: Response) => {
+    try {
+      const data = await dispatchAction(
+        'controller.resultAccessCode.save',
+        req.body || {},
+        extractBearerToken(req),
+        hashIpAddress(req)
+      );
+      publicMetaCache = null;
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ ok: true, data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to save result access code';
       res.status(mapErrorStatus(msg)).json({ ok: false, error: msg });
     }
   });

@@ -333,6 +333,12 @@ function doPost(e) {
       case 'controller.branding.save':
         result = ControllerService.saveBranding(token, payload, ipHash);
         break;
+      case 'controller.resultAccessCode.get':
+        result = ControllerService.getResultAccessCode(token, payload);
+        break;
+      case 'controller.resultAccessCode.save':
+        result = ControllerService.saveResultAccessCode(token, payload, ipHash);
+        break;
       case 'system.gasStatus': {
         Security.requireSession(token, ['SYSTEM_ADMIN']);
         const props = PropertiesService.getScriptProperties();

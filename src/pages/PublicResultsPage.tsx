@@ -5,13 +5,19 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  Eye,
+  EyeOff,
   FileSpreadsheet,
+  KeyRound,
+  Loader2,
   Printer,
   Search,
   Share2,
+  ShieldAlert,
   ShieldCheck,
 } from 'lucide-react';
 import { apiClient } from '../services/apiClient';
+import { ButtonProgressFill } from '../components/common/ActionProgressBar';
 import {
   computeDivisionLabel,
   computeSubjectGrade,
@@ -125,27 +131,33 @@ export function PublicResultsPage({ onBackToLogin }: PublicResultsPageProps) {
   const [classId, setClassId] = useState('');
   const [rollNo, setRollNo] = useState('');
   const [registrationNo, setRegistrationNo] = useState('');
+  const [accessCode, setAccessCode] = useState('');
+  const [showAccessCode, setShowAccessCode] = useState(false);
   const [searching, setSearching] = useState(false);
+  const [searchProgress, setSearchProgress] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [result, setResult] = useState<PublicStudentResultLookupResponse | null>(null);
   const [candidateMatches, setCandidateMatches] = useState<PublicResultCandidateMatch[]>([]);
   const [downloadingPdf, setDownloadingPdf] = useState(false);
   const [downloadingCert, setDownloadingCert] = useState(false);
   const [downloadingXlsx, setDownloadingXlsx] = useState(false);
   const [copiedSummary, setCopiedSummary] = useState(false);
-  const autoLookedUpRef = useRef(false);
+  const accessCodeInputRef = useRef<HTMLInputElement>(null);
 
   const runLookup = useCallback(
     async (opts: {
       eId: string;
       cId: string;
       rNo: string;
+      code: string;
       regNo?: string;
       year?: '' | '1' | '2';
       clsId?: string;
       studentId?: string;
     }) => {
       setError(null);
+      setNotice(null);
       setResult(null);
       setCandidateMatches([]);
       setCopiedSummary(false);
@@ -153,25 +165,43 @@ export function PublicResultsPage({ onBackToLogin }: PublicResultsPageProps) {
         setError('Please select an examination, college, and enter a Roll Number.');
         return;
       }
+      if (!opts.code.trim()) {
+        setError('Please enter the mandatory College Result Access Code provided by your College Controller.');
+        accessCodeInputRef.current?.focus();
+        return;
+      }
       setSearching(true);
+      setSearchProgress(16);
+      const timer = window.setInterval(() => {
+        setSearchProgress((prev) => {
+          if (prev >= 92) return prev;
+          if (prev < 48) return prev + 12;
+          if (prev < 74) return prev + 6;
+          return prev + 2;
+        });
+      }, 170);
       try {
         const data = await apiClient.lookupPublicStudentResult({
           exam_id: opts.eId,
           college_id: opts.cId,
           roll_no: opts.rNo.trim(),
+          access_code: opts.code.trim().toUpperCase(),
           registration_no: opts.regNo?.trim() || undefined,
           year_level: opts.year || undefined,
           class_id: opts.clsId || undefined,
           student_id: opts.studentId || undefined,
         });
+        setSearchProgress(100);
         if ('multiple_matches' in data && data.multiple_matches) {
           setCandidateMatches(data.matches);
         } else {
           setResult(data as PublicStudentResultLookupResponse);
         }
       } catch (err) {
+        setSearchProgress(0);
         setError(err instanceof Error ? err.message : 'No matching verified result was found.');
       } finally {
+        window.clearInterval(timer);
         setSearching(false);
       }
     },
@@ -205,21 +235,11 @@ export function PublicResultsPage({ onBackToLogin }: PublicResultsPageProps) {
         if (qrParams.classId) setClassId(qrParams.classId);
         if (qrParams.roll) setRollNo(qrParams.roll);
 
-        if (
-          !autoLookedUpRef.current &&
-          matchedExam &&
-          matchedCollege &&
-          qrParams.roll &&
-          qrParams.roll.trim()
-        ) {
-          autoLookedUpRef.current = true;
-          void runLookup({
-            eId: matchedExam.exam_id,
-            cId: matchedCollege.college_id,
-            rNo: qrParams.roll.trim(),
-            year: qrParams.year,
-            clsId: qrParams.classId,
-          });
+        if (matchedExam && matchedCollege && qrParams.roll && qrParams.roll.trim()) {
+          setNotice(
+            'Enter the College Result Access Code shared by your College Controller to unlock and view this DMC.'
+          );
+          window.setTimeout(() => accessCodeInputRef.current?.focus(), 120);
         }
       })
       .catch((err) => {
@@ -233,7 +253,7 @@ export function PublicResultsPage({ onBackToLogin }: PublicResultsPageProps) {
     return () => {
       active = false;
     };
-  }, [runLookup]);
+  }, []);
 
   useEffect(() => {
     if (!result) return;
@@ -259,12 +279,18 @@ export function PublicResultsPage({ onBackToLogin }: PublicResultsPageProps) {
     return all.filter((cl) => String(cl.year_level) === yearLevel);
   }, [meta?.classes, yearLevel]);
 
+  const selectedCollegeMeta = useMemo(
+    () => meta?.colleges.find((c) => c.college_id === collegeId) || null,
+    [meta?.colleges, collegeId]
+  );
+
   const handleLookup = async (e: FormEvent) => {
     e.preventDefault();
     await runLookup({
       eId: examId,
       cId: collegeId,
       rNo: rollNo,
+      code: accessCode,
       regNo: registrationNo,
       year: yearLevel,
       clsId: classId,
@@ -386,9 +412,25 @@ export function PublicResultsPage({ onBackToLogin }: PublicResultsPageProps) {
               Check Official Examination Result
             </h1>
             <p className="mt-1 text-sm text-slate-600 max-w-2xl">
-              Select your examination, college, and optionally Year (Part-I / Part-II) or Class, then enter your Roll Number to view your verified Detailed Marks Certificate. If the same Roll Number exists in both parts, you will be prompted to pick the exact student.
+              Select your examination and college, enter your Roll Number, and enter the mandatory <strong>College Result Access Code</strong> issued by your College Controller to protect student privacy and view your verified Detailed Marks Certificate.
             </p>
           </div>
+
+          {selectedCollegeMeta && selectedCollegeMeta.result_access_code_configured === false ? (
+            <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs sm:text-sm text-amber-900 flex items-start gap-2.5">
+              <ShieldAlert className="h-4 w-4 text-amber-700 shrink-0 mt-0.5" aria-hidden="true" />
+              <span>
+                Online result viewing is currently locked for <strong>{selectedCollegeMeta.college_name}</strong> until the College Controller sets and shares the College Result Access Code.
+              </span>
+            </div>
+          ) : null}
+
+          {notice ? (
+            <div className="rounded-lg border border-sky-200 bg-sky-50 px-4 py-2.5 text-xs sm:text-sm text-sky-900 flex items-start gap-2">
+              <KeyRound className="h-4 w-4 text-sky-700 shrink-0 mt-0.5" aria-hidden="true" />
+              <span>{notice}</span>
+            </div>
+          ) : null}
 
           <form onSubmit={handleLookup} className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 items-end">
             <div className="lg:col-span-2">
@@ -518,15 +560,86 @@ export function PublicResultsPage({ onBackToLogin }: PublicResultsPageProps) {
               />
             </div>
 
-            <div className={meta?.classes && meta.classes.length > 0 ? 'md:col-span-2 lg:col-span-4' : 'md:col-span-2'}>
-              <button
-                type="submit"
-                disabled={searching || loadingMeta || !examId || !collegeId}
-                className="w-full min-h-[42px] inline-flex items-center justify-center gap-2 rounded-lg bg-[#0F294A] px-5 text-sm font-semibold text-white hover:bg-[#1a3d6b] disabled:opacity-50 transition-colors"
-              >
-                <Search className="h-4 w-4" aria-hidden="true" />
-                {searching ? 'Checking Verified Records...' : 'Search Result'}
-              </button>
+            <div className="md:col-span-2 lg:col-span-2">
+              <label htmlFor="pub-access-code" className="block text-xs font-medium text-slate-700 mb-1.5">
+                College Result Access Code <span className="text-red-600">*</span>
+              </label>
+              <div className="relative">
+                <KeyRound
+                  className="h-4 w-4 text-slate-400 pointer-events-none absolute left-3 top-1/2 -translate-y-1/2"
+                  aria-hidden="true"
+                />
+                <input
+                  ref={accessCodeInputRef}
+                  id="pub-access-code"
+                  type={showAccessCode ? 'text' : 'password'}
+                  required
+                  autoComplete="off"
+                  value={accessCode}
+                  onChange={(e) =>
+                    setAccessCode(e.target.value.toUpperCase().replace(/[^A-Z0-9-]/g, ''))
+                  }
+                  placeholder="Enter code given by College Controller"
+                  maxLength={24}
+                  className="w-full min-h-[42px] rounded-lg border border-slate-300 bg-white pl-9 pr-11 text-sm font-mono font-semibold tracking-wider text-slate-900 uppercase focus:outline-none focus:ring-2 focus:ring-[#0F294A]"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowAccessCode((v) => !v)}
+                  aria-label={showAccessCode ? 'Hide access code' : 'Show access code'}
+                  className="absolute right-1 top-1/2 -translate-y-1/2 h-9 w-9 inline-flex items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+                >
+                  {showAccessCode ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
+              </div>
+              <p className="mt-1 text-[11px] text-slate-500">
+                Mandatory verification code issued by your college to protect student DMCs.
+              </p>
+            </div>
+
+            <div className="md:col-span-2 lg:col-span-2 self-end">
+              {searching ? (
+                <div
+                  role="progressbar"
+                  aria-label="Searching verified result"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={searchProgress}
+                  className="relative w-full min-h-[44px] rounded-lg bg-[#091b33] overflow-hidden border border-[#0F294A] flex items-center justify-between px-4 select-none shadow-inner"
+                >
+                  <div
+                    className="absolute inset-y-0 left-0 bg-gradient-to-r from-[#0F294A] via-[#1a3d6b] to-[#15803D] transition-all duration-200 ease-out"
+                    style={{ width: `${searchProgress}%` }}
+                  />
+                  <div
+                    aria-hidden="true"
+                    className="hed-progress-shimmer pointer-events-none absolute inset-y-0 w-1/3 bg-gradient-to-r from-transparent via-white/25 to-transparent"
+                  />
+                  <span className="relative z-10 inline-flex items-center gap-2 text-sm font-semibold text-white">
+                    <Loader2 className="h-4 w-4 animate-spin shrink-0" aria-hidden="true" />
+                    <span>
+                      {searchProgress >= 65
+                        ? 'Loading Verified DMC...'
+                        : 'Verifying College Code...'}
+                    </span>
+                  </span>
+                  <span className="relative z-10 text-xs font-mono font-semibold tabular-nums text-white/95">
+                    {searchProgress}%
+                  </span>
+                </div>
+              ) : (
+                <button
+                  type="submit"
+                  disabled={loadingMeta || !examId || !collegeId}
+                  className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 rounded-lg bg-[#0F294A] px-5 text-sm font-semibold text-white hover:bg-[#1a3d6b] disabled:opacity-50 transition-colors"
+                >
+                  <Search className="h-4 w-4" aria-hidden="true" />
+                  Search Result
+                </button>
+              )}
+              <p className="mt-1 text-[11px] text-transparent select-none hidden lg:block" aria-hidden="true">
+                spacer
+              </p>
             </div>
           </form>
 
@@ -572,6 +685,7 @@ export function PublicResultsPage({ onBackToLogin }: PublicResultsPageProps) {
                       eId: examId,
                       cId: collegeId,
                       rNo: m.roll_no,
+                      code: accessCode,
                       year: String(m.year_level) as '1' | '2',
                       clsId: m.class_id,
                       studentId: m.student_id,
@@ -628,30 +742,50 @@ export function PublicResultsPage({ onBackToLogin }: PublicResultsPageProps) {
                     type="button"
                     disabled={downloadingPdf}
                     onClick={() => void handleDownloadDmc()}
-                    className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg bg-[#15803D] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#166534] disabled:opacity-60 transition-colors whitespace-nowrap"
+                    className="relative overflow-hidden min-h-[38px] inline-flex items-center gap-1.5 rounded-lg bg-[#15803D] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#166534] disabled:opacity-75 transition-colors whitespace-nowrap"
                   >
-                    <Printer className="h-3.5 w-3.5" aria-hidden="true" />
-                    {downloadingPdf ? 'Preparing...' : 'DMC PDF'}
+                    {downloadingPdf ? <ButtonProgressFill tone="green" /> : null}
+                    <span className="relative z-10 inline-flex items-center gap-1.5">
+                      {downloadingPdf ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                      ) : (
+                        <Printer className="h-3.5 w-3.5" aria-hidden="true" />
+                      )}
+                      {downloadingPdf ? 'Preparing PDF...' : 'DMC PDF'}
+                    </span>
                   </button>
                   {result.summary.overall_status === 'PASS' ? (
                     <button
                       type="button"
                       disabled={downloadingCert}
                       onClick={() => void handleDownloadCertificate()}
-                      className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-60 transition-colors whitespace-nowrap"
+                      className="relative overflow-hidden min-h-[38px] inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-75 transition-colors whitespace-nowrap"
                     >
-                      <Award className="h-3.5 w-3.5" aria-hidden="true" />
-                      {downloadingCert ? 'Preparing...' : 'Merit Certificate PDF'}
+                      {downloadingCert ? <ButtonProgressFill tone="navy" /> : null}
+                      <span className="relative z-10 inline-flex items-center gap-1.5">
+                        {downloadingCert ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <Award className="h-3.5 w-3.5" aria-hidden="true" />
+                        )}
+                        {downloadingCert ? 'Preparing...' : 'Merit Certificate PDF'}
+                      </span>
                     </button>
                   ) : null}
                   <button
                     type="button"
                     disabled={downloadingXlsx}
                     onClick={() => void handleDownloadExcel()}
-                    className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg border border-white/30 bg-white/10 px-3 py-2 text-xs font-semibold text-white hover:bg-white/20 disabled:opacity-60 transition-colors whitespace-nowrap"
+                    className="relative overflow-hidden min-h-[38px] inline-flex items-center gap-1.5 rounded-lg border border-white/30 bg-white/10 px-3 py-2 text-xs font-semibold text-white hover:bg-white/20 disabled:opacity-75 transition-colors whitespace-nowrap"
                   >
-                    <FileSpreadsheet className="h-3.5 w-3.5" aria-hidden="true" />
-                    {downloadingXlsx ? 'Exporting...' : 'Excel Sheet'}
+                    <span className="relative z-10 inline-flex items-center gap-1.5">
+                      {downloadingXlsx ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                      ) : (
+                        <FileSpreadsheet className="h-3.5 w-3.5" aria-hidden="true" />
+                      )}
+                      {downloadingXlsx ? 'Exporting...' : 'Excel Sheet'}
+                    </span>
                   </button>
                   <button
                     type="button"

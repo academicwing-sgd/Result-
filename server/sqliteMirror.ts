@@ -932,6 +932,42 @@ function readCollegeBranding(db: DatabaseSync, collegeId: string) {
   };
 }
 
+function normalizeResultAccessCode(raw: unknown): string {
+  return String(raw ?? '').trim().toUpperCase();
+}
+
+function validateResultAccessCode(raw: unknown): string {
+  const code = normalizeResultAccessCode(raw);
+  if (!code) {
+    throw new Error('VALIDATION: Result Access Code is required (4 to 24 letters, digits, or hyphens).');
+  }
+  if (!/^[A-Z0-9-]{4,24}$/.test(code)) {
+    throw new Error('VALIDATION: Result Access Code must be 4 to 24 characters using letters, numbers, or hyphens only.');
+  }
+  return code;
+}
+
+function readCollegeResultAccessCode(db: DatabaseSync, collegeId: string) {
+  const key = `college_result_access_code_${collegeId}`;
+  const row = db
+    .prepare('SELECT setting_value, updated_at FROM Settings WHERE setting_key = ?')
+    .get(key) as { setting_value?: string; updated_at?: string } | undefined;
+  const code = normalizeResultAccessCode(row?.setting_value || '');
+  return {
+    college_id: collegeId,
+    access_code: code,
+    is_configured: Boolean(code),
+    updated_at: row?.updated_at || null,
+  };
+}
+
+function timingSafeCodeEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(normalizeResultAccessCode(a), 'utf8');
+  const bufB = Buffer.from(normalizeResultAccessCode(b), 'utf8');
+  if (bufA.length === 0 || bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
 function writeNotification(
   db: DatabaseSync,
   params: {
@@ -4753,6 +4789,50 @@ export function handleLocalSqliteAction(
       return readCollegeBranding(db, collegeId);
     }
 
+    case 'controller.resultAccessCode.get': {
+      const auth = requireSession(db, token, ['COLLEGE_CONTROLLER', 'SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON']);
+      const collegeId = enforceCollegeScope(
+        auth.sanitized,
+        payload.college_id ? String(payload.college_id) : null
+      );
+      if (!collegeId) {
+        throw new Error('VALIDATION: College ID is required.');
+      }
+      return readCollegeResultAccessCode(db, collegeId);
+    }
+
+    case 'controller.resultAccessCode.save': {
+      const auth = requireSession(db, token, ['COLLEGE_CONTROLLER', 'SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON']);
+      const collegeId = enforceCollegeScope(
+        auth.sanitized,
+        payload.college_id ? String(payload.college_id) : null
+      );
+      if (!collegeId) {
+        throw new Error('VALIDATION: College ID is required.');
+      }
+      const cleanCode = validateResultAccessCode(payload.access_code);
+      const now = new Date().toISOString();
+      upsertSettingValue(
+        db,
+        `college_result_access_code_${collegeId}`,
+        cleanCode,
+        `Mandatory college access code for online student result/DMC viewing (${collegeId})`,
+        String(auth.sanitized.user_id),
+        now
+      );
+      writeAudit(
+        db,
+        auth.sanitized,
+        'COLLEGE_RESULT_ACCESS_CODE_UPDATED',
+        'Colleges',
+        collegeId,
+        'Updated mandatory college access code for public result and DMC protection',
+        ipHash,
+        { college_id: collegeId }
+      );
+      return readCollegeResultAccessCode(db, collegeId);
+    }
+
     case 'controller.profile': {
       const auth = requireSession(db, token, ['COLLEGE_CONTROLLER', 'SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON']);
       const collegeId = enforceCollegeScope(
@@ -7866,6 +7946,15 @@ export function handleLocalSqliteAction(
         )
         .all() as Array<Record<string, unknown>>;
 
+      const configuredCodeRows = db
+        .prepare("SELECT setting_key, setting_value FROM Settings WHERE setting_key LIKE 'college_result_access_code_%'")
+        .all() as Array<{ setting_key: string; setting_value: string }>;
+      const configuredCollegeIds = new Set(
+        configuredCodeRows
+          .filter((r) => Boolean(normalizeResultAccessCode(r.setting_value)))
+          .map((r) => String(r.setting_key).replace('college_result_access_code_', ''))
+      );
+
       return {
         exams: exams.map((e) => ({
           exam_id: String(e.exam_id),
@@ -7881,6 +7970,7 @@ export function handleLocalSqliteAction(
           college_code: String(c.college_code),
           college_name: String(c.college_name),
           tehsil: String(c.tehsil || 'Sargodha'),
+          result_access_code_configured: configuredCollegeIds.has(String(c.college_id)),
         })),
         classes: classes.map((cl) => ({
           class_id: String(cl.class_id),
@@ -7908,6 +7998,7 @@ export function handleLocalSqliteAction(
       const yearLevel = yearLevelRaw === '1' || yearLevelRaw === '2' ? Number(yearLevelRaw) : null;
       const filterClassId = String(payload.class_id || '').trim();
       const filterStudentId = String(payload.student_id || '').trim();
+      const suppliedAccessCode = normalizeResultAccessCode(payload.access_code);
 
       if (!examId || !collegeId || (!rollNo && !registrationNo && !filterStudentId)) {
         throw new Error('VALIDATION: Examination, College, and Roll Number (or Registration Number) are required.');
@@ -7922,6 +8013,23 @@ export function handleLocalSqliteAction(
         .prepare('SELECT college_id, college_code, college_name, tehsil FROM Colleges WHERE college_id = ? AND is_active = 1')
         .get(collegeId) as Record<string, unknown> | undefined;
       if (!college) throw new Error('NOT_FOUND: Selected college was not found.');
+
+      const codeRecord = readCollegeResultAccessCode(db, collegeId);
+      if (!codeRecord.is_configured) {
+        throw new Error(
+          'FORBIDDEN: Online result viewing is locked for this college until your College Controller sets and shares the College Result Access Code.'
+        );
+      }
+      if (!suppliedAccessCode) {
+        throw new Error(
+          'VALIDATION: College Result Access Code is mandatory to view your result and DMC.'
+        );
+      }
+      if (!timingSafeCodeEqual(suppliedAccessCode, codeRecord.access_code)) {
+        throw new Error(
+          'FORBIDDEN: Invalid College Result Access Code. Please verify the code shared by your College Controller.'
+        );
+      }
 
       const studentConditions = ['st.college_id = ?'];
       const studentParams: Array<string | number> = [collegeId];

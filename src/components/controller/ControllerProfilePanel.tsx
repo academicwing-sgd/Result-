@@ -13,6 +13,7 @@ import {
 import { apiClient } from '../../services/apiClient';
 import type { CollegeProfileResponse } from '../../types/domain';
 import { CollegeBrandingCard } from './CollegeBrandingCard';
+import { CollegeResultAccessCodeCard } from './CollegeResultAccessCodeCard';
 
 interface ControllerProfilePanelProps {
   onNavigate: (navId: string) => void;
@@ -278,6 +279,12 @@ export function ControllerProfilePanel({ onNavigate }: ControllerProfilePanelPro
           </div>
         </div>
       </section>
+
+      {/* Mandatory College Result Access Code for Public DMC Privacy */}
+      <CollegeResultAccessCodeCard
+        collegeId={college.college_id}
+        collegeName={college.college_name}
+      />
 
       {/* DMC Official Logo & Electronic Signatures */}
       <CollegeBrandingCard collegeId={college.college_id} collegeName={college.college_name} />

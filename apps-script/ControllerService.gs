@@ -1599,5 +1599,92 @@ const ControllerService = {
       ipHash
     );
     return summary;
+  },
+
+  upsertSetting_: function (key, value, description, userId, now) {
+    const existing = SheetRepository.readAll('Settings').find(function (s) {
+      return String(s.setting_key) === key;
+    });
+    if (existing) {
+      SheetRepository.updateRowByKey('Settings', 'setting_key', key, {
+        setting_value: value,
+        updated_by: userId,
+        updated_at: now
+      });
+    } else {
+      SheetRepository.appendRow('Settings', {
+        setting_key: key,
+        setting_value: value,
+        value_type: 'STRING',
+        description: description,
+        updated_by: userId,
+        updated_at: now
+      });
+    }
+  },
+
+  readResultAccessCodeForCollege_: function (collegeId) {
+    const cid = String(collegeId || '').trim();
+    if (!cid) {
+      return {
+        college_id: '',
+        access_code: '',
+        is_configured: false,
+        updated_at: null
+      };
+    }
+    const key = 'college_result_access_code_' + cid;
+    const found = SheetRepository.readAll('Settings').find(function (r) {
+      return String(r.setting_key || '') === key;
+    });
+    const code = found ? String(found.setting_value || '').trim().toUpperCase() : '';
+    return {
+      college_id: cid,
+      access_code: code,
+      is_configured: Boolean(code),
+      updated_at: found && found.updated_at ? String(found.updated_at) : null
+    };
+  },
+
+  getResultAccessCode: function (token, payload) {
+    const auth = Security.requireSession(token, ['COLLEGE_CONTROLLER', 'SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON']);
+    const collegeId = Security.enforceCollegeScope(auth.user, payload && payload.college_id);
+    if (!collegeId) throw new Error('VALIDATION: College ID is required.');
+    return this.readResultAccessCodeForCollege_(collegeId);
+  },
+
+  saveResultAccessCode: function (token, payload, ipHash) {
+    const auth = Security.requireSession(token, ['COLLEGE_CONTROLLER', 'SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON']);
+    const p = payload || {};
+    const collegeId = Security.enforceCollegeScope(auth.user, p.college_id);
+    if (!collegeId) throw new Error('VALIDATION: College ID is required.');
+
+    const cleanCode = String(p.access_code || '').trim().toUpperCase();
+    if (!/^[A-Z0-9-]{4,24}$/.test(cleanCode)) {
+      throw new Error('VALIDATION: Result Access Code must be 4 to 24 characters using letters, numbers, or hyphens only.');
+    }
+
+    const now = new Date().toISOString();
+    const self = this;
+    SheetRepository.withLock(function () {
+      self.upsertSetting_(
+        'college_result_access_code_' + collegeId,
+        cleanCode,
+        'Mandatory college access code for online student result/DMC viewing (' + collegeId + ')',
+        String(auth.user.user_id),
+        now
+      );
+    });
+
+    AuditNotificationService.log(
+      auth.user,
+      'COLLEGE_RESULT_ACCESS_CODE_UPDATED',
+      'Colleges',
+      String(collegeId),
+      'Updated mandatory college access code for public result and DMC protection',
+      { college_id: String(collegeId) },
+      ipHash
+    );
+    return this.readResultAccessCodeForCollege_(collegeId);
   }
 };

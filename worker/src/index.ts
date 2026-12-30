@@ -45,6 +45,8 @@ const STATIC_ROUTE_ACTION_MAP: Record<string, string> = {
   'GET /api/controller/profile': 'controller.profile',
   'GET /api/controller/branding': 'controller.branding.get',
   'PUT /api/controller/branding': 'controller.branding.save',
+  'GET /api/controller/result-access-code': 'controller.resultAccessCode.get',
+  'PUT /api/controller/result-access-code': 'controller.resultAccessCode.save',
   'GET /api/public/results/branding': 'public.results.branding',
   'GET /api/controller/teachers': 'controller.teachers.list',
   'GET /api/controller/assignments': 'controller.assignments.list',
@@ -354,22 +356,6 @@ export default {
         cacheKey = new Request(`${url.origin}/__edge-cache/public-results-meta`, { method: 'GET' });
         cacheTtlSeconds = 180;
         cacheSwrSeconds = 600;
-      } else if (action === 'public.results.lookup') {
-        const exam = String(bodyPayload.exam_id || '').trim();
-        const college = String(bodyPayload.college_id || '').trim();
-        const roll = String(bodyPayload.roll_no || '').trim().toLowerCase();
-        const reg = String(bodyPayload.registration_no || '').trim().toLowerCase();
-        const year = String(bodyPayload.year_level || '').trim();
-        const cls = String(bodyPayload.class_id || '').trim();
-        const sid = String(bodyPayload.student_id || '').trim();
-        if (exam && college && (roll || reg || sid)) {
-          const qp = new URLSearchParams({ exam, college, roll, reg, year, cls, sid });
-          cacheKey = new Request(`${url.origin}/__edge-cache/public-result?${qp.toString()}`, {
-            method: 'GET',
-          });
-          cacheTtlSeconds = 90;
-          cacheSwrSeconds = 300;
-        }
       } else if (action === 'public.results.branding') {
         const college = String(bodyPayload.college_id || '').trim();
         if (college) {
@@ -484,6 +470,12 @@ export default {
           })
         );
       }
+    }
+
+    if (action === 'controller.resultAccessCode.save' && edgeCache && proxied.ok) {
+      await edgeCache.delete(
+        new Request(`${url.origin}/__edge-cache/public-results-meta`, { method: 'GET' })
+      );
     }
 
     if (action === 'forms.getFile' && proxied.ok) {

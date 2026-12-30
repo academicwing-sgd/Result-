@@ -12,6 +12,7 @@ import type {
   CollegeConsolidationReport,
   CollegeProfileResponse,
   CollegeRecord,
+  CollegeResultAccessCodeResponse,
   CollegeSubmissionRecord,
   ComprehensiveAnalyticsReport,
   ControllerMonitoringRow,
@@ -311,6 +312,10 @@ const MUTATION_INVALIDATION_RULES: Array<{ match: string; invalidate: string[] }
   {
     match: '/api/controller/branding',
     invalidate: ['/api/controller/branding', '/api/public/results/branding'],
+  },
+  {
+    match: '/api/controller/result-access-code',
+    invalidate: ['/api/controller/result-access-code', '/api/public/results/meta'],
   },
   {
     match: '/api/controller/teachers',
@@ -1117,6 +1122,21 @@ export const apiClient = {
     });
   },
 
+  getControllerResultAccessCode(collegeId?: string): Promise<CollegeResultAccessCodeResponse> {
+    const q = collegeId ? `?college_id=${encodeURIComponent(collegeId)}` : '';
+    return requestJson<CollegeResultAccessCodeResponse>(`/api/controller/result-access-code${q}`);
+  },
+
+  saveControllerResultAccessCode(payload: {
+    college_id?: string;
+    access_code: string;
+  }): Promise<CollegeResultAccessCodeResponse> {
+    return requestJson<CollegeResultAccessCodeResponse>('/api/controller/result-access-code', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
   listCollegeTeachers(collegeId?: string): Promise<ControllerTeacherRecord[]> {
     const q = collegeId ? `?college_id=${encodeURIComponent(collegeId)}` : '';
     return requestJson<ControllerTeacherRecord[]>(`/api/controller/teachers${q}`);
@@ -1614,6 +1634,7 @@ export const apiClient = {
     exam_id: string;
     college_id: string;
     roll_no: string;
+    access_code: string;
     registration_no?: string;
     year_level?: '1' | '2' | '';
     class_id?: string;
@@ -1625,6 +1646,7 @@ export const apiClient = {
     const q = new URLSearchParams();
     q.set('exam_id', params.exam_id);
     q.set('college_id', params.college_id);
+    q.set('access_code', params.access_code.trim());
     if (params.roll_no) q.set('roll_no', params.roll_no);
     if (params.registration_no) q.set('registration_no', params.registration_no);
     if (params.year_level) q.set('year_level', params.year_level);

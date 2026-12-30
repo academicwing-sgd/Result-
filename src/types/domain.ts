@@ -1512,6 +1512,7 @@ export interface PublicResultMetaResponse {
     college_code: string;
     college_name: string;
     tehsil: string;
+    result_access_code_configured?: boolean;
   }>;
   classes?: Array<{
     class_id: string;
@@ -1519,6 +1520,13 @@ export interface PublicResultMetaResponse {
     class_name: string;
     year_level: 1 | 2;
   }>;
+}
+
+export interface CollegeResultAccessCodeResponse {
+  college_id: string;
+  access_code: string;
+  is_configured: boolean;
+  updated_at: string | null;
 }
 
 export interface PublicResultCandidateMatch {

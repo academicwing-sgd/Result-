@@ -915,6 +915,17 @@ const ReportService = {
         return String(a.college_name || '').localeCompare(String(b.college_name || ''));
       });
 
+    const configuredCodeMap = {};
+    SheetRepository.readAll('Settings').forEach(function (s) {
+      const k = String(s.setting_key || '');
+      if (k.indexOf('college_result_access_code_') === 0) {
+        const val = String(s.setting_value || '').trim();
+        if (val) {
+          configuredCodeMap[k.slice('college_result_access_code_'.length)] = true;
+        }
+      }
+    });
+
     return {
       exams: allExams.map(function (e) {
         const eid = String(e.exam_id);
@@ -930,11 +941,13 @@ const ReportService = {
         };
       }),
       colleges: colleges.map(function (c) {
+        const cid = String(c.college_id);
         return {
-          college_id: String(c.college_id),
+          college_id: cid,
           college_code: String(c.college_code || ''),
           college_name: String(c.college_name || ''),
-          tehsil: String(c.tehsil || 'Sargodha')
+          tehsil: String(c.tehsil || 'Sargodha'),
+          result_access_code_configured: Boolean(configuredCodeMap[cid])
         };
       })
     };
@@ -962,10 +975,41 @@ const ReportService = {
     const collegeId = String(p.college_id || '').trim();
     const rollNo = String(p.roll_no || '').trim();
     const registrationNo = String(p.registration_no || '').trim();
+    const suppliedCode = String(p.access_code || '').trim().toUpperCase();
 
     if (!examId || !collegeId || (!rollNo && !registrationNo)) {
       throw new Error('VALIDATION: Examination, College, and Roll Number (or Registration Number) are required.');
     }
+
+    const failCache = CacheService.getScriptCache();
+    const failKey = 'PUB_CODE_FAIL_' + String(ipHash || 'anon').slice(0, 20) + '_' + collegeId.slice(0, 20);
+    if (Number(failCache.get(failKey) || '0') >= 10) {
+      throw new Error('RATE_LIMITED: Too many invalid access code attempts. Please wait 10 minutes and try again.');
+    }
+    const settingKey = 'college_result_access_code_' + collegeId;
+    const codeRow = SheetRepository.readAll('Settings').find(function (s) {
+      return String(s.setting_key || '') === settingKey;
+    });
+    const configuredCode = codeRow ? String(codeRow.setting_value || '').trim().toUpperCase() : '';
+    if (!configuredCode) {
+      throw new Error('FORBIDDEN: Online result viewing is locked for this college until your College Controller sets and shares the College Result Access Code.');
+    }
+    if (!suppliedCode) {
+      throw new Error('VALIDATION: College Result Access Code is mandatory to view your result and DMC.');
+    }
+    let diff = suppliedCode.length === configuredCode.length ? 0 : 1;
+    const maxLen = Math.max(suppliedCode.length, configuredCode.length);
+    for (let i = 0; i < maxLen; i++) {
+      const ca = i < suppliedCode.length ? suppliedCode.charCodeAt(i) : 0;
+      const cb = i < configuredCode.length ? configuredCode.charCodeAt(i) : 0;
+      diff |= (ca ^ cb);
+    }
+    if (diff !== 0) {
+      const prevFails = Number(failCache.get(failKey) || '0');
+      failCache.put(failKey, String(prevFails + 1), 600);
+      throw new Error('FORBIDDEN: Invalid College Result Access Code. Please verify the code shared by your College Controller.');
+    }
+    try { failCache.remove(failKey); } catch (e) { /* ignore */ }
 
     const exam = SheetRepository.readAll('Examinations').find(function (e) {
       return String(e.exam_id) === examId && String(e.status || '').toUpperCase() !== 'DRAFT';
