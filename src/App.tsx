@@ -3,6 +3,7 @@ import { AuthProvider, useAuth } from './hooks/useAuth';
 import { AppShell, ROLE_NAV_ITEMS } from './components/layout/AppShell';
 import { OfflineIndicator } from './components/layout/OfflineIndicator';
 import { PanelErrorBoundary, lazyWithRetry } from './components/common/ChunkErrorBoundary';
+import { GlobalRequestProgressBar } from './components/common/ActionProgressBar';
 import { LoginPage } from './pages/LoginPage';
 import { ROLE_HOME_PATHS } from './types/domain';
 
@@ -264,6 +265,7 @@ function PortalRouter() {
 export default function App() {
   return (
     <AuthProvider>
+      <GlobalRequestProgressBar />
       <PortalRouter />
       <OfflineIndicator />
     </AuthProvider>

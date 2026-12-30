@@ -6,15 +6,18 @@ import {
   EyeOff,
   GraduationCap,
   Layers,
+  Loader2,
   Lock,
   Plus,
   Search,
   SlidersHorizontal,
+  Trash2,
   UserPlus,
   Users,
   X,
 } from 'lucide-react';
 import { apiClient } from '../../services/apiClient';
+import { ButtonProgressFill } from '../common/ActionProgressBar';
 import {
   ACADEMIC_SCHEME_EVENT,
   createEmptyAcademicScheme,
@@ -88,6 +91,9 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
   const [assignmentStatusFilter, setAssignmentStatusFilter] = useState<'ALL' | 'ACTIVE' | 'INACTIVE'>('ALL');
   const [assignmentSessionFilter, setAssignmentSessionFilter] = useState('ALL');
   const [togglingAssignmentId, setTogglingAssignmentId] = useState<string | null>(null);
+  const [deleteAssignmentTarget, setDeleteAssignmentTarget] = useState<TeacherAssignmentRecord | null>(null);
+  const [deletingAssignment, setDeletingAssignment] = useState(false);
+  const [deleteAssignmentError, setDeleteAssignmentError] = useState<string | null>(null);
 
   // Per-college offered subjects filter (hides irrelevant subjects on this college's portal only)
   const [offeredSubjectIds, setOfferedSubjectIds] = useState<string[] | null>(() =>
@@ -715,6 +721,36 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
     }
   }
 
+  async function handleConfirmDeleteAssignment() {
+    if (!deleteAssignmentTarget) return;
+    setDeletingAssignment(true);
+    setDeleteAssignmentError(null);
+    setError(null);
+    setFeedback(null);
+    try {
+      const target = deleteAssignmentTarget;
+      const res = await apiClient.deleteTeacherAssignment(target.assignment_id);
+      setAssignments((prev) => prev.filter((item) => item.assignment_id !== target.assignment_id));
+      setDeleteAssignmentTarget(null);
+      const displayClass = classMergeModel.getDisplayName(target.class_id, target.class_name);
+      const secText = target.section_name ? ` · Sec ${target.section_name}` : '';
+      setFeedback(
+        `Permanently deleted ${res.subject_name} (${displayClass}${secText}) from ${res.teacher_name}.`
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to delete assignment.';
+      if (msg.toLowerCase().includes('unknown action') || msg.includes('404') || msg.includes('405')) {
+        setDeleteAssignmentError(
+          'Permanent assignment delete is not yet active on the live Google Sheets server. Redeploy the updated Router.gs and ControllerService.gs, or click Deactivate Instead below.'
+        );
+      } else {
+        setDeleteAssignmentError(msg);
+      }
+    } finally {
+      setDeletingAssignment(false);
+    }
+  }
+
   const kpiCards = [
     {
       label: offeredSubjectIds !== null ? 'Offered Subjects' : 'Active Subjects',
@@ -1203,82 +1239,171 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
                 : 'No subject assignments match your current search or filters.'}
             </div>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-sm">
-                <thead>
-                  <tr className="border-b border-slate-200 text-xs font-semibold text-slate-500 uppercase tracking-wider">
-                    <th className="py-3 pr-4">Subject</th>
-                    <th className="py-3 px-4">Teacher</th>
-                    <th className="py-3 px-4">Class</th>
-                    <th className="py-3 px-4">Session &amp; Section</th>
-                    <th className="py-3 px-4">Status</th>
-                    <th className="py-3 pl-4 text-right">Action</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {filteredAssignments.map((a) => {
-                    const isToggling = togglingAssignmentId === a.assignment_id;
-                    const displayClass = classMergeModel.getDisplayName(a.class_id, a.class_name);
-                    return (
-                      <tr key={a.assignment_id} className="hover:bg-slate-50/70">
-                        <td className="py-3 pr-4">
-                          <p className="font-medium text-slate-900">{a.subject_name}</p>
-                          <p className="text-xs font-mono text-slate-500">{a.subject_code}</p>
-                        </td>
-                        <td className="py-3 px-4">
-                          <p className="font-medium text-slate-900">{a.teacher_name}</p>
-                          <p className="text-xs font-mono text-slate-500">{a.teacher_username}</p>
-                        </td>
-                        <td className="py-3 px-4">
-                          <span
-                            className="text-slate-800"
-                            title={
-                              classMergeModel.enabled && displayClass !== a.class_name
-                                ? `Original record: ${a.class_name}`
-                                : undefined
-                            }
-                          >
-                            {displayClass}
+            <>
+              {/* Mobile Card List (no horizontal clipping of Delete on phones) */}
+              <div className="md:hidden divide-y divide-slate-200 border border-slate-200 rounded-xl overflow-hidden">
+                {filteredAssignments.map((a) => {
+                  const isToggling = togglingAssignmentId === a.assignment_id;
+                  const displayClass = classMergeModel.getDisplayName(a.class_id, a.class_name);
+                  return (
+                    <div key={a.assignment_id} className="p-3.5 space-y-2.5 bg-white">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="text-sm font-semibold text-slate-900 truncate">
+                            {a.subject_name}
+                          </p>
+                          <p className="text-[11px] font-mono text-slate-500">{a.subject_code}</p>
+                        </div>
+                        <span
+                          className={`text-[11px] font-semibold shrink-0 ${
+                            a.is_active ? 'text-[#15803D]' : 'text-slate-500'
+                          }`}
+                        >
+                          {a.is_active ? 'Active' : 'Inactive'}
+                        </span>
+                      </div>
+
+                      <div className="text-xs text-slate-600 space-y-0.5">
+                        <p>
+                          Teacher: <strong className="text-slate-900">{a.teacher_name}</strong>{' '}
+                          <span className="font-mono text-slate-500">({a.teacher_username})</span>
+                        </p>
+                        <p>
+                          {displayClass} ({a.year_level === 2 ? 'Year 2' : 'Year 1'}) ·{' '}
+                          <span className="font-mono">
+                            {a.academic_session}
+                            {a.section_name ? ` · Sec ${a.section_name}` : ''}
                           </span>
-                          <span className="ml-1.5 text-xs text-slate-500">
-                            ({a.year_level === 2 ? 'Year 2' : 'Year 1'})
-                          </span>
-                        </td>
-                        <td className="py-3 px-4 text-xs text-slate-700 font-mono">
-                          {a.academic_session}
-                          {a.section_name ? ` · Sec ${a.section_name}` : ''}
-                        </td>
-                        <td className="py-3 px-4 text-xs font-medium">
-                          <span className={a.is_active ? 'text-[#15803D]' : 'text-slate-500'}>
-                            {a.is_active ? 'Active' : 'Inactive'}
-                          </span>
-                        </td>
-                        <td className="py-3 pl-4 text-right whitespace-nowrap">
-                          <div className="inline-flex items-center justify-end gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => setRosterAssignment(a)}
-                              className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[#0F294A] bg-white text-xs font-semibold text-[#0F294A] hover:bg-slate-50"
+                        </p>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => setRosterAssignment(a)}
+                          className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-[#0F294A] bg-white text-xs font-semibold text-[#0F294A] hover:bg-slate-50 whitespace-nowrap"
+                        >
+                          <Users className="h-3.5 w-3.5" />
+                          Roster
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isToggling}
+                          onClick={() => void handleToggleAssignment(a)}
+                          className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-60 whitespace-nowrap"
+                        >
+                          {isToggling ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+                          {isToggling ? 'Updating...' : a.is_active ? 'Deactivate' : 'Activate'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDeleteAssignmentError(null);
+                            setDeleteAssignmentTarget(a);
+                          }}
+                          title="Remove this assignment from the teacher (keeps class & students)"
+                          className="min-h-[36px] inline-flex items-center gap-1 px-3 py-1.5 rounded-md border border-red-200 bg-red-50/60 text-xs font-semibold text-red-700 hover:bg-red-100 whitespace-nowrap ml-auto"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          Delete
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Desktop Table */}
+              <div className="hidden md:block overflow-x-auto">
+                <table className="w-full text-left border-collapse text-sm">
+                  <thead>
+                    <tr className="border-b border-slate-200 text-xs font-semibold text-slate-500 uppercase tracking-wider">
+                      <th className="py-3 pr-4">Subject</th>
+                      <th className="py-3 px-4">Teacher</th>
+                      <th className="py-3 px-4">Class</th>
+                      <th className="py-3 px-4">Session &amp; Section</th>
+                      <th className="py-3 px-4">Status</th>
+                      <th className="py-3 pl-4 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredAssignments.map((a) => {
+                      const isToggling = togglingAssignmentId === a.assignment_id;
+                      const displayClass = classMergeModel.getDisplayName(a.class_id, a.class_name);
+                      return (
+                        <tr key={a.assignment_id} className="hover:bg-slate-50/70">
+                          <td className="py-3 pr-4">
+                            <p className="font-medium text-slate-900">{a.subject_name}</p>
+                            <p className="text-xs font-mono text-slate-500">{a.subject_code}</p>
+                          </td>
+                          <td className="py-3 px-4">
+                            <p className="font-medium text-slate-900">{a.teacher_name}</p>
+                            <p className="text-xs font-mono text-slate-500">{a.teacher_username}</p>
+                          </td>
+                          <td className="py-3 px-4">
+                            <span
+                              className="text-slate-800"
+                              title={
+                                classMergeModel.enabled && displayClass !== a.class_name
+                                  ? `Original record: ${a.class_name}`
+                                  : undefined
+                              }
                             >
-                              <Users className="h-3.5 w-3.5" />
-                              Manage Roster
-                            </button>
-                            <button
-                              type="button"
-                              disabled={isToggling}
-                              onClick={() => void handleToggleAssignment(a)}
-                              className="min-h-[34px] px-3 py-1 rounded-md border border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
-                            >
-                              {isToggling ? 'Updating...' : a.is_active ? 'Deactivate' : 'Activate'}
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+                              {displayClass}
+                            </span>
+                            <span className="ml-1.5 text-xs text-slate-500">
+                              ({a.year_level === 2 ? 'Year 2' : 'Year 1'})
+                            </span>
+                          </td>
+                          <td className="py-3 px-4 text-xs text-slate-700 font-mono">
+                            {a.academic_session}
+                            {a.section_name ? ` · Sec ${a.section_name}` : ''}
+                          </td>
+                          <td className="py-3 px-4 text-xs font-medium">
+                            <span className={a.is_active ? 'text-[#15803D]' : 'text-slate-500'}>
+                              {a.is_active ? 'Active' : 'Inactive'}
+                            </span>
+                          </td>
+                          <td className="py-3 pl-4 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setRosterAssignment(a)}
+                                className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[#0F294A] bg-white text-xs font-semibold text-[#0F294A] hover:bg-slate-50"
+                              >
+                                <Users className="h-3.5 w-3.5" />
+                                Manage Roster
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isToggling}
+                                onClick={() => void handleToggleAssignment(a)}
+                                className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1 rounded-md border border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-60"
+                              >
+                                {isToggling ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+                                {isToggling ? 'Updating...' : a.is_active ? 'Deactivate' : 'Activate'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setDeleteAssignmentError(null);
+                                  setDeleteAssignmentTarget(a);
+                                }}
+                                title="Remove this assignment from the teacher (keeps class & students)"
+                                className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-red-200 text-xs font-medium text-red-700 hover:bg-red-50"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                                Delete
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </>
           )}
         </section>
       ) : null}
@@ -2250,6 +2375,84 @@ export function ControllerSubjectsPanel({ currentUser, onNavigate }: ControllerS
                   Save Offered Classes ({offeredClassDraftIds.length})
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {deleteAssignmentTarget ? (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white border border-slate-200 rounded-xl w-full max-w-md p-6 space-y-4">
+            <div className="flex items-start justify-between gap-3 pb-3 border-b border-slate-200">
+              <div>
+                <h3 className="text-base font-semibold text-slate-900">Delete Class Assignment</h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  {deleteAssignmentTarget.teacher_name} · {deleteAssignmentTarget.subject_name}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDeleteAssignmentTarget(null)}
+                className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg hover:bg-slate-100 shrink-0"
+                aria-label="Close delete assignment modal"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {deleteAssignmentError ? (
+              <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2.5 text-xs text-red-800">
+                {deleteAssignmentError}
+              </div>
+            ) : null}
+
+            <p className="text-xs text-slate-600 leading-relaxed">
+              This removes <strong>{deleteAssignmentTarget.subject_name}</strong> (
+              {classMergeModel.getDisplayName(
+                deleteAssignmentTarget.class_id,
+                deleteAssignmentTarget.class_name
+              )}
+              {deleteAssignmentTarget.section_name ? ` · Sec ${deleteAssignmentTarget.section_name}` : ''}
+              ) <strong>only from {deleteAssignmentTarget.teacher_name}</strong> — the class and students stay safely in the database. Deletion is automatically blocked if marks have been saved or submitted.
+            </p>
+
+            <div className="pt-3 flex flex-wrap justify-end gap-2 border-t border-slate-200">
+              <button
+                type="button"
+                onClick={() => setDeleteAssignmentTarget(null)}
+                className="min-h-[40px] px-4 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              {deleteAssignmentError && deleteAssignmentTarget.is_active ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = deleteAssignmentTarget;
+                    setDeleteAssignmentTarget(null);
+                    void handleToggleAssignment(target);
+                  }}
+                  className="min-h-[40px] px-4 py-2 rounded-lg bg-amber-700 text-xs font-semibold text-white hover:bg-amber-800"
+                >
+                  Deactivate Instead
+                </button>
+              ) : null}
+              <button
+                type="button"
+                disabled={deletingAssignment}
+                onClick={() => void handleConfirmDeleteAssignment()}
+                className="relative overflow-hidden min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-red-700 text-xs font-semibold text-white hover:bg-red-800 disabled:opacity-65"
+              >
+                {deletingAssignment ? <ButtonProgressFill tone="red" /> : null}
+                <span className="relative z-10 inline-flex items-center gap-1.5">
+                  {deletingAssignment ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Trash2 className="h-3.5 w-3.5" />
+                  )}
+                  {deletingAssignment ? 'Removing...' : 'Remove from Teacher'}
+                </span>
+              </button>
             </div>
           </div>
         </div>

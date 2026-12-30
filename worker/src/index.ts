@@ -209,6 +209,7 @@ export default {
       const ctrlTeacherUpdateMatch = url.pathname.match(/^\/api\/controller\/teachers\/([^/]+)$/);
       const ctrlTeacherActivityMatch = url.pathname.match(/^\/api\/controller\/teachers\/([^/]+)\/activity$/);
       const ctrlAssignStatusMatch = url.pathname.match(/^\/api\/controller\/assignments\/([^/]+)\/status$/);
+      const ctrlAssignDeleteMatch = url.pathname.match(/^\/api\/controller\/assignments\/([^/]+)$/);
       const ctrlStudentUpdateMatch = url.pathname.match(/^\/api\/controller\/students\/([^/]+)$/);
       const ctrlStudentStatusMatch = url.pathname.match(/^\/api\/controller\/students\/([^/]+)\/status$/);
       const ctrlSubEntriesMatch = url.pathname.match(/^\/api\/controller\/submissions\/([^/]+)\/entries$/);
@@ -283,6 +284,9 @@ export default {
       } else if (request.method === 'PATCH' && ctrlAssignStatusMatch) {
         action = 'controller.assignments.setStatus';
         bodyPayload.assignment_id = ctrlAssignStatusMatch[1];
+      } else if (request.method === 'DELETE' && ctrlAssignDeleteMatch) {
+        action = 'controller.assignments.delete';
+        bodyPayload.assignment_id = ctrlAssignDeleteMatch[1];
       } else if (request.method === 'PUT' && ctrlStudentUpdateMatch) {
         action = 'controller.students.update';
         bodyPayload.student_id = ctrlStudentUpdateMatch[1];

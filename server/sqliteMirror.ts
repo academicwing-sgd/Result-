@@ -5385,22 +5385,27 @@ export function handleLocalSqliteAction(
 
       const isActive = Boolean(payload.is_active);
       if (isActive) {
-        const duplicate = db
+        const targetSecNorm = normalizeSectionTokenLocal(String(existing.section_name || ''));
+        const existingActive = db
           .prepare(
-            `SELECT assignment_id FROM Teacher_Assignments
+            `SELECT assignment_id, section_name FROM Teacher_Assignments
              WHERE college_id = ? AND teacher_id = ? AND subject_id = ? AND class_id = ? AND academic_session = ? AND is_active = 1 AND assignment_id != ?`
           )
-          .get(
+          .all(
             String(existing.college_id),
             String(existing.teacher_id),
             String(existing.subject_id),
             String(existing.class_id),
             String(existing.academic_session),
             assignmentId
-          );
+          ) as Array<{ assignment_id: string; section_name: string }>;
+        const duplicate = existingActive.find(
+          (row) => normalizeSectionTokenLocal(row.section_name) === targetSecNorm
+        );
         if (duplicate) {
+          const secLabel = targetSecNorm ? ` (Section ${targetSecNorm})` : ' (All Sections)';
           throw new Error(
-            'VALIDATION: Another active assignment already exists for this teacher, class, subject, and academic session.'
+            `VALIDATION: Another active assignment already exists for this teacher, class, subject, and academic session${secLabel}.`
           );
         }
       }
@@ -5437,6 +5442,151 @@ export function handleLocalSqliteAction(
         ipHash
       );
       return { assignment_id: assignmentId, is_active: isActive };
+    }
+
+    case 'controller.assignments.delete': {
+      const auth = requireSession(db, token, ['COLLEGE_CONTROLLER', 'SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON']);
+      const assignmentId = String(payload.assignment_id || '').trim();
+      if (!assignmentId) throw new Error('VALIDATION: Assignment ID is required.');
+
+      const existing = db.prepare('SELECT * FROM Teacher_Assignments WHERE assignment_id = ?').get(assignmentId) as
+        | Record<string, unknown>
+        | undefined;
+      if (!existing) throw new Error('NOT_FOUND: Teacher assignment not found.');
+
+      const assignCollegeId = String(existing.college_id || '');
+      enforceCollegeScope(auth.sanitized, assignCollegeId);
+
+      const teacherId = String(existing.teacher_id || '');
+      const subjectId = String(existing.subject_id || '');
+      const classId = String(existing.class_id || '');
+      const sectionName = String(existing.section_name || '');
+
+      // Check submissions strictly tied to this assignment_id
+      const directSubs = db
+        .prepare('SELECT submission_id, status FROM Teacher_Submissions WHERE assignment_id = ? AND college_id = ?')
+        .all(assignmentId, assignCollegeId) as Array<{ submission_id: string; status: string }>;
+
+      const emptyDraftSubIds: string[] = [];
+      for (const sub of directSubs) {
+        const statusUpper = String(sub.status || '').toUpperCase();
+        const entryRow = db
+          .prepare('SELECT COUNT(*) AS cnt FROM Result_Entries WHERE submission_id = ? AND college_id = ?')
+          .get(String(sub.submission_id), assignCollegeId) as { cnt: number };
+        const entryCount = Number(entryRow?.cnt || 0);
+        if (entryCount > 0) {
+          throw new Error(
+            `CONFLICT: This assignment has ${entryCount} saved student mark(s) on record. Deletion is blocked to protect results — use Deactivate instead.`
+          );
+        }
+        if (statusUpper && statusUpper !== 'DRAFT' && statusUpper !== 'NOT_STARTED') {
+          throw new Error(
+            `CONFLICT: This assignment has a ${statusUpper.toLowerCase()} marks submission on record and cannot be permanently deleted. Use Deactivate instead to protect results and DMCs.`
+          );
+        }
+        emptyDraftSubIds.push(String(sub.submission_id));
+      }
+
+      // Check legacy blank-assignment_id submissions ONLY when no sibling assignment shares the same tuple
+      const siblingCountRow = db
+        .prepare(
+          `SELECT COUNT(*) AS cnt FROM Teacher_Assignments
+           WHERE college_id = ? AND teacher_id = ? AND class_id = ? AND subject_id = ? AND assignment_id != ?`
+        )
+        .get(assignCollegeId, teacherId, classId, subjectId, assignmentId) as { cnt: number };
+      if (Number(siblingCountRow?.cnt || 0) === 0) {
+        const legacySubs = db
+          .prepare(
+            `SELECT submission_id, status FROM Teacher_Submissions
+             WHERE college_id = ? AND teacher_id = ? AND class_id = ? AND subject_id = ?
+               AND (assignment_id = '' OR assignment_id IS NULL)`
+          )
+          .all(assignCollegeId, teacherId, classId, subjectId) as Array<{ submission_id: string; status: string }>;
+        for (const sub of legacySubs) {
+          const statusUpper = String(sub.status || '').toUpperCase();
+          const entryRow = db
+            .prepare('SELECT COUNT(*) AS cnt FROM Result_Entries WHERE submission_id = ? AND college_id = ?')
+            .get(String(sub.submission_id), assignCollegeId) as { cnt: number };
+          const entryCount = Number(entryRow?.cnt || 0);
+          if (entryCount > 0) {
+            throw new Error(
+              `CONFLICT: This assignment has ${entryCount} saved student mark(s) on record. Deletion is blocked to protect results — use Deactivate instead.`
+            );
+          }
+          if (statusUpper && statusUpper !== 'DRAFT' && statusUpper !== 'NOT_STARTED') {
+            throw new Error(
+              `CONFLICT: This assignment has a ${statusUpper.toLowerCase()} marks submission on record and cannot be permanently deleted. Use Deactivate instead to protect results and DMCs.`
+            );
+          }
+          emptyDraftSubIds.push(String(sub.submission_id));
+        }
+      }
+
+      const metaRow = db
+        .prepare(
+          `SELECT t.user_id, u.full_name AS teacher_name, sub.subject_name, cls.class_name
+           FROM Teachers t
+           LEFT JOIN Users u ON u.user_id = t.user_id
+           LEFT JOIN Subjects sub ON sub.subject_id = ?
+           LEFT JOIN Classes cls ON cls.class_id = ?
+           WHERE t.teacher_id = ?`
+        )
+        .get(subjectId, classId, teacherId) as
+        | { user_id?: string; teacher_name?: string; subject_name?: string; class_name?: string }
+        | undefined;
+
+      const teacherName = String(metaRow?.teacher_name || teacherId);
+      const subjectName = String(metaRow?.subject_name || subjectId);
+      const className = String(metaRow?.class_name || classId);
+
+      db.exec('BEGIN IMMEDIATE;');
+      try {
+        for (const subId of emptyDraftSubIds) {
+          db.prepare('DELETE FROM Teacher_Submissions WHERE submission_id = ? AND college_id = ?').run(
+            subId,
+            assignCollegeId
+          );
+        }
+        db.prepare('DELETE FROM Teacher_Assignments WHERE assignment_id = ? AND college_id = ?').run(
+          assignmentId,
+          assignCollegeId
+        );
+        db.exec('COMMIT;');
+      } catch (err) {
+        db.exec('ROLLBACK;');
+        throw err;
+      }
+
+      if (metaRow?.user_id) {
+        writeNotification(db, {
+          recipient_user_id: String(metaRow.user_id),
+          college_id: assignCollegeId,
+          title: `Assignment Removed: ${subjectName}`,
+          message: `Your assignment for ${subjectName} (${className}${sectionName ? `, Sec ${sectionName}` : ''}) was removed by the College Controller.`,
+          category: 'SYSTEM',
+          reference_id: assignmentId,
+        });
+      }
+
+      writeAudit(
+        db,
+        { user_id: auth.sanitized.user_id, role: auth.sanitized.role, college_id: auth.sanitized.college_id },
+        'ASSIGNMENT_DELETED',
+        'Teacher_Assignments',
+        assignmentId,
+        `Permanently deleted assignment ${subjectName} (${className}${sectionName ? ` · Sec ${sectionName}` : ''}) from ${teacherName}.`,
+        ipHash
+      );
+
+      return {
+        assignment_id: assignmentId,
+        teacher_id: teacherId,
+        teacher_name: teacherName,
+        subject_name: subjectName,
+        class_name: className,
+        section_name: sectionName,
+        removed_empty_drafts: emptyDraftSubIds.length,
+      };
     }
 
     case 'controller.students.list': {

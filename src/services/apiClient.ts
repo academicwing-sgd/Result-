@@ -87,6 +87,56 @@ const MAX_PERSISTED_ITEM_CHARS = 120_000;
 const getResponseCache = new Map<string, CachedGetEntry>();
 const inFlightGetRequests = new Map<string, Promise<unknown>>();
 
+export interface ApiActivityState {
+  activeCount: number;
+  mutationCount: number;
+}
+
+const apiActivityListeners = new Set<(state: ApiActivityState) => void>();
+let activeRequestCount = 0;
+let activeMutationCount = 0;
+
+function emitApiActivity(): void {
+  const snapshot: ApiActivityState = {
+    activeCount: activeRequestCount,
+    mutationCount: activeMutationCount,
+  };
+  apiActivityListeners.forEach((listener) => {
+    try {
+      listener(snapshot);
+    } catch {
+      // Ignore listener errors so requests never fail
+    }
+  });
+}
+
+function beginApiActivity(isMutation: boolean): () => void {
+  activeRequestCount += 1;
+  if (isMutation) activeMutationCount += 1;
+  emitApiActivity();
+  let ended = false;
+  return () => {
+    if (ended) return;
+    ended = true;
+    activeRequestCount = Math.max(0, activeRequestCount - 1);
+    if (isMutation) {
+      activeMutationCount = Math.max(0, activeMutationCount - 1);
+    }
+    emitApiActivity();
+  };
+}
+
+export function subscribeApiActivity(listener: (state: ApiActivityState) => void): () => void {
+  apiActivityListeners.add(listener);
+  listener({
+    activeCount: activeRequestCount,
+    mutationCount: activeMutationCount,
+  });
+  return () => {
+    apiActivityListeners.delete(listener);
+  };
+}
+
 function tokenScopeTag(token: string | null): string {
   if (!token) return 'anon';
   // Lightweight non-reversible fingerprint so the raw bearer token is never used as a storage key
@@ -593,14 +643,17 @@ async function requestJson<T>(url: string, options: RequestInit = {}, retries = 
       }
       return staleCachedEntry.data as T;
     }
+    const endActivity = beginApiActivity(!isGet);
     const pending = execute(retries).finally(() => {
+      endActivity();
       inFlightGetRequests.delete(cacheKey);
     });
     inFlightGetRequests.set(cacheKey, pending);
     return pending;
   }
 
-  return execute(retries);
+  const endActivity = beginApiActivity(true);
+  return execute(retries).finally(endActivity);
 }
 
 export const apiClient = {
@@ -1126,6 +1179,22 @@ export const apiClient = {
     return requestJson(`/api/controller/assignments/${encodeURIComponent(assignmentId)}/status`, {
       method: 'PATCH',
       body: JSON.stringify({ is_active: isActive }),
+    });
+  },
+
+  deleteTeacherAssignment(
+    assignmentId: string
+  ): Promise<{
+    assignment_id: string;
+    teacher_id: string;
+    teacher_name: string;
+    subject_name: string;
+    class_name: string;
+    section_name: string;
+    removed_empty_drafts: number;
+  }> {
+    return requestJson(`/api/controller/assignments/${encodeURIComponent(assignmentId)}`, {
+      method: 'DELETE',
     });
   },
 

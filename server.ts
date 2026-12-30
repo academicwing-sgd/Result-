@@ -1484,6 +1484,21 @@ export async function createApp(options: { attachFrontend?: boolean } = {}) {
     }
   });
 
+  app.delete('/api/controller/assignments/:assignmentId', authenticateRequest(), controllerRoles, async (req: AuthedRequest, res: Response) => {
+    try {
+      const data = await dispatchAction(
+        'controller.assignments.delete',
+        { assignment_id: req.params.assignmentId },
+        extractBearerToken(req),
+        hashIpAddress(req)
+      );
+      res.json({ ok: true, data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to delete assignment';
+      res.status(mapErrorStatus(msg)).json({ ok: false, error: msg });
+    }
+  });
+
   app.get('/api/controller/students', authenticateRequest(), controllerRoles, controllerCollegeGuard, async (req: AuthedRequest, res: Response) => {
     try {
       const data = await dispatchAction(

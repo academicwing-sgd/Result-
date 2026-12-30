@@ -338,6 +338,123 @@ const ControllerService = {
     return { assignment_id: assignmentId, is_active: active };
   },
 
+  deleteAssignment: function (token, payload, ipHash) {
+    const auth = Security.requireSession(token, ['COLLEGE_CONTROLLER', 'SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON']);
+    const assignmentId = String((payload && payload.assignment_id) || '').trim();
+    if (!assignmentId) throw new Error('VALIDATION: Assignment ID is required.');
+
+    const allAssignments = SheetRepository.readAll('Teacher_Assignments');
+    const existing = allAssignments.find(function (a) {
+      return String(a.assignment_id) === assignmentId;
+    });
+    if (!existing) throw new Error('NOT_FOUND: Teacher assignment not found.');
+
+    const assignCollegeId = String(existing.college_id || '');
+    Security.enforceCollegeScope(auth.user, assignCollegeId);
+
+    const teacherId = String(existing.teacher_id || '');
+    const subjectId = String(existing.subject_id || '');
+    const classId = String(existing.class_id || '');
+    const sectionName = String(existing.section_name || '');
+
+    const allSubs = SheetRepository.readAll('Teacher_Submissions');
+    const allEntries = SheetRepository.readAll('Result_Entries');
+
+    const hasSiblings = allAssignments.some(function (a) {
+      return String(a.assignment_id) !== assignmentId &&
+        String(a.college_id || '') === assignCollegeId &&
+        String(a.teacher_id || '') === teacherId &&
+        String(a.class_id || '') === classId &&
+        String(a.subject_id || '') === subjectId;
+    });
+
+    const relevantSubs = allSubs.filter(function (s) {
+      if (String(s.college_id || '') !== assignCollegeId) return false;
+      const sAsnId = String(s.assignment_id || '').trim();
+      if (sAsnId === assignmentId) return true;
+      if (!hasSiblings && !sAsnId) {
+        return String(s.teacher_id || '') === teacherId &&
+          String(s.class_id || '') === classId &&
+          String(s.subject_id || '') === subjectId;
+      }
+      return false;
+    });
+
+    const emptyDraftSubIds = {};
+    for (var i = 0; i < relevantSubs.length; i++) {
+      var sub = relevantSubs[i];
+      var subId = String(sub.submission_id || '');
+      var statusUpper = String(sub.status || '').toUpperCase();
+      var entryCount = allEntries.filter(function (r) {
+        return String(r.submission_id || '') === subId && String(r.college_id || '') === assignCollegeId;
+      }).length;
+      if (entryCount > 0) {
+        throw new Error('CONFLICT: This assignment has ' + entryCount + ' saved student mark(s) on record. Deletion is blocked to protect results — use Deactivate instead.');
+      }
+      if (statusUpper && statusUpper !== 'DRAFT' && statusUpper !== 'NOT_STARTED') {
+        throw new Error('CONFLICT: This assignment has a ' + statusUpper.toLowerCase() + ' marks submission on record and cannot be permanently deleted. Use Deactivate instead to protect results and DMCs.');
+      }
+      if (subId) emptyDraftSubIds[subId] = true;
+    }
+
+    const emptyIdsList = Object.keys(emptyDraftSubIds);
+    if (emptyIdsList.length > 0 && SheetRepository.replaceWhere) {
+      SheetRepository.replaceWhere('Teacher_Submissions', function (s) {
+        return Boolean(emptyDraftSubIds[String(s.submission_id || '')]) && String(s.college_id || '') === assignCollegeId;
+      }, []);
+    }
+
+    if (SheetRepository.replaceWhere) {
+      SheetRepository.replaceWhere('Teacher_Assignments', function (a) {
+        return String(a.assignment_id) === assignmentId && String(a.college_id || '') === assignCollegeId;
+      }, []);
+    } else if (SheetRepository.deleteRowByKey) {
+      SheetRepository.deleteRowByKey('Teacher_Assignments', 'assignment_id', assignmentId);
+    } else {
+      throw new Error('UNSUPPORTED: Please deploy GAS_BACKEND/ControllerService.gs for permanent assignment deletion.');
+    }
+
+    const tRow = SheetRepository.readAll('Teachers').find(function (t) { return String(t.teacher_id) === teacherId; });
+    const uRow = tRow ? SheetRepository.readAll('Users').find(function (u) { return String(u.user_id) === String(tRow.user_id); }) : null;
+    const subRow = SheetRepository.readAll('Subjects').find(function (s) { return String(s.subject_id) === subjectId; });
+    const clsRow = SheetRepository.readAll('Classes').find(function (c) { return String(c.class_id) === classId; });
+
+    const teacherName = uRow ? String(uRow.full_name || uRow.username || teacherId) : teacherId;
+    const subjectName = subRow ? String(subRow.subject_name || subjectId) : subjectId;
+    const className = clsRow ? String(clsRow.class_name || classId) : classId;
+
+    if (tRow && tRow.user_id) {
+      AuditNotificationService.writeNotification({
+        recipient_user_id: String(tRow.user_id),
+        college_id: assignCollegeId,
+        title: 'Assignment Removed: ' + subjectName,
+        message: 'Your assignment for ' + subjectName + ' (' + className + (sectionName ? ', Sec ' + sectionName : '') + ') was removed by the College Controller.',
+        category: 'SYSTEM',
+        reference_id: assignmentId
+      });
+    }
+
+    AuditNotificationService.log(
+      auth.user,
+      'ASSIGNMENT_DELETED',
+      'Teacher_Assignments',
+      assignmentId,
+      'Permanently deleted assignment ' + subjectName + ' (' + className + (sectionName ? ' · Sec ' + sectionName : '') + ') from ' + teacherName + '.',
+      { college_id: assignCollegeId },
+      ipHash
+    );
+
+    return {
+      assignment_id: assignmentId,
+      teacher_id: teacherId,
+      teacher_name: teacherName,
+      subject_name: subjectName,
+      class_name: className,
+      section_name: sectionName,
+      removed_empty_drafts: emptyIdsList.length
+    };
+  },
+
   listStudents: function (token, payload) {
     const auth = Security.requireSession(token, ['COLLEGE_CONTROLLER', 'SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON']);
     const collegeId = Security.enforceCollegeScope(auth.user, payload && payload.college_id);

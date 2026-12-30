@@ -1,6 +1,16 @@
 import { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Layers, Plus, Sparkles, Users } from 'lucide-react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Layers,
+  Loader2,
+  Plus,
+  Sparkles,
+  Trash2,
+  Users,
+} from 'lucide-react';
 import { apiClient } from '../../services/apiClient';
+import { ButtonProgressFill } from '../common/ActionProgressBar';
 import { doesSubjectMatchYear } from '../../utils/academicScheme';
 import { normalizeSectionToken } from '../../utils/teacherRosterFilter';
 import type {
@@ -25,7 +35,9 @@ export interface SectionCardItem {
   totalMatching: number;
   assignedToSelf: boolean;
   coveredBySelfAll: boolean;
+  selfAssignments: TeacherAssignmentRecord[];
   otherTeachers: string[];
+  otherAssignments: TeacherAssignmentRecord[];
 }
 
 interface QuickAssignClassesPanelProps {
@@ -39,6 +51,7 @@ interface QuickAssignClassesPanelProps {
   getClassDisplayName: (classId: string, fallback: string) => string;
   preferredTeacherId?: string;
   onTeacherChange?: (teacherId: string) => void;
+  onDeleteAssignment?: (assignment: TeacherAssignmentRecord) => void;
   onAssigned: (summary: string) => void;
   onError: (msg: string) => void;
 }
@@ -84,6 +97,7 @@ export function QuickAssignClassesPanel({
   getClassDisplayName,
   preferredTeacherId,
   onTeacherChange,
+  onDeleteAssignment,
   onAssigned,
   onError,
 }: QuickAssignClassesPanelProps) {
@@ -117,6 +131,7 @@ export function QuickAssignClassesPanel({
   const [subjectId, setSubjectId] = useState('');
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(() => new Set());
   const [saving, setSaving] = useState(false);
+  const [saveProgress, setSaveProgress] = useState<{ done: number; total: number } | null>(null);
 
   // Set smart initial year filter once students load
   const [yearInitialized, setYearInitialized] = useState(false);
@@ -282,34 +297,29 @@ export function QuickAssignClassesPanel({
       const displayName = getClassDisplayName(b.classId, cls?.class_name || b.classId);
       const forClass = relevantAssignments.filter((a) => a.class_id === b.classId);
 
-      const selfExact = Boolean(
-        teacherId &&
-          forClass.some(
+      const selfAssignments = teacherId
+        ? forClass.filter(
             (a) =>
               a.teacher_id === teacherId &&
-              normalizeSectionToken(a.section_name) === b.sectionNorm
+              (normalizeSectionToken(a.section_name) === '' ||
+                normalizeSectionToken(a.section_name) === b.sectionNorm)
           )
+        : [];
+      const selfExact = Boolean(
+        teacherId &&
+          selfAssignments.some((a) => normalizeSectionToken(a.section_name) === b.sectionNorm)
       );
       const selfAll = Boolean(
         teacherId &&
-          forClass.some(
-            (a) =>
-              a.teacher_id === teacherId &&
-              normalizeSectionToken(a.section_name) === ''
-          )
+          selfAssignments.some((a) => normalizeSectionToken(a.section_name) === '')
       );
-      const otherTeachers = Array.from(
-        new Set(
-          forClass
-            .filter(
-              (a) =>
-                a.teacher_id !== teacherId &&
-                (normalizeSectionToken(a.section_name) === '' ||
-                  normalizeSectionToken(a.section_name) === b.sectionNorm)
-            )
-            .map((a) => a.teacher_name)
-        )
+      const otherAssignments = forClass.filter(
+        (a) =>
+          a.teacher_id !== teacherId &&
+          (normalizeSectionToken(a.section_name) === '' ||
+            normalizeSectionToken(a.section_name) === b.sectionNorm)
       );
+      const otherTeachers = Array.from(new Set(otherAssignments.map((a) => a.teacher_name)));
 
       cards.push({
         key,
@@ -324,7 +334,9 @@ export function QuickAssignClassesPanel({
         totalMatching: b.enrolledCount + b.emptyFallbackCount,
         assignedToSelf: selfExact || selfAll,
         coveredBySelfAll: selfAll && !selfExact,
+        selfAssignments,
         otherTeachers,
+        otherAssignments,
       });
     }
 
@@ -422,6 +434,7 @@ export function QuickAssignClassesPanel({
     }
 
     setSaving(true);
+    setSaveProgress({ done: 0, total: selectedCards.length });
     onError('');
     let created = 0;
     const errors: string[] = [];
@@ -450,9 +463,14 @@ export function QuickAssignClassesPanel({
           errors.push(`${card.className} (${card.sectionLabel}): ${reason}`);
         }
       });
+      setSaveProgress({
+        done: Math.min(i + chunk.length, selectedCards.length),
+        total: selectedCards.length,
+      });
     }
 
     setSaving(false);
+    setSaveProgress(null);
     setSelectedKeys(new Set());
 
     if (created > 0) {
@@ -621,66 +639,107 @@ export function QuickAssignClassesPanel({
                   {grp.cards.map((card) => {
                     const checked = selectedKeys.has(card.key);
                     const disabled = card.assignedToSelf;
+                    const assignedRecords = disabled
+                      ? [...card.selfAssignments, ...card.otherAssignments]
+                      : card.otherAssignments;
                     return (
-                      <button
+                      <div
                         key={card.key}
-                        type="button"
-                        disabled={disabled}
-                        onClick={() => toggleCard(card.key)}
-                        className={`text-left rounded-lg border px-3 py-2.5 transition-colors flex flex-col gap-1 ${
+                        className={`rounded-lg border transition-colors flex flex-col ${
                           disabled
-                            ? 'border-emerald-200 bg-emerald-50/70 cursor-default'
+                            ? 'border-emerald-200 bg-emerald-50/70'
                             : checked
                               ? 'border-[#0F294A] bg-[#0F294A]/5 ring-1 ring-[#0F294A]'
                               : 'border-slate-200 bg-white hover:border-[#0F294A]/50'
                         }`}
                       >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-semibold text-slate-900 truncate">
-                            {card.sectionLabel}
-                          </span>
-                          {disabled ? (
-                            <CheckCircle2 className="h-4 w-4 text-[#15803D] shrink-0" />
-                          ) : (
-                            <span
-                              className={`h-4 w-4 rounded border inline-flex items-center justify-center shrink-0 text-[10px] font-bold ${
-                                checked
-                                  ? 'bg-[#0F294A] border-[#0F294A] text-white'
-                                  : 'border-slate-300 bg-white'
-                              }`}
-                            >
-                              {checked ? '✓' : ''}
+                        <button
+                          type="button"
+                          disabled={disabled}
+                          onClick={() => toggleCard(card.key)}
+                          className={`text-left w-full px-3 pt-2.5 pb-1.5 flex flex-col gap-1 ${
+                            disabled ? 'cursor-default' : 'cursor-pointer'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-semibold text-slate-900 truncate">
+                              {card.sectionLabel}
                             </span>
-                          )}
-                        </div>
+                            {disabled ? (
+                              <CheckCircle2 className="h-4 w-4 text-[#15803D] shrink-0" />
+                            ) : (
+                              <span
+                                className={`h-4 w-4 rounded border inline-flex items-center justify-center shrink-0 text-[10px] font-bold ${
+                                  checked
+                                    ? 'bg-[#0F294A] border-[#0F294A] text-white'
+                                    : 'border-slate-300 bg-white'
+                                }`}
+                              >
+                                {checked ? '✓' : ''}
+                              </span>
+                            )}
+                          </div>
 
-                        <div className="flex flex-wrap items-center justify-between gap-1 text-[11px]">
-                          <span className="inline-flex items-center gap-1 font-mono text-slate-700">
-                            <Users className="h-3 w-3 text-slate-400" />
-                            {card.enrolledCount} enrolled
-                            {card.emptyFallbackCount > 0 ? (
-                              <span className="text-amber-700 font-semibold">
-                                +{card.emptyFallbackCount} blank
+                          <div className="flex flex-wrap items-center justify-between gap-1 text-[11px]">
+                            <span className="inline-flex items-center gap-1 font-mono text-slate-700">
+                              <Users className="h-3 w-3 text-slate-400" />
+                              {card.enrolledCount} enrolled
+                              {card.emptyFallbackCount > 0 ? (
+                                <span className="text-amber-700 font-semibold">
+                                  +{card.emptyFallbackCount} blank
+                                </span>
+                              ) : null}
+                            </span>
+                            {assignedRecords.length === 0 ? (
+                              <span className="text-slate-400">Open</span>
+                            ) : disabled && card.otherAssignments.length === 0 ? (
+                              <span className="text-[#15803D] font-semibold">
+                                {card.coveredBySelfAll ? 'Covered (All)' : 'Assigned'}
                               </span>
                             ) : null}
-                          </span>
-                          {disabled ? (
-                            <span className="text-[#15803D] font-semibold">
-                              {card.coveredBySelfAll ? 'Covered (All)' : 'Assigned'}
-                            </span>
-                          ) : card.otherTeachers.length > 0 ? (
-                            <span
-                              className="text-amber-700 font-medium truncate max-w-[130px]"
-                              title={`Already assigned to: ${card.otherTeachers.join(', ')}`}
-                            >
-                              {card.otherTeachers[0]}
-                              {card.otherTeachers.length > 1 ? ` +${card.otherTeachers.length - 1}` : ''}
-                            </span>
-                          ) : (
-                            <span className="text-slate-400">Open</span>
-                          )}
-                        </div>
-                      </button>
+                          </div>
+                        </button>
+
+                        {assignedRecords.length > 0 ? (
+                          <div className="px-2.5 pb-2 pt-1 flex flex-wrap items-center gap-1.5 border-t border-slate-200/70">
+                            {assignedRecords.map((asgn) => {
+                              const isSelf = Boolean(teacherId && asgn.teacher_id === teacherId);
+                              const isAllSec = normalizeSectionToken(asgn.section_name) === '';
+                              return (
+                                <div
+                                  key={asgn.assignment_id}
+                                  className={`inline-flex items-center gap-1 rounded-md border pl-2 pr-1 py-0.5 text-[11px] max-w-full ${
+                                    isSelf
+                                      ? 'border-emerald-300 bg-white text-[#15803D]'
+                                      : 'border-amber-200 bg-amber-50/90 text-amber-900'
+                                  }`}
+                                >
+                                  <span
+                                    className="font-medium truncate max-w-[140px]"
+                                    title={`Assigned to ${asgn.teacher_name}${
+                                      isAllSec ? ' (All Sections)' : ` (Sec ${asgn.section_name})`
+                                    }`}
+                                  >
+                                    {isSelf ? 'Assigned' : asgn.teacher_name}
+                                    {isAllSec && card.sectionNorm ? ' · All' : ''}
+                                  </span>
+                                  {onDeleteAssignment ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => onDeleteAssignment(asgn)}
+                                      title={`Remove assignment from ${asgn.teacher_name} (keeps class & students in database)`}
+                                      aria-label={`Remove assignment from ${asgn.teacher_name}`}
+                                      className="inline-flex items-center justify-center h-6 w-6 rounded text-red-700 hover:bg-red-100 active:bg-red-200 transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600"
+                                    >
+                                      <Trash2 className="h-3.5 w-3.5" />
+                                    </button>
+                                  ) : null}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        ) : null}
+                      </div>
                     );
                   })}
                 </div>
@@ -691,20 +750,41 @@ export function QuickAssignClassesPanel({
           <div className="pt-2 flex flex-wrap items-center justify-between gap-3 border-t border-slate-200">
             <p className="text-xs text-slate-600 flex items-center gap-1.5">
               <Sparkles className="h-3.5 w-3.5 text-[#15803D]" />
-              Strict section &amp; subject matching active — teachers only see their assigned students.
+              Tap the trash icon on any assigned card to unassign a teacher without deleting the class or students.
             </p>
             <button
               type="button"
               disabled={saving || selectedCards.length === 0 || !teacherId}
               onClick={() => void handleQuickAssignSubmit()}
-              className="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#15803D] text-xs font-semibold text-white hover:bg-[#166534] disabled:opacity-50 whitespace-nowrap"
+              className="relative overflow-hidden min-h-[42px] inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-[#15803D] text-xs font-semibold text-white hover:bg-[#166534] disabled:opacity-60 whitespace-nowrap"
             >
-              <Plus className="h-4 w-4" />
-              {saving
-                ? 'Assigning...'
-                : selectedCards.length === 0
-                  ? 'Select Class & Section Above'
-                  : `Assign ${selectedCards.length} Section${selectedCards.length === 1 ? '' : 's'} (${selectedStudentsTotal} students)`}
+              {saving ? (
+                <ButtonProgressFill
+                  percent={
+                    saveProgress && saveProgress.total > 0
+                      ? (saveProgress.done / saveProgress.total) * 100
+                      : null
+                  }
+                  tone="green"
+                />
+              ) : null}
+              <span className="relative z-10 inline-flex items-center gap-2">
+                {saving ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    {saveProgress
+                      ? `Assigning ${saveProgress.done}/${saveProgress.total}...`
+                      : 'Assigning...'}
+                  </>
+                ) : (
+                  <>
+                    <Plus className="h-4 w-4" />
+                    {selectedCards.length === 0
+                      ? 'Select Class & Section Above'
+                      : `Assign ${selectedCards.length} Section${selectedCards.length === 1 ? '' : 's'} (${selectedStudentsTotal} students)`}
+                  </>
+                )}
+              </span>
             </button>
           </div>
         </div>

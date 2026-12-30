@@ -142,6 +142,7 @@ export function LoginPage({ onOpenPublicResults }: LoginPageProps) {
   const [showPassword, setShowPassword] = useState(false);
   const [showSetupCodeCopy, setShowSetupCodeCopy] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [loginProgress, setLoginProgress] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [roleNudgeCount, setRoleNudgeCount] = useState(0);
 
@@ -208,6 +209,15 @@ export function LoginPage({ onOpenPublicResults }: LoginPageProps) {
       return;
     }
     setSubmitting(true);
+    setLoginProgress(14);
+    const progressTimer = window.setInterval(() => {
+      setLoginProgress((prev) => {
+        if (prev >= 92) return prev;
+        if (prev < 45) return prev + 11;
+        if (prev < 72) return prev + 6;
+        return prev + 2;
+      });
+    }, 180);
     try {
       if (isSetupMode) {
         await claimAdmin({
@@ -220,9 +230,12 @@ export function LoginPage({ onOpenPublicResults }: LoginPageProps) {
       } else if (selectedRole) {
         await login(username.trim(), password, selectedRole);
       }
+      setLoginProgress(100);
     } catch (err) {
+      setLoginProgress(0);
       setError(err instanceof Error ? err.message : 'Authentication failed.');
     } finally {
+      window.clearInterval(progressTimer);
       setSubmitting(false);
     }
   };
@@ -571,31 +584,54 @@ export function LoginPage({ onOpenPublicResults }: LoginPageProps) {
                     </div>
                   </div>
 
-                  <motion.button
-                    type="submit"
-                    disabled={submitting}
-                    whileTap={submitting ? undefined : { scale: 0.99 }}
-                    transition={{ duration: 0.12 }}
-                    className="group w-full min-h-[48px] rounded-xl bg-[#0F294A] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#1a3d6b] disabled:opacity-65 transition-colors duration-150 inline-flex items-center justify-center gap-2 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F294A] focus-visible:ring-offset-2"
-                  >
-                    {submitting ? (
-                      <>
+                  {submitting ? (
+                    <div
+                      role="progressbar"
+                      aria-label={
+                        isSetupMode
+                          ? 'Creating administrator account'
+                          : 'Signing in to portal'
+                      }
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      aria-valuenow={loginProgress}
+                      className="relative w-full min-h-[48px] rounded-xl bg-[#091b33] overflow-hidden border border-[#0F294A] flex items-center justify-between px-4 select-none shadow-inner"
+                    >
+                      <div
+                        className="absolute inset-y-0 left-0 bg-gradient-to-r from-[#0F294A] via-[#1a3d6b] to-[#15803D] transition-all duration-200 ease-out"
+                        style={{ width: `${loginProgress}%` }}
+                      />
+                      <div
+                        aria-hidden="true"
+                        className="hed-progress-shimmer pointer-events-none absolute inset-y-0 w-1/3 bg-gradient-to-r from-transparent via-white/25 to-transparent"
+                      />
+                      <span className="relative z-10 inline-flex items-center gap-2 text-sm font-semibold text-white">
                         <Loader2 className="h-4 w-4 animate-spin shrink-0" />
                         <span>
                           {isSetupMode
-                            ? 'Creating Administrator Account...'
-                            : 'Verifying Credentials...'}
+                            ? 'Creating Account...'
+                            : loginProgress >= 65
+                              ? 'Loading Portal...'
+                              : 'Verifying Credentials...'}
                         </span>
-                      </>
-                    ) : (
-                      <>
-                        <span>
-                          {isSetupMode ? 'Create Administrator Account' : 'Sign In to Portal'}
-                        </span>
-                        <ArrowRight className="h-4 w-4 shrink-0 transition-transform duration-150 group-hover:translate-x-0.5" />
-                      </>
-                    )}
-                  </motion.button>
+                      </span>
+                      <span className="relative z-10 text-xs font-mono font-semibold tabular-nums text-white/95">
+                        {loginProgress}%
+                      </span>
+                    </div>
+                  ) : (
+                    <motion.button
+                      type="submit"
+                      whileTap={{ scale: 0.99 }}
+                      transition={{ duration: 0.12 }}
+                      className="group w-full min-h-[48px] rounded-xl bg-[#0F294A] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#1a3d6b] transition-colors duration-150 inline-flex items-center justify-center gap-2 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F294A] focus-visible:ring-offset-2"
+                    >
+                      <span>
+                        {isSetupMode ? 'Create Administrator Account' : 'Sign In to Portal'}
+                      </span>
+                      <ArrowRight className="h-4 w-4 shrink-0 transition-transform duration-150 group-hover:translate-x-0.5" />
+                    </motion.button>
+                  )}
                 </form>
 
                 {!isSetupMode ? (

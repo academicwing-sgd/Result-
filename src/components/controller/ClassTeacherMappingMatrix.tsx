@@ -3,13 +3,16 @@ import {
   AlertTriangle,
   Check,
   Eraser,
+  Loader2,
   Search,
   Send,
+  Trash2,
   Users,
   Wand2,
   X,
 } from 'lucide-react';
 import { apiClient } from '../../services/apiClient';
+import { ButtonProgressFill } from '../common/ActionProgressBar';
 import {
   buildMappingMatrixModel,
   computeAutoFillSuggestions,
@@ -36,6 +39,7 @@ interface ClassTeacherMappingMatrixProps {
   onSessionChange: (nextSession: string) => void;
   getClassDisplayName: (classId: string, fallback: string) => string;
   onInspectAssignment: (assignment: TeacherAssignmentRecord) => void;
+  onDeleteAssignment?: (assignment: TeacherAssignmentRecord) => void;
   onAssigned: (summary: string) => void;
   onError: (msg: string) => void;
 }
@@ -52,6 +56,7 @@ export function ClassTeacherMappingMatrix({
   onSessionChange,
   getClassDisplayName,
   onInspectAssignment,
+  onDeleteAssignment,
   onAssigned,
   onError,
 }: ClassTeacherMappingMatrixProps) {
@@ -598,12 +603,33 @@ export function ClassTeacherMappingMatrix({
               type="button"
               disabled={saving}
               onClick={() => void handleBatchAssign()}
-              className="min-h-[38px] inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#15803D] text-xs font-semibold text-white hover:bg-[#166534] disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D]"
+              className="relative overflow-hidden min-h-[38px] inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#15803D] text-xs font-semibold text-white hover:bg-[#166534] disabled:opacity-75 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D]"
             >
-              <Send className="h-3.5 w-3.5" />
-              {saving && saveProgress
-                ? `Saving ${saveProgress.done}/${saveProgress.total}...`
-                : `Assign ${stagedStats.count} Mapping${stagedStats.count === 1 ? '' : 's'}`}
+              {saving ? (
+                <ButtonProgressFill
+                  percent={
+                    saveProgress && saveProgress.total > 0
+                      ? (saveProgress.done / saveProgress.total) * 100
+                      : null
+                  }
+                  tone="green"
+                />
+              ) : null}
+              <span className="relative z-10 inline-flex items-center gap-1.5">
+                {saving ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    {saveProgress
+                      ? `Saving ${saveProgress.done}/${saveProgress.total}...`
+                      : 'Saving...'}
+                  </>
+                ) : (
+                  <>
+                    <Send className="h-3.5 w-3.5" />
+                    {`Assign ${stagedStats.count} Mapping${stagedStats.count === 1 ? '' : 's'}`}
+                  </>
+                )}
+              </span>
             </button>
           ) : null}
         </div>
@@ -816,24 +842,37 @@ export function ClassTeacherMappingMatrix({
                             key={col.key}
                             className="px-2.5 py-2 align-top bg-emerald-50/45 border-r border-slate-200 last:border-r-0"
                           >
-                            <button
-                              type="button"
-                              onClick={() => onInspectAssignment(a)}
-                              title="Click to view exact enrolled students on this teacher's sheet"
-                              className="w-full text-left rounded px-1.5 py-1 hover:bg-emerald-100/70 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D]"
-                            >
-                              <p className="font-semibold text-[#166534] truncate">
-                                {a.teacher_name}
-                              </p>
-                              <p className="text-[11px] text-slate-600 font-mono tabular-nums mt-0.5">
-                                {cell.enrolledCount} st
-                                {cell.emptyFallbackCount > 0 ? ` +${cell.emptyFallbackCount}b` : ''}
-                                {cell.isCoveredByAll ? ' · All sec' : ''}
-                                {cell.existingAssignments.length > 1
-                                  ? ` · +${cell.existingAssignments.length - 1} more`
-                                  : ''}
-                              </p>
-                            </button>
+                            <div className="flex items-start justify-between gap-1">
+                              <button
+                                type="button"
+                                onClick={() => onInspectAssignment(a)}
+                                title="Click to view exact enrolled students on this teacher's sheet"
+                                className="flex-1 min-w-0 text-left rounded px-1.5 py-1 hover:bg-emerald-100/70 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D]"
+                              >
+                                <p className="font-semibold text-[#166534] truncate">
+                                  {a.teacher_name}
+                                </p>
+                                <p className="text-[11px] text-slate-600 font-mono tabular-nums mt-0.5">
+                                  {cell.enrolledCount} st
+                                  {cell.emptyFallbackCount > 0 ? ` +${cell.emptyFallbackCount}b` : ''}
+                                  {cell.isCoveredByAll ? ' · All sec' : ''}
+                                  {cell.existingAssignments.length > 1
+                                    ? ` · +${cell.existingAssignments.length - 1} more`
+                                    : ''}
+                                </p>
+                              </button>
+                              {onDeleteAssignment ? (
+                                <button
+                                  type="button"
+                                  onClick={() => onDeleteAssignment(a)}
+                                  title={`Permanently delete assignment from ${a.teacher_name}`}
+                                  aria-label={`Delete ${row.subjectName} assignment for ${a.teacher_name}`}
+                                  className="mt-0.5 p-1.5 rounded text-slate-400 hover:text-red-700 hover:bg-red-50 transition-colors shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-600"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              ) : null}
+                            </div>
                           </td>
                         );
                       }
@@ -920,12 +959,33 @@ export function ClassTeacherMappingMatrix({
               type="button"
               disabled={saving}
               onClick={() => void handleBatchAssign()}
-              className="min-h-[38px] inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#15803D] text-xs font-semibold text-white hover:bg-[#166534] disabled:opacity-50 whitespace-nowrap"
+              className="relative overflow-hidden min-h-[38px] inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#15803D] text-xs font-semibold text-white hover:bg-[#166534] disabled:opacity-75 whitespace-nowrap"
             >
-              <Send className="h-3.5 w-3.5" />
-              {saving && saveProgress
-                ? `Assigning ${saveProgress.done} of ${saveProgress.total}...`
-                : `Assign ${stagedStats.count} Mapping${stagedStats.count === 1 ? '' : 's'} Now`}
+              {saving ? (
+                <ButtonProgressFill
+                  percent={
+                    saveProgress && saveProgress.total > 0
+                      ? (saveProgress.done / saveProgress.total) * 100
+                      : null
+                  }
+                  tone="green"
+                />
+              ) : null}
+              <span className="relative z-10 inline-flex items-center gap-1.5">
+                {saving ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    {saveProgress
+                      ? `Assigning ${saveProgress.done} of ${saveProgress.total}...`
+                      : 'Assigning...'}
+                  </>
+                ) : (
+                  <>
+                    <Send className="h-3.5 w-3.5" />
+                    {`Assign ${stagedStats.count} Mapping${stagedStats.count === 1 ? '' : 's'} Now`}
+                  </>
+                )}
+              </span>
             </button>
           </div>
         </div>

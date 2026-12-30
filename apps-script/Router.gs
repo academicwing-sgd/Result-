@@ -188,6 +188,9 @@ function doPost(e) {
       case 'controller.assignments.setStatus':
         result = ControllerService.setAssignmentStatus(token, payload, ipHash);
         break;
+      case 'controller.assignments.delete':
+        result = ControllerService.deleteAssignment(token, payload, ipHash);
+        break;
       case 'controller.students.list':
         result = ControllerService.listStudents(token, payload);
         break;
