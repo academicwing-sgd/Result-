@@ -257,9 +257,13 @@ const AuthService = {
   },
 
   resolveTeacherId_: function (userId) {
-    const teachers = SheetRepository.readAll('Teachers');
-    const found = teachers.find(function (t) { return String(t.user_id) === String(userId); });
-    return found ? String(found.teacher_id) : null;
+    const uid = String(userId || '').trim();
+    const matches = SheetRepository.readAll('Teachers').filter(function (t) {
+      return String(t.user_id || '').trim() === uid;
+    });
+    if (matches.length === 0) return null;
+    const active = matches.find(function (t) { return SheetRepository.isTrue(t.is_active); });
+    return String((active || matches[matches.length - 1]).teacher_id || '').trim() || null;
   },
 
   listActiveSessions: function (token) {

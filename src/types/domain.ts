@@ -490,6 +490,7 @@ export interface ControllerTeacherAssignmentSummary {
   year_level: 1 | 2;
   academic_session: string;
   section_name: string;
+  student_count?: number;
   is_active: boolean;
 }
 
@@ -824,6 +825,7 @@ export interface TeacherPortalProfile {
     subject_code: string;
     subject_name: string;
   }>;
+  inactive_assignments_count?: number;
   assignments: ControllerTeacherAssignmentSummary[];
 }
 

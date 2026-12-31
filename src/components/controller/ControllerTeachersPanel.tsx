@@ -1569,7 +1569,10 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
                           <p className="text-slate-600">
                             {displayClass} ({a.year_level === 2 ? 'Year II' : 'Year I'}) ·{' '}
                             <span className="font-mono">
-                              {a.academic_session} {a.section_name ? `· Sec ${a.section_name}` : '· All'}
+                              {a.academic_session}{' '}
+                              {a.section_name
+                                ? `· ${/^sec(tion)?\b/i.test(a.section_name.trim()) ? a.section_name.trim() : `Sec ${a.section_name.trim()}`}`
+                                : '· All'}
                             </span>
                           </p>
                           <p className="text-[11px] font-mono text-slate-500">
@@ -1663,7 +1666,10 @@ export function ControllerTeachersPanel({ currentUser }: ControllerTeachersPanel
                               <span className="font-medium text-slate-900">{a.subject_name}</span>
                             </td>
                             <td className="py-3 px-4 font-mono text-xs text-slate-600">
-                              {a.academic_session} {a.section_name ? `· Sec ${a.section_name}` : '· All'}
+                              {a.academic_session}{' '}
+                              {a.section_name
+                                ? `· ${/^sec(tion)?\b/i.test(a.section_name.trim()) ? a.section_name.trim() : `Sec ${a.section_name.trim()}`}`
+                                : '· All'}
                             </td>
                             <td className="py-3 px-4">
                               <button

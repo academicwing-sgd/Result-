@@ -37,7 +37,18 @@ export function normalizeSectionToken(raw: string | null | undefined): string {
     .replace(/\s+/g, ' ')
     .trim()
     .toUpperCase();
-  if (!cleaned || cleaned === 'ALL' || cleaned === 'ALL SECTIONS' || cleaned === 'NONE' || cleaned === '-') {
+  if (
+    !cleaned ||
+    cleaned === 'ALL' ||
+    cleaned === 'ALL SECTIONS' ||
+    cleaned === 'ALL / NO SECTION' ||
+    cleaned === 'ALL/NO SECTION' ||
+    cleaned === 'NO SECTION' ||
+    cleaned === 'NONE' ||
+    cleaned === 'UNASSIGNED' ||
+    cleaned === 'N/A' ||
+    cleaned === '-'
+  ) {
     return '';
   }
   return cleaned

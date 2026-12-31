@@ -339,6 +339,7 @@ const MUTATION_INVALIDATION_RULES: Array<{ match: string; invalidate: string[] }
       '/api/dashboard/summary',
       '/api/controller/monitoring',
       '/api/controller/consolidation',
+      '/api/teacher/',
     ],
   },
   {

@@ -716,10 +716,58 @@ function normalizeSectionTokenLocal(raw: unknown): string {
     .replace(/\s+/g, ' ')
     .trim()
     .toUpperCase();
-  if (!cleaned || cleaned === 'ALL' || cleaned === 'ALL SECTIONS' || cleaned === 'NONE' || cleaned === '-') {
+  if (
+    !cleaned ||
+    cleaned === 'ALL' ||
+    cleaned === 'ALL SECTIONS' ||
+    cleaned === 'ALL / NO SECTION' ||
+    cleaned === 'ALL/NO SECTION' ||
+    cleaned === 'NO SECTION' ||
+    cleaned === 'NONE' ||
+    cleaned === 'UNASSIGNED' ||
+    cleaned === 'N/A' ||
+    cleaned === '-'
+  ) {
     return '';
   }
   return cleaned.replace(/^(SECTION|SEC|GRP|GROUP)[\s.\-:#]+/i, '').trim();
+}
+
+function parseEnrolledSubjectTokensLocal(raw: unknown): string[] {
+  if (Array.isArray(raw)) {
+    return raw.map((v) => String(v || '').trim()).filter(Boolean);
+  }
+  const str = String(raw || '').trim();
+  if (!str || str === '[]') return [];
+  try {
+    const parsed = JSON.parse(str);
+    if (Array.isArray(parsed)) {
+      return parsed.map((v) => String(v || '').trim()).filter(Boolean);
+    }
+    if (typeof parsed === 'string') {
+      return parsed.split(/[,;|]+/).map((v) => v.trim()).filter(Boolean);
+    }
+  } catch {
+    return str.split(/[,;|]+/).map((v) => v.trim()).filter(Boolean);
+  }
+  return [];
+}
+
+function matchesEnrolledSubjectLocal(
+  tokens: string[],
+  subjectId: string,
+  subjectCode?: string
+): boolean {
+  if (tokens.length === 0) return true;
+  const targetId = String(subjectId || '').trim().toUpperCase();
+  const targetCode = String(subjectCode || '').trim().toUpperCase();
+  for (const raw of tokens) {
+    const tok = String(raw || '').trim().toUpperCase();
+    if (!tok) continue;
+    if (tok === targetId) return true;
+    if (targetCode && tok === targetCode) return true;
+  }
+  return false;
 }
 
 function readRosterExclusionsMap(db: DatabaseSync): StoredRosterExclusionsMap {
@@ -865,6 +913,7 @@ function filterStudentsForAssignment(
     hasRegistrations: boolean;
     eligibleRegSet: Set<string>;
     subjectId: string;
+    subjectCode?: string;
     assignmentId: string;
     assignmentSection: unknown;
   }
@@ -877,18 +926,17 @@ function filterStudentsForAssignment(
       : []
   );
 
+  // Only let Student_Exam_Registrations override enrolled_subject_ids when at least one eligible registration exists.
+  const useRegistrations = params.hasRegistrations && params.eligibleRegSet.size > 0;
+
   let pool = allClassStudents.filter((st) => {
-    const sid = String(st.student_id);
+    const sid = String(st.student_id).trim();
     if (hiddenSet.has(sid)) return false;
-    if (params.hasRegistrations) {
+    if (useRegistrations) {
       return params.eligibleRegSet.has(sid);
     }
-    try {
-      const parsed = JSON.parse(String(st.enrolled_subject_ids || '[]'));
-      return !Array.isArray(parsed) || parsed.length === 0 || parsed.map(String).includes(params.subjectId);
-    } catch {
-      return true;
-    }
+    const tokens = parseEnrolledSubjectTokensLocal(st.enrolled_subject_ids);
+    return matchesEnrolledSubjectLocal(tokens, params.subjectId, params.subjectCode);
   });
 
   const aSec = normalizeSectionTokenLocal(params.assignmentSection);
@@ -6846,29 +6894,33 @@ export function handleLocalSqliteAction(
           FROM Teachers t
           INNER JOIN Users u ON u.user_id = t.user_id
           LEFT JOIN Colleges c ON c.college_id = t.college_id
-          WHERE t.user_id = ?
+          WHERE TRIM(t.user_id) = TRIM(?)
+          ORDER BY t.is_active DESC, t.created_at DESC
+          LIMIT 1
         `)
         .get(auth.sanitized.user_id) as Record<string, unknown> | undefined;
       if (!teacherRow) {
         throw new Error('FORBIDDEN: Teacher profile not found.');
       }
 
-      const teacherId = String(teacherRow.teacher_id);
-      const collegeId = String(teacherRow.college_id);
+      const teacherId = String(teacherRow.teacher_id).trim();
+      const collegeId = String(teacherRow.college_id).trim();
 
-      const assignments = db
+      const allTeacherAssignments = db
         .prepare(`
           SELECT
             ta.assignment_id, ta.subject_id, ta.class_id, ta.academic_session, ta.section_name, ta.is_active,
-            sub.subject_code, sub.subject_name,
+            sub.subject_code, sub.subject_name, sub.default_max_marks, sub.default_pass_marks, sub.grading_mode,
             cls.class_code, cls.class_name, cls.year_level
           FROM Teacher_Assignments ta
           LEFT JOIN Subjects sub ON sub.subject_id = ta.subject_id
           LEFT JOIN Classes cls ON cls.class_id = ta.class_id
-          WHERE ta.teacher_id = ? AND ta.college_id = ? AND ta.is_active = 1
+          WHERE TRIM(ta.teacher_id) = TRIM(?) AND TRIM(ta.college_id) = TRIM(?)
           ORDER BY cls.year_level ASC, cls.class_name ASC, sub.subject_name ASC
         `)
         .all(teacherId, collegeId) as Array<Record<string, unknown>>;
+      const assignments = allTeacherAssignments.filter((a) => Number(a.is_active) === 1);
+      const inactiveAssignmentsCount = allTeacherAssignments.length - assignments.length;
 
       const assignedClassesMap = new Map<string, { class_id: string; class_code: string; class_name: string; year_level: 1 | 2 }>();
       const assignedSubjectsMap = new Map<string, { subject_id: string; subject_code: string; subject_name: string }>();
@@ -6899,11 +6951,17 @@ export function handleLocalSqliteAction(
       const previousExams = nonDraftExams.filter((e) => e.status !== 'ACTIVE');
 
       const examSubjects = db
-        .prepare('SELECT * FROM Exam_Subjects WHERE is_enabled = 1')
+        .prepare('SELECT * FROM Exam_Subjects')
         .all() as Array<Record<string, unknown>>;
       const examSubjectMap = new Map<string, Record<string, unknown>>();
+      const disabledExamSubjectKeys = new Set<string>();
       for (const es of examSubjects) {
-        examSubjectMap.set(`${es.exam_id}::${es.class_id}::${es.subject_id}`, es);
+        const key = `${String(es.exam_id).trim()}::${String(es.class_id).trim()}::${String(es.subject_id).trim()}`;
+        if (Number(es.is_enabled) === 1) {
+          examSubjectMap.set(key, es);
+        } else {
+          disabledExamSubjectKeys.add(key);
+        }
       }
 
       const submissions = db
@@ -6955,25 +7013,18 @@ export function handleLocalSqliteAction(
         }>;
       const studentsByClass = new Map<
         string,
-        Array<{ student_id: string; section_norm: string; subjectSet: Set<string> | null }>
+        Array<{ student_id: string; section_norm: string; subjectTokens: string[] }>
       >();
       for (const s of allCollegeStudents) {
-        let subjectSet: Set<string> | null = null;
-        try {
-          const arr = JSON.parse(String(s.enrolled_subject_ids || '[]'));
-          if (Array.isArray(arr) && arr.length > 0) {
-            subjectSet = new Set(arr.map(String));
-          }
-        } catch {
-          subjectSet = null;
-        }
-        const clsList = studentsByClass.get(s.class_id) || [];
+        const subjectTokens = parseEnrolledSubjectTokensLocal(s.enrolled_subject_ids);
+        const clsId = String(s.class_id).trim();
+        const clsList = studentsByClass.get(clsId) || [];
         clsList.push({
-          student_id: String(s.student_id),
+          student_id: String(s.student_id).trim(),
           section_norm: normalizeSectionTokenLocal(s.section_name),
-          subjectSet,
+          subjectTokens,
         });
-        studentsByClass.set(s.class_id, clsList);
+        studentsByClass.set(clsId, clsList);
       }
 
       const enteredCountRows = db
@@ -7001,10 +7052,11 @@ export function handleLocalSqliteAction(
         examId: string,
         classId: string,
         subjectId: string,
+        subjectCode: string,
         assignmentId: string,
         assignmentSection: unknown
       ): Set<string> => {
-        const clsStudents = studentsByClass.get(classId) || [];
+        const clsStudents = studentsByClass.get(String(classId).trim()) || [];
         const hiddenEntry = assignmentId ? exclusionsMap[assignmentId] : undefined;
         const hiddenSet = new Set(
           Array.isArray(hiddenEntry?.hidden_student_ids)
@@ -7012,14 +7064,15 @@ export function handleLocalSqliteAction(
             : []
         );
         const aSec = normalizeSectionTokenLocal(assignmentSection);
-        const regBucket = regsByScopeKey.get(`${examId}::${classId}::${subjectId}`);
+        const regBucket = examId ? regsByScopeKey.get(`${examId}::${classId}::${subjectId}`) : undefined;
+        const useRegistrations = Boolean(regBucket && regBucket.hasRows && regBucket.eligibleIds.size > 0);
         const eligibleIds = new Set<string>();
         for (const s of clsStudents) {
           if (hiddenSet.has(s.student_id)) continue;
           if (aSec && s.section_norm !== aSec) continue;
-          if (regBucket && regBucket.hasRows) {
-            if (regBucket.eligibleIds.has(s.student_id)) eligibleIds.add(s.student_id);
-          } else if (!s.subjectSet || s.subjectSet.has(subjectId)) {
+          if (useRegistrations) {
+            if (regBucket!.eligibleIds.has(s.student_id)) eligibleIds.add(s.student_id);
+          } else if (matchesEnrolledSubjectLocal(s.subjectTokens, subjectId, subjectCode)) {
             eligibleIds.add(s.student_id);
           }
         }
@@ -7027,10 +7080,11 @@ export function handleLocalSqliteAction(
       };
 
       const buildSheetCard = (exam: Record<string, unknown>, a: Record<string, unknown>, es: Record<string, unknown>) => {
-        const examId = String(exam.exam_id);
-        const classId = String(a.class_id);
-        const subjectId = String(a.subject_id);
-        const assignmentId = String(a.assignment_id);
+        const examId = String(exam.exam_id).trim();
+        const classId = String(a.class_id).trim();
+        const subjectId = String(a.subject_id).trim();
+        const subjectCode = String(a.subject_code || '').trim();
+        const assignmentId = String(a.assignment_id).trim();
         const sub =
           subByAssignment.get(`${examId}::${assignmentId}`) ||
           subByKey.get(`${examId}::${classId}::${subjectId}`);
@@ -7044,6 +7098,7 @@ export function handleLocalSqliteAction(
           examId,
           classId,
           subjectId,
+          subjectCode,
           assignmentId,
           a.section_name
         );
@@ -7069,8 +7124,10 @@ export function handleLocalSqliteAction(
           readonlyReason = 'Submitted and awaiting College Controller review.';
         }
 
+        const useLiveTotal = !sub || status === 'NOT_STARTED' || status === 'DRAFT' || status === 'RETURNED';
+
         return {
-          assignment_id: String(a.assignment_id),
+          assignment_id: assignmentId,
           exam_id: examId,
           exam_code: String(exam.exam_code),
           exam_title: String(exam.exam_title),
@@ -7083,25 +7140,29 @@ export function handleLocalSqliteAction(
           class_name: String(a.class_name || classId),
           year_level: (Number(a.year_level) === 2 ? 2 : 1) as 1 | 2,
           subject_id: subjectId,
-          subject_code: String(a.subject_code || ''),
+          subject_code: subjectCode,
           subject_name: String(a.subject_name || subjectId),
           section_name: String(a.section_name || ''),
-          grading_mode: (String(es.grading_mode || 'MARKS').toUpperCase() === 'PASS_FAIL' ? 'PASS_FAIL' : 'MARKS') as
+          grading_mode: (String(es.grading_mode || a.grading_mode || 'MARKS').toUpperCase() === 'PASS_FAIL' ? 'PASS_FAIL' : 'MARKS') as
             | 'MARKS'
             | 'PASS_FAIL',
           max_marks:
             es.max_marks !== null && es.max_marks !== undefined && String(es.max_marks).trim() !== '' && Number.isFinite(Number(es.max_marks))
               ? Number(es.max_marks)
-              : 100,
+              : a.default_max_marks !== null && a.default_max_marks !== undefined && Number.isFinite(Number(a.default_max_marks))
+                ? Number(a.default_max_marks)
+                : 100,
           pass_marks:
             es.pass_marks !== null && es.pass_marks !== undefined && String(es.pass_marks).trim() !== '' && Number.isFinite(Number(es.pass_marks))
               ? Number(es.pass_marks)
-              : 33,
+              : a.default_pass_marks !== null && a.default_pass_marks !== undefined && Number.isFinite(Number(a.default_pass_marks))
+                ? Number(a.default_pass_marks)
+                : 33,
           student_count: eligibleCount,
           submission_id: sub ? String(sub.submission_id) : null,
           status,
           workflow_status: mapTeacherWorkflowStatus(sub ? String(sub.workflow_status || sub.status) : 'DRAFT'),
-          total_students: sub ? Number(sub.total_students || eligibleCount) : eligibleCount,
+          total_students: useLiveTotal ? eligibleCount : Number(sub!.total_students || eligibleCount),
           entered_count: enteredCount,
           appeared_count: sub ? Number(sub.appeared_count || 0) : 0,
           absent_count: sub ? Number(sub.absent_count || 0) : 0,
@@ -7120,11 +7181,18 @@ export function handleLocalSqliteAction(
 
       const activeSheets: Array<ReturnType<typeof buildSheetCard>> = [];
       for (const exam of activeExams) {
+        const eid = String(exam.exam_id).trim();
         for (const a of assignments) {
-          const es = examSubjectMap.get(`${exam.exam_id}::${a.class_id}::${a.subject_id}`);
-          if (es) {
-            activeSheets.push(buildSheetCard(exam, a, es));
-          }
+          const esKey = `${eid}::${String(a.class_id).trim()}::${String(a.subject_id).trim()}`;
+          if (disabledExamSubjectKeys.has(esKey)) continue;
+          // Use Exam_Subjects config when present; otherwise fall back to master Subject defaults
+          // so custom or newly assigned classes/subjects are never hidden from teachers.
+          const es = examSubjectMap.get(esKey) || {
+            grading_mode: a.grading_mode || 'MARKS',
+            max_marks: a.default_max_marks,
+            pass_marks: a.default_pass_marks,
+          };
+          activeSheets.push(buildSheetCard(exam, a, es));
         }
       }
 
@@ -7208,18 +7276,27 @@ export function handleLocalSqliteAction(
           is_active: Number(teacherRow.user_active) === 1 && Number(teacherRow.is_active) === 1,
           must_change_password: Number(teacherRow.must_change_password) === 1,
           last_login_at: teacherRow.last_login_at ? String(teacherRow.last_login_at) : null,
+          inactive_assignments_count: inactiveAssignmentsCount,
           assigned_classes: Array.from(assignedClassesMap.values()),
           assigned_subjects: Array.from(assignedSubjectsMap.values()),
           assignments: assignments.map((a) => ({
-            assignment_id: String(a.assignment_id),
-            subject_id: String(a.subject_id),
-            subject_code: String(a.subject_code || ''),
+            assignment_id: String(a.assignment_id).trim(),
+            subject_id: String(a.subject_id).trim(),
+            subject_code: String(a.subject_code || '').trim(),
             subject_name: String(a.subject_name || a.subject_id),
-            class_id: String(a.class_id),
+            class_id: String(a.class_id).trim(),
             class_name: String(a.class_name || a.class_id),
             year_level: (Number(a.year_level) === 2 ? 2 : 1) as 1 | 2,
             academic_session: String(a.academic_session || ''),
             section_name: String(a.section_name || ''),
+            student_count: getEligibleStudentsForCard(
+              '',
+              String(a.class_id).trim(),
+              String(a.subject_id).trim(),
+              String(a.subject_code || '').trim(),
+              String(a.assignment_id).trim(),
+              a.section_name
+            ).size,
             is_active: true,
           })),
         },
@@ -7266,12 +7343,12 @@ export function handleLocalSqliteAction(
     case 'teacher.portal.sheet': {
       const auth = requireSession(db, token, ['TEACHER']);
       const teacherRow = db
-        .prepare('SELECT * FROM Teachers WHERE user_id = ?')
+        .prepare('SELECT * FROM Teachers WHERE TRIM(user_id) = TRIM(?) ORDER BY is_active DESC, created_at DESC LIMIT 1')
         .get(auth.sanitized.user_id) as Record<string, unknown> | undefined;
       if (!teacherRow) throw new Error('FORBIDDEN: Teacher profile not found.');
 
-      const ownTeacherId = String(teacherRow.teacher_id);
-      const collegeId = String(teacherRow.college_id);
+      const ownTeacherId = String(teacherRow.teacher_id).trim();
+      const collegeId = String(teacherRow.college_id).trim();
       const submissionIdParam = String(payload.submission_id || '').trim();
       const assignmentIdParam = String(payload.assignment_id || '').trim();
       let examId = String(payload.exam_id || '').trim();
@@ -7335,10 +7412,14 @@ export function handleLocalSqliteAction(
       }
 
       const exam = checkExamPermissionLocal(auth.sanitized, examId, 'READ');
-      const examSub = db
-        .prepare('SELECT * FROM Exam_Subjects WHERE exam_id = ? AND class_id = ? AND subject_id = ? AND is_enabled = 1')
+      const examSubAny = db
+        .prepare('SELECT * FROM Exam_Subjects WHERE exam_id = ? AND class_id = ? AND subject_id = ? LIMIT 1')
         .get(examId, classId, subjectId) as Record<string, unknown> | undefined;
-      if (!examSub && !existingSub) {
+      const examSub = examSubAny && Number(examSubAny.is_enabled) === 1 ? examSubAny : undefined;
+      if (examSubAny && !examSub && !existingSub) {
+        throw new Error('FORBIDDEN: This subject and class are disabled for the selected examination.');
+      }
+      if (!examSub && !existingSub && exam.status !== 'ACTIVE') {
         throw new Error('FORBIDDEN: This subject and class are not configured for the selected examination.');
       }
 
@@ -7381,6 +7462,7 @@ export function handleLocalSqliteAction(
         hasRegistrations,
         eligibleRegSet,
         subjectId,
+        subjectCode: String(sub?.subject_code || ''),
         assignmentId,
         assignmentSection: asnRow?.section_name,
       });
@@ -7504,12 +7586,12 @@ export function handleLocalSqliteAction(
       const mode: 'DRAFT' | 'SUBMIT' = action === 'teacher.portal.submit' ? 'SUBMIT' : 'DRAFT';
       const auth = requireSession(db, token, ['TEACHER']);
       const teacherRow = db
-        .prepare('SELECT * FROM Teachers WHERE user_id = ?')
+        .prepare('SELECT * FROM Teachers WHERE TRIM(user_id) = TRIM(?) ORDER BY is_active DESC, created_at DESC LIMIT 1')
         .get(auth.sanitized.user_id) as Record<string, unknown> | undefined;
       if (!teacherRow) throw new Error('FORBIDDEN: Teacher profile not found.');
 
-      const ownTeacherId = String(teacherRow.teacher_id);
-      const collegeId = String(teacherRow.college_id);
+      const ownTeacherId = String(teacherRow.teacher_id).trim();
+      const collegeId = String(teacherRow.college_id).trim();
       const examId = String(payload.exam_id || '').trim();
       let assignmentId = String(payload.assignment_id || '').trim();
       let classId = String(payload.class_id || '').trim();
@@ -7544,12 +7626,13 @@ export function handleLocalSqliteAction(
         assignmentId = String(asn.assignment_id);
       }
 
-      const examSub = db
-        .prepare('SELECT * FROM Exam_Subjects WHERE exam_id = ? AND class_id = ? AND subject_id = ? AND is_enabled = 1')
+      const examSubAny = db
+        .prepare('SELECT * FROM Exam_Subjects WHERE exam_id = ? AND class_id = ? AND subject_id = ? LIMIT 1')
         .get(examId, classId, subjectId) as Record<string, unknown> | undefined;
-      if (!examSub) {
-        throw new Error('FORBIDDEN: This subject and class are not configured in the selected examination.');
+      if (examSubAny && Number(examSubAny.is_enabled) !== 1) {
+        throw new Error('FORBIDDEN: This subject and class are disabled in the selected examination.');
       }
+      const examSub = examSubAny && Number(examSubAny.is_enabled) === 1 ? examSubAny : undefined;
 
       const existingSub =
         (assignmentId
@@ -7574,19 +7657,19 @@ export function handleLocalSqliteAction(
         }
       }
 
-      const subRow = db.prepare('SELECT default_max_marks, default_pass_marks, grading_mode FROM Subjects WHERE subject_id = ?').get(subjectId) as
+      const subRow = db.prepare('SELECT subject_code, default_max_marks, default_pass_marks, grading_mode FROM Subjects WHERE subject_id = ?').get(subjectId) as
         | Record<string, unknown>
         | undefined;
       const gradingMode: 'MARKS' | 'PASS_FAIL' =
-        String(examSub.grading_mode || subRow?.grading_mode || 'MARKS').toUpperCase() === 'PASS_FAIL' ? 'PASS_FAIL' : 'MARKS';
+        String(examSub?.grading_mode || subRow?.grading_mode || 'MARKS').toUpperCase() === 'PASS_FAIL' ? 'PASS_FAIL' : 'MARKS';
       const maxMarks =
-        examSub.max_marks !== null && examSub.max_marks !== undefined && String(examSub.max_marks).trim() !== '' && Number.isFinite(Number(examSub.max_marks))
+        examSub?.max_marks !== null && examSub?.max_marks !== undefined && String(examSub.max_marks).trim() !== '' && Number.isFinite(Number(examSub.max_marks))
           ? Number(examSub.max_marks)
           : subRow?.default_max_marks !== null && subRow?.default_max_marks !== undefined && Number.isFinite(Number(subRow.default_max_marks))
             ? Number(subRow.default_max_marks)
             : 100;
       const passMarks =
-        examSub.pass_marks !== null && examSub.pass_marks !== undefined && String(examSub.pass_marks).trim() !== '' && Number.isFinite(Number(examSub.pass_marks))
+        examSub?.pass_marks !== null && examSub?.pass_marks !== undefined && String(examSub.pass_marks).trim() !== '' && Number.isFinite(Number(examSub.pass_marks))
           ? Number(examSub.pass_marks)
           : subRow?.default_pass_marks !== null && subRow?.default_pass_marks !== undefined && Number.isFinite(Number(subRow.default_pass_marks))
             ? Number(subRow.default_pass_marks)
@@ -7608,6 +7691,7 @@ export function handleLocalSqliteAction(
         hasRegistrations,
         eligibleRegSet,
         subjectId,
+        subjectCode: String(subRow?.subject_code || ''),
         assignmentId,
         assignmentSection: asn?.section_name,
       });
@@ -8405,9 +8489,9 @@ export function handleLocalSqliteAction(
       `);
       const insertAssignment = db.prepare(`
         INSERT INTO Teacher_Assignments (
-          assignment_id, teacher_id, college_id, subject_id, class_id, academic_session,
-          section_name, is_active, created_by, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
+          assignment_id, college_id, teacher_id, subject_id, class_id, academic_session,
+          section_name, assigned_by, is_active, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
       `);
 
       const defaultHash = hashPassword(defaultPassword);
@@ -8480,14 +8564,13 @@ export function handleLocalSqliteAction(
             if (matchedClassId && matchedSubjectId) {
               insertAssignment.run(
                 `ASN-${crypto.randomUUID().slice(0, 10)}`,
-                teacherId,
                 collegeId,
+                teacherId,
                 matchedSubjectId,
                 matchedClassId,
                 academicSession,
                 sectionName,
                 auth.sanitized.user_id,
-                now,
                 now
               );
               assignedCount += 1;

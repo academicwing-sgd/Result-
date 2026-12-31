@@ -6,11 +6,13 @@
  */
 const TeacherService = {
   resolveTeacherProfile_: function (userId) {
-    const teacher = SheetRepository.readAll('Teachers').find(function (t) {
-      return String(t.user_id) === String(userId);
+    const uid = String(userId || '').trim();
+    const matches = SheetRepository.readAll('Teachers').filter(function (t) {
+      return String(t.user_id || '').trim() === uid;
     });
-    if (!teacher) throw new Error('FORBIDDEN: Teacher profile not found.');
-    return teacher;
+    if (matches.length === 0) throw new Error('FORBIDDEN: Teacher profile not found.');
+    const active = matches.find(function (t) { return SheetRepository.isTrue(t.is_active); });
+    return active || matches[matches.length - 1];
   },
 
   getTeacherRecords: function (token, payload) {
@@ -39,8 +41,54 @@ const TeacherService = {
 
   normalizeSectionToken_: function (raw) {
     const cleaned = String(raw || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim().toUpperCase();
-    if (!cleaned || cleaned === 'ALL' || cleaned === 'ALL SECTIONS' || cleaned === 'NONE' || cleaned === '-') return '';
+    if (
+      !cleaned ||
+      cleaned === 'ALL' ||
+      cleaned === 'ALL SECTIONS' ||
+      cleaned === 'ALL / NO SECTION' ||
+      cleaned === 'ALL/NO SECTION' ||
+      cleaned === 'NO SECTION' ||
+      cleaned === 'NONE' ||
+      cleaned === 'UNASSIGNED' ||
+      cleaned === 'N/A' ||
+      cleaned === '-'
+    ) {
+      return '';
+    }
     return cleaned.replace(/^(SECTION|SEC|GRP|GROUP)[\s.\-:#]+/i, '').trim();
+  },
+
+  parseEnrolledSubjectTokens_: function (raw) {
+    if (Array.isArray(raw)) {
+      return raw.map(function (v) { return String(v || '').trim(); }).filter(Boolean);
+    }
+    const str = String(raw || '').trim();
+    if (!str || str === '[]') return [];
+    try {
+      const parsed = JSON.parse(str);
+      if (Array.isArray(parsed)) {
+        return parsed.map(function (v) { return String(v || '').trim(); }).filter(Boolean);
+      }
+      if (typeof parsed === 'string') {
+        return parsed.split(/[,;|]+/).map(function (v) { return v.trim(); }).filter(Boolean);
+      }
+    } catch (_err) {
+      return str.split(/[,;|]+/).map(function (v) { return v.trim(); }).filter(Boolean);
+    }
+    return [];
+  },
+
+  matchesEnrolledSubject_: function (tokens, subjectId, subjectCode) {
+    if (!tokens || tokens.length === 0) return true;
+    const targetId = String(subjectId || '').trim().toUpperCase();
+    const targetCode = String(subjectCode || '').trim().toUpperCase();
+    for (let i = 0; i < tokens.length; i++) {
+      const tok = String(tokens[i] || '').trim().toUpperCase();
+      if (!tok) continue;
+      if (tok === targetId) return true;
+      if (targetCode && tok === targetCode) return true;
+    }
+    return false;
   },
 
   readRosterExclusionsMap_: function () {
@@ -61,17 +109,20 @@ const TeacherService = {
   writeRosterExclusionsMap_: function (map, updatedBy) {
     const now = new Date().toISOString();
     const key = 'ASSIGNMENT_ROSTER_EXCLUSIONS_JSON';
-    const existing = SheetRepository.findById('Settings', 'setting_key', key);
+    const existing = SheetRepository.readAll('Settings').find(function (s) {
+      return String(s.setting_key) === key;
+    });
     if (existing) {
-      SheetRepository.updateRow('Settings', existing.rowIndex, {
+      SheetRepository.updateRowByKey('Settings', 'setting_key', key, {
         setting_value: JSON.stringify(map),
         updated_by: updatedBy,
         updated_at: now
       });
     } else {
-      SheetRepository.insertRow('Settings', {
+      SheetRepository.appendRow('Settings', {
         setting_key: key,
         setting_value: JSON.stringify(map),
+        value_type: 'JSON',
         description: 'Per-assignment hidden/excluded irrelevant student IDs for teacher mark sheets',
         updated_by: updatedBy,
         updated_at: now
@@ -79,34 +130,45 @@ const TeacherService = {
     }
   },
 
-  resolveEligibleStudents_: function (collegeId, examId, classId, subjectId, assignmentId, assignmentSection) {
-    const regRows = SheetRepository.readAll('Student_Exam_Registrations').filter(function (r) {
+  resolveEligibleStudents_: function (collegeId, examId, classId, subjectId, assignmentId, assignmentSection, subjectCode) {
+    const cid = String(collegeId || '').trim();
+    const eid = String(examId || '').trim();
+    const clid = String(classId || '').trim();
+    const sid = String(subjectId || '').trim();
+    const regRows = eid ? SheetRepository.readAll('Student_Exam_Registrations').filter(function (r) {
       return (
-        String(r.exam_id) === String(examId) &&
-        String(r.college_id) === String(collegeId) &&
-        String(r.class_id) === String(classId) &&
-        String(r.subject_id) === String(subjectId)
+        String(r.exam_id || '').trim() === eid &&
+        String(r.college_id || '').trim() === cid &&
+        String(r.class_id || '').trim() === clid &&
+        String(r.subject_id || '').trim() === sid
       );
-    });
-    const hasRegistrations = regRows.length > 0;
+    }) : [];
     const eligibleRegSet = {};
+    let eligibleRegCount = 0;
     regRows.forEach(function (r) {
-      if (SheetRepository.isTrue(r.is_eligible)) eligibleRegSet[String(r.student_id)] = true;
+      if (SheetRepository.isTrue(r.is_eligible)) {
+        const stId = String(r.student_id || '').trim();
+        if (stId && !eligibleRegSet[stId]) {
+          eligibleRegSet[stId] = true;
+          eligibleRegCount++;
+        }
+      }
     });
+    const useRegistrations = regRows.length > 0 && eligibleRegCount > 0;
 
     const exclusionsMap = this.readRosterExclusionsMap_();
-    const hiddenEntry = assignmentId ? exclusionsMap[String(assignmentId)] : null;
+    const hiddenEntry = assignmentId ? exclusionsMap[String(assignmentId).trim()] : null;
     const hiddenSet = {};
     if (hiddenEntry && Array.isArray(hiddenEntry.hidden_student_ids)) {
       hiddenEntry.hidden_student_ids.forEach(function (id) {
-        if (id) hiddenSet[String(id)] = true;
+        if (id) hiddenSet[String(id).trim()] = true;
       });
     }
 
     const students = SheetRepository.readAll('Students').filter(function (s) {
       return (
-        String(s.college_id) === String(collegeId) &&
-        String(s.class_id) === String(classId) &&
+        String(s.college_id || '').trim() === cid &&
+        String(s.class_id || '').trim() === clid &&
         SheetRepository.isTrue(s.is_active)
       );
     });
@@ -115,21 +177,17 @@ const TeacherService = {
       return String(a.roll_no || '').localeCompare(String(b.roll_no || ''));
     });
 
+    const self = this;
     let pool = students.filter(function (st) {
-      if (hiddenSet[String(st.student_id)]) return false;
-      if (hasRegistrations) return Boolean(eligibleRegSet[String(st.student_id)]);
-      try {
-        const parsed = JSON.parse(String(st.enrolled_subject_ids || '[]'));
-        if (!Array.isArray(parsed) || parsed.length === 0) return true;
-        return parsed.map(String).indexOf(String(subjectId)) !== -1;
-      } catch (_err) {
-        return true;
-      }
+      const stId = String(st.student_id || '').trim();
+      if (hiddenSet[stId]) return false;
+      if (useRegistrations) return Boolean(eligibleRegSet[stId]);
+      const tokens = self.parseEnrolledSubjectTokens_(st.enrolled_subject_ids);
+      return self.matchesEnrolledSubject_(tokens, sid, subjectCode);
     });
 
     const aSec = this.normalizeSectionToken_(assignmentSection);
     if (aSec) {
-      const self = this;
       pool = pool.filter(function (st) {
         return self.normalizeSectionToken_(st.section_name) === aSec;
       });
@@ -141,98 +199,120 @@ const TeacherService = {
   getDashboard: function (token) {
     const auth = Security.requireSession(token, ['TEACHER']);
     const teacher = this.resolveTeacherProfile_(auth.user.user_id);
-    const teacherId = String(teacher.teacher_id);
-    const collegeId = String(teacher.college_id);
+    const teacherId = String(teacher.teacher_id || '').trim();
+    const collegeId = String(teacher.college_id || '').trim();
     SheetRepository.prefetch([
       'Colleges', 'Teacher_Assignments', 'Classes', 'Subjects', 'Examinations',
-      'Exam_Classes', 'Exam_Subjects', 'Students', 'Teacher_Submissions', 'Result_Entries'
+      'Exam_Classes', 'Exam_Subjects', 'Students', 'Student_Exam_Registrations',
+      'Teacher_Submissions', 'Result_Entries', 'Settings'
     ]);
 
     const college = SheetRepository.readAll('Colleges').find(function (c) {
-      return String(c.college_id) === collegeId;
+      return String(c.college_id || '').trim() === collegeId;
     }) || {};
-    const assignments = SheetRepository.readAll('Teacher_Assignments').filter(function (a) {
-      return String(a.teacher_id) === teacherId && String(a.college_id) === collegeId && SheetRepository.isTrue(a.is_active);
+    const allTeacherAssignments = SheetRepository.readAll('Teacher_Assignments').filter(function (a) {
+      return String(a.teacher_id || '').trim() === teacherId && String(a.college_id || '').trim() === collegeId;
     });
+    const assignments = allTeacherAssignments.filter(function (a) {
+      return SheetRepository.isTrue(a.is_active);
+    });
+    const inactiveAssignmentsCount = allTeacherAssignments.length - assignments.length;
     const classes = SheetRepository.readAll('Classes');
     const subjects = SheetRepository.readAll('Subjects');
     const classMap = {};
-    classes.forEach(function (c) { classMap[String(c.class_id)] = c; });
+    classes.forEach(function (c) { classMap[String(c.class_id || '').trim()] = c; });
     const subjectMap = {};
-    subjects.forEach(function (s) { subjectMap[String(s.subject_id)] = s; });
+    subjects.forEach(function (s) { subjectMap[String(s.subject_id || '').trim()] = s; });
 
     const assignedClassesMap = {};
     const assignedSubjectsMap = {};
     assignments.forEach(function (a) {
-      const cls = classMap[String(a.class_id)] || {};
-      const sub = subjectMap[String(a.subject_id)] || {};
-      if (!assignedClassesMap[String(a.class_id)]) {
-        assignedClassesMap[String(a.class_id)] = {
-          class_id: String(a.class_id),
+      const cid = String(a.class_id || '').trim();
+      const sid = String(a.subject_id || '').trim();
+      const cls = classMap[cid] || {};
+      const sub = subjectMap[sid] || {};
+      if (!assignedClassesMap[cid]) {
+        assignedClassesMap[cid] = {
+          class_id: cid,
           class_code: String(cls.class_code || ''),
-          class_name: String(cls.class_name || a.class_id),
+          class_name: String(cls.class_name || cid),
           year_level: Number(cls.year_level) === 2 ? 2 : 1
         };
       }
-      if (!assignedSubjectsMap[String(a.subject_id)]) {
-        assignedSubjectsMap[String(a.subject_id)] = {
-          subject_id: String(a.subject_id),
+      if (!assignedSubjectsMap[sid]) {
+        assignedSubjectsMap[sid] = {
+          subject_id: sid,
           subject_code: String(sub.subject_code || ''),
-          subject_name: String(sub.subject_name || a.subject_id)
+          subject_name: String(sub.subject_name || sid)
         };
       }
     });
 
     const exams = SheetRepository.readAll('Examinations').filter(function (e) {
-      return String(e.status) !== 'DRAFT';
+      return String(e.status || '').trim().toUpperCase() !== 'DRAFT';
     });
-    const activeExams = exams.filter(function (e) { return String(e.status) === 'ACTIVE'; });
-    const previousExams = exams.filter(function (e) { return String(e.status) !== 'ACTIVE'; });
+    const activeExams = exams.filter(function (e) { return String(e.status || '').trim().toUpperCase() === 'ACTIVE'; });
+    const previousExams = exams.filter(function (e) { return String(e.status || '').trim().toUpperCase() !== 'ACTIVE'; });
 
     const examSubjectMap = {};
+    const disabledExamSubjectKeys = {};
     SheetRepository.readAll('Exam_Subjects').forEach(function (es) {
+      const key = String(es.exam_id || '').trim() + '::' + String(es.class_id || '').trim() + '::' + String(es.subject_id || '').trim();
       if (SheetRepository.isTrue(es.is_enabled)) {
-        examSubjectMap[String(es.exam_id) + '::' + String(es.class_id) + '::' + String(es.subject_id)] = es;
+        examSubjectMap[key] = es;
+      } else {
+        disabledExamSubjectKeys[key] = true;
       }
     });
 
     const submissions = SheetRepository.readAll('Teacher_Submissions').filter(function (s) {
-      return String(s.teacher_id) === teacherId && String(s.college_id) === collegeId;
+      return String(s.teacher_id || '').trim() === teacherId && String(s.college_id || '').trim() === collegeId;
     });
     const subByAssignment = {};
     const subByKey = {};
     submissions.forEach(function (s) {
       if (s.assignment_id) {
-        subByAssignment[String(s.exam_id) + '::' + String(s.assignment_id)] = s;
+        subByAssignment[String(s.exam_id || '').trim() + '::' + String(s.assignment_id || '').trim()] = s;
       } else {
-        subByKey[String(s.exam_id) + '::' + String(s.class_id) + '::' + String(s.subject_id)] = s;
+        subByKey[String(s.exam_id || '').trim() + '::' + String(s.class_id || '').trim() + '::' + String(s.subject_id || '').trim()] = s;
       }
     });
 
     const allEntries = SheetRepository.readAll('Result_Entries').filter(function (e) {
-      return String(e.teacher_id) === teacherId && String(e.college_id) === collegeId;
+      return String(e.teacher_id || '').trim() === teacherId && String(e.college_id || '').trim() === collegeId;
     });
 
     function buildCard(exam, a, es) {
-      const examId = String(exam.exam_id);
-      const classId = String(a.class_id);
-      const subjectId = String(a.subject_id);
-      const assignmentId = String(a.assignment_id || '');
+      const examId = String(exam.exam_id || '').trim();
+      const classId = String(a.class_id || '').trim();
+      const subjectId = String(a.subject_id || '').trim();
+      const assignmentId = String(a.assignment_id || '').trim();
       const cls = classMap[classId] || {};
       const sub = subjectMap[subjectId] || {};
       const subRec = subByAssignment[examId + '::' + assignmentId] || subByKey[examId + '::' + classId + '::' + subjectId];
       const status = subRec ? String(subRec.status) : 'NOT_STARTED';
-      const eligiblePool = TeacherService.resolveEligibleStudents_(collegeId, examId, classId, subjectId, assignmentId, a.section_name);
+      const eligiblePool = TeacherService.resolveEligibleStudents_(
+        collegeId,
+        examId,
+        classId,
+        subjectId,
+        assignmentId,
+        a.section_name,
+        sub.subject_code
+      );
       const eligibleCount = eligiblePool.length;
       const eligibleIdMap = {};
-      eligiblePool.forEach(function (st) { eligibleIdMap[String(st.student_id)] = true; });
+      eligiblePool.forEach(function (st) { eligibleIdMap[String(st.student_id || '').trim()] = true; });
       const enteredCount = allEntries.filter(function (e) {
-        return String(e.exam_id) === examId && String(e.class_id) === classId && String(e.subject_id) === subjectId && eligibleIdMap[String(e.student_id)];
+        return String(e.exam_id || '').trim() === examId &&
+          String(e.class_id || '').trim() === classId &&
+          String(e.subject_id || '').trim() === subjectId &&
+          eligibleIdMap[String(e.student_id || '').trim()];
       }).length;
 
       let isReadonly = false;
       let readonlyReason = null;
-      if (String(exam.status) !== 'ACTIVE') {
+      if (String(exam.status || '').trim().toUpperCase() !== 'ACTIVE') {
         isReadonly = true;
         readonlyReason = 'Examination status is ' + String(exam.status) + '.';
       } else if (status === 'APPROVED') {
@@ -243,8 +323,10 @@ const TeacherService = {
         readonlyReason = 'Submitted and awaiting College Controller review.';
       }
 
+      const useLiveTotal = !subRec || status === 'NOT_STARTED' || status === 'DRAFT' || status === 'RETURNED';
+
       return {
-        assignment_id: String(a.assignment_id || ''),
+        assignment_id: assignmentId,
         exam_id: examId,
         exam_code: String(exam.exam_code || ''),
         exam_title: String(exam.exam_title || ''),
@@ -260,18 +342,18 @@ const TeacherService = {
         subject_code: String(sub.subject_code || ''),
         subject_name: String(sub.subject_name || subjectId),
         section_name: String(a.section_name || ''),
-        grading_mode: String(es.grading_mode || sub.grading_mode || 'MARKS').toUpperCase() === 'PASS_FAIL' ? 'PASS_FAIL' : 'MARKS',
-        max_marks: (es.max_marks !== null && es.max_marks !== undefined && String(es.max_marks).trim() !== '' && isFinite(Number(es.max_marks)))
+        grading_mode: String((es && es.grading_mode) || sub.grading_mode || 'MARKS').toUpperCase() === 'PASS_FAIL' ? 'PASS_FAIL' : 'MARKS',
+        max_marks: (es && es.max_marks !== null && es.max_marks !== undefined && String(es.max_marks).trim() !== '' && isFinite(Number(es.max_marks)))
           ? Number(es.max_marks)
           : (sub.default_max_marks !== null && sub.default_max_marks !== undefined && String(sub.default_max_marks).trim() !== '' && isFinite(Number(sub.default_max_marks)) ? Number(sub.default_max_marks) : 100),
-        pass_marks: (es.pass_marks !== null && es.pass_marks !== undefined && String(es.pass_marks).trim() !== '' && isFinite(Number(es.pass_marks)))
+        pass_marks: (es && es.pass_marks !== null && es.pass_marks !== undefined && String(es.pass_marks).trim() !== '' && isFinite(Number(es.pass_marks)))
           ? Number(es.pass_marks)
           : (sub.default_pass_marks !== null && sub.default_pass_marks !== undefined && String(sub.default_pass_marks).trim() !== '' && isFinite(Number(sub.default_pass_marks)) ? Number(sub.default_pass_marks) : 33),
         student_count: eligibleCount,
         submission_id: subRec ? String(subRec.submission_id) : null,
         status: status,
         workflow_status: AuditNotificationService.mapTeacherWorkflowStatus_(subRec ? (subRec.workflow_status || subRec.status) : 'DRAFT'),
-        total_students: subRec ? Number(subRec.total_students || eligibleCount) : eligibleCount,
+        total_students: useLiveTotal ? eligibleCount : Number(subRec.total_students || eligibleCount),
         entered_count: enteredCount,
         appeared_count: subRec ? Number(subRec.appeared_count || 0) : 0,
         absent_count: subRec ? Number(subRec.absent_count || 0) : 0,
@@ -290,9 +372,17 @@ const TeacherService = {
 
     const activeSheets = [];
     activeExams.forEach(function (exam) {
+      const eid = String(exam.exam_id || '').trim();
       assignments.forEach(function (a) {
-        const es = examSubjectMap[String(exam.exam_id) + '::' + String(a.class_id) + '::' + String(a.subject_id)];
-        if (es) activeSheets.push(buildCard(exam, a, es));
+        const key = eid + '::' + String(a.class_id || '').trim() + '::' + String(a.subject_id || '').trim();
+        if (disabledExamSubjectKeys[key]) return;
+        const subFallback = subjectMap[String(a.subject_id || '').trim()] || {};
+        const es = examSubjectMap[key] || {
+          grading_mode: subFallback.grading_mode || 'MARKS',
+          max_marks: subFallback.default_max_marks,
+          pass_marks: subFallback.default_pass_marks
+        };
+        activeSheets.push(buildCard(exam, a, es));
       });
     });
 
@@ -346,21 +436,34 @@ const TeacherService = {
         is_active: SheetRepository.isTrue(auth.user.is_active) && SheetRepository.isTrue(teacher.is_active),
         must_change_password: SheetRepository.isTrue(auth.user.must_change_password),
         last_login_at: auth.user.last_login_at ? String(auth.user.last_login_at) : null,
+        inactive_assignments_count: inactiveAssignmentsCount,
         assigned_classes: Object.keys(assignedClassesMap).map(function (k) { return assignedClassesMap[k]; }),
         assigned_subjects: Object.keys(assignedSubjectsMap).map(function (k) { return assignedSubjectsMap[k]; }),
         assignments: assignments.map(function (a) {
-          const cls = classMap[String(a.class_id)] || {};
-          const sub = subjectMap[String(a.subject_id)] || {};
+          const cid = String(a.class_id || '').trim();
+          const sid = String(a.subject_id || '').trim();
+          const aid = String(a.assignment_id || '').trim();
+          const cls = classMap[cid] || {};
+          const sub = subjectMap[sid] || {};
           return {
-            assignment_id: String(a.assignment_id),
-            subject_id: String(a.subject_id),
+            assignment_id: aid,
+            subject_id: sid,
             subject_code: String(sub.subject_code || ''),
-            subject_name: String(sub.subject_name || a.subject_id),
-            class_id: String(a.class_id),
-            class_name: String(cls.class_name || a.class_id),
+            subject_name: String(sub.subject_name || sid),
+            class_id: cid,
+            class_name: String(cls.class_name || cid),
             year_level: Number(cls.year_level) === 2 ? 2 : 1,
             academic_session: String(a.academic_session || ''),
             section_name: String(a.section_name || ''),
+            student_count: TeacherService.resolveEligibleStudents_(
+              collegeId,
+              '',
+              cid,
+              sid,
+              aid,
+              a.section_name,
+              sub.subject_code
+            ).length,
             is_active: true
           };
         })
@@ -385,8 +488,8 @@ const TeacherService = {
   getSheet: function (token, payload) {
     const auth = Security.requireSession(token, ['TEACHER']);
     const teacher = this.resolveTeacherProfile_(auth.user.user_id);
-    const ownTeacherId = String(teacher.teacher_id);
-    const collegeId = String(teacher.college_id);
+    const ownTeacherId = String(teacher.teacher_id || '').trim();
+    const collegeId = String(teacher.college_id || '').trim();
 
     const p = payload || {};
     const submissionIdParam = String(p.submission_id || '').trim();
@@ -397,7 +500,8 @@ const TeacherService = {
     let assignmentId = assignmentIdParam;
     SheetRepository.prefetch([
       'Teacher_Submissions', 'Teacher_Assignments', 'Examinations', 'Exam_Classes',
-      'Exam_Subjects', 'Classes', 'Subjects', 'Students', 'Result_Entries', 'College_Submissions'
+      'Exam_Subjects', 'Classes', 'Subjects', 'Students', 'Student_Exam_Registrations',
+      'Result_Entries', 'College_Submissions', 'Settings'
     ]);
 
     const allSubs = SheetRepository.readAll('Teacher_Submissions');
@@ -465,20 +569,23 @@ const TeacherService = {
       throw new Error('FORBIDDEN: Teachers cannot view unpublished draft examinations.');
     }
 
-    const examSub = SheetRepository.readAll('Exam_Subjects').find(function (es) {
+    const examSubAny = SheetRepository.readAll('Exam_Subjects').find(function (es) {
       return (
-        String(es.exam_id) === examId &&
-        String(es.class_id) === classId &&
-        String(es.subject_id) === subjectId &&
-        SheetRepository.isTrue(es.is_enabled)
+        String(es.exam_id || '').trim() === examId &&
+        String(es.class_id || '').trim() === classId &&
+        String(es.subject_id || '').trim() === subjectId
       );
     });
-    if (!examSub && !existingSub) {
+    const examSub = examSubAny && SheetRepository.isTrue(examSubAny.is_enabled) ? examSubAny : null;
+    if (examSubAny && !examSub && !existingSub) {
+      throw new Error('FORBIDDEN: This subject and class are disabled for the selected examination.');
+    }
+    if (!examSub && !existingSub && String(exam.status || '').trim().toUpperCase() !== 'ACTIVE') {
       throw new Error('FORBIDDEN: This subject and class are not configured for the selected examination.');
     }
 
-    const cls = SheetRepository.readAll('Classes').find(function (c) { return String(c.class_id) === classId; }) || {};
-    const sub = SheetRepository.readAll('Subjects').find(function (s) { return String(s.subject_id) === subjectId; }) || {};
+    const cls = SheetRepository.readAll('Classes').find(function (c) { return String(c.class_id || '').trim() === classId; }) || {};
+    const sub = SheetRepository.readAll('Subjects').find(function (s) { return String(s.subject_id || '').trim() === subjectId; }) || {};
 
     const gradingMode = String((examSub && examSub.grading_mode) || sub.grading_mode || 'MARKS').toUpperCase() === 'PASS_FAIL' ? 'PASS_FAIL' : 'MARKS';
     const maxMarks = (examSub && examSub.max_marks !== null && examSub.max_marks !== undefined && String(examSub.max_marks).trim() !== '' && isFinite(Number(examSub.max_marks)))
@@ -488,7 +595,7 @@ const TeacherService = {
       ? Number(examSub.pass_marks)
       : (sub.default_pass_marks !== null && sub.default_pass_marks !== undefined && String(sub.default_pass_marks).trim() !== '' && isFinite(Number(sub.default_pass_marks)) ? Number(sub.default_pass_marks) : 33);
 
-    const eligibleStudents = this.resolveEligibleStudents_(collegeId, examId, classId, subjectId, assignmentId, asnRow && asnRow.section_name);
+    const eligibleStudents = this.resolveEligibleStudents_(collegeId, examId, classId, subjectId, assignmentId, asnRow && asnRow.section_name, sub.subject_code);
     const savedEntries = SheetRepository.readAll('Result_Entries').filter(function (e) {
       return (
         String(e.exam_id) === examId &&
@@ -598,8 +705,8 @@ const TeacherService = {
   saveOrSubmit_: function (token, payload, mode, ipHash) {
     const auth = Security.requireSession(token, ['TEACHER']);
     const teacher = this.resolveTeacherProfile_(auth.user.user_id);
-    const ownTeacherId = String(teacher.teacher_id);
-    const collegeId = String(teacher.college_id);
+    const ownTeacherId = String(teacher.teacher_id || '').trim();
+    const collegeId = String(teacher.college_id || '').trim();
 
     const p = payload || {};
     const examId = String(p.exam_id || '').trim();
@@ -637,30 +744,32 @@ const TeacherService = {
       assignmentId = String(asn.assignment_id);
     }
 
-    const examSub = SheetRepository.readAll('Exam_Subjects').find(function (es) {
+    const examSubAny = SheetRepository.readAll('Exam_Subjects').find(function (es) {
       return (
-        String(es.exam_id) === examId &&
-        String(es.class_id) === classId &&
-        String(es.subject_id) === subjectId &&
-        SheetRepository.isTrue(es.is_enabled)
+        String(es.exam_id || '').trim() === examId &&
+        String(es.class_id || '').trim() === classId &&
+        String(es.subject_id || '').trim() === subjectId
       );
     });
-    if (!examSub) throw new Error('FORBIDDEN: This subject and class are not configured in the selected examination.');
+    if (examSubAny && !SheetRepository.isTrue(examSubAny.is_enabled)) {
+      throw new Error('FORBIDDEN: This subject and class are disabled in the selected examination.');
+    }
+    const examSub = examSubAny && SheetRepository.isTrue(examSubAny.is_enabled) ? examSubAny : null;
 
     const allSubsForSave = SheetRepository.readAll('Teacher_Submissions');
     const existingSub = (assignmentId
       ? allSubsForSave.find(function (s) {
-          return String(s.exam_id) === examId &&
-            String(s.college_id) === collegeId &&
-            String(s.assignment_id) === assignmentId;
+          return String(s.exam_id || '').trim() === examId &&
+            String(s.college_id || '').trim() === collegeId &&
+            String(s.assignment_id || '').trim() === assignmentId;
         })
       : null) || allSubsForSave.find(function (s) {
       return (
-        String(s.exam_id) === examId &&
-        String(s.college_id) === collegeId &&
-        String(s.teacher_id) === ownTeacherId &&
-        String(s.class_id) === classId &&
-        String(s.subject_id) === subjectId &&
+        String(s.exam_id || '').trim() === examId &&
+        String(s.college_id || '').trim() === collegeId &&
+        String(s.teacher_id || '').trim() === ownTeacherId &&
+        String(s.class_id || '').trim() === classId &&
+        String(s.subject_id || '').trim() === subjectId &&
         !String(s.assignment_id || '').trim()
       );
     });
@@ -673,16 +782,16 @@ const TeacherService = {
       }
     }
 
-    const subRow = SheetRepository.readAll('Subjects').find(function (s) { return String(s.subject_id) === subjectId; }) || {};
-    const gradingMode = String(examSub.grading_mode || subRow.grading_mode || 'MARKS').toUpperCase() === 'PASS_FAIL' ? 'PASS_FAIL' : 'MARKS';
-    const maxMarks = (examSub.max_marks !== null && examSub.max_marks !== undefined && String(examSub.max_marks).trim() !== '' && isFinite(Number(examSub.max_marks)))
+    const subRow = SheetRepository.readAll('Subjects').find(function (s) { return String(s.subject_id || '').trim() === subjectId; }) || {};
+    const gradingMode = String((examSub && examSub.grading_mode) || subRow.grading_mode || 'MARKS').toUpperCase() === 'PASS_FAIL' ? 'PASS_FAIL' : 'MARKS';
+    const maxMarks = (examSub && examSub.max_marks !== null && examSub.max_marks !== undefined && String(examSub.max_marks).trim() !== '' && isFinite(Number(examSub.max_marks)))
       ? Number(examSub.max_marks)
       : (subRow.default_max_marks !== null && subRow.default_max_marks !== undefined && String(subRow.default_max_marks).trim() !== '' && isFinite(Number(subRow.default_max_marks)) ? Number(subRow.default_max_marks) : 100);
-    const passMarks = (examSub.pass_marks !== null && examSub.pass_marks !== undefined && String(examSub.pass_marks).trim() !== '' && isFinite(Number(examSub.pass_marks)))
+    const passMarks = (examSub && examSub.pass_marks !== null && examSub.pass_marks !== undefined && String(examSub.pass_marks).trim() !== '' && isFinite(Number(examSub.pass_marks)))
       ? Number(examSub.pass_marks)
       : (subRow.default_pass_marks !== null && subRow.default_pass_marks !== undefined && String(subRow.default_pass_marks).trim() !== '' && isFinite(Number(subRow.default_pass_marks)) ? Number(subRow.default_pass_marks) : 33);
 
-    const eligibleStudents = this.resolveEligibleStudents_(collegeId, examId, classId, subjectId, assignmentId, asn && asn.section_name);
+    const eligibleStudents = this.resolveEligibleStudents_(collegeId, examId, classId, subjectId, assignmentId, asn && asn.section_name, subRow.subject_code);
     if (eligibleStudents.length === 0) {
       throw new Error('VALIDATION: No eligible students are enrolled for this class and subject.');
     }
@@ -932,9 +1041,14 @@ const TeacherService = {
       map[assignmentId] = { hidden_student_ids: hiddenIds, updated_at: now, updated_by: auth.user.user_id };
     }
     this.writeRosterExclusionsMap_(map, auth.user.user_id);
-    AuditNotificationService.writeAudit(
-      auth.user.user_id, auth.user.role, 'ROSTER_EXCLUSIONS_UPDATED', 'Teacher_Assignments', assignmentId,
-      'Updated hidden irrelevant students (' + hiddenIds.length + ') for assignment ' + assignmentId, ipHash
+    AuditNotificationService.log(
+      auth.user,
+      'ROSTER_EXCLUSIONS_UPDATED',
+      'Teacher_Assignments',
+      assignmentId,
+      'Updated hidden irrelevant students (' + hiddenIds.length + ') for assignment ' + assignmentId,
+      { hidden_count: hiddenIds.length },
+      ipHash
     );
     return { assignment_id: assignmentId, hidden_student_ids: hiddenIds, updated_at: now };
   },
@@ -963,9 +1077,14 @@ const TeacherService = {
       map[assignmentId] = { hidden_student_ids: hiddenIds, updated_at: now, updated_by: auth.user.user_id };
     }
     this.writeRosterExclusionsMap_(map, auth.user.user_id);
-    AuditNotificationService.writeAudit(
-      auth.user.user_id, auth.user.role, 'TEACHER_HIDDEN_STUDENTS_UPDATED', 'Teacher_Assignments', assignmentId,
-      'Teacher updated hidden students list (' + hiddenIds.length + ') for assignment ' + assignmentId, ipHash
+    AuditNotificationService.log(
+      auth.user,
+      'TEACHER_HIDDEN_STUDENTS_UPDATED',
+      'Teacher_Assignments',
+      assignmentId,
+      'Teacher updated hidden students list (' + hiddenIds.length + ') for assignment ' + assignmentId,
+      { hidden_count: hiddenIds.length },
+      ipHash
     );
     return { assignment_id: assignmentId, hidden_student_ids: hiddenIds, updated_at: now };
   }

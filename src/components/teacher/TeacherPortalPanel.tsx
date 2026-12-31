@@ -2757,10 +2757,52 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
         </div>
 
         {filteredActiveSheets.length === 0 ? (
-          <div className="rounded-lg border border-slate-200 bg-slate-50 p-5 text-sm text-slate-600">
-            {profile.assignments.length === 0
-              ? 'No subjects or classes are assigned to your account yet. Contact your College Controller.'
-              : 'No active examinations currently include your assigned subjects.'}
+          <div className="space-y-4">
+            {(profile.inactive_assignments_count || 0) > 0 ? (
+              <div className="rounded-lg border border-amber-300 bg-amber-50 p-4 text-xs sm:text-sm text-amber-900 flex items-start gap-2.5">
+                <AlertTriangle className="h-4 w-4 text-amber-700 shrink-0 mt-0.5" />
+                <span>
+                  <strong>{profile.inactive_assignments_count} assignment(s)</strong> on your account are currently marked{' '}
+                  <strong>Inactive</strong> by your College Controller. Ask your Controller to click{' '}
+                  <strong>Activate</strong> in Faculty &amp; Assignments so those classes and students appear here.
+                </span>
+              </div>
+            ) : null}
+
+            {profile.assignments.length === 0 ? (
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-5 text-sm text-slate-600">
+                No active subjects or classes are assigned to your account yet. Contact your College Controller.
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 text-xs sm:text-sm text-slate-700">
+                  Your assigned classes and enrolled students are shown below. Result entry sheets will unlock here as soon as an active examination is opened by the District Focal Person.
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                  {profile.assignments.map((asn) => (
+                    <div
+                      key={`asn-card-${asn.assignment_id}`}
+                      className="border border-slate-200 rounded-xl p-4 flex flex-col justify-between gap-2 bg-white"
+                    >
+                      <div className="flex items-center justify-between gap-2 text-xs text-slate-500">
+                        <span className="font-mono truncate">{asn.subject_code || asn.subject_id}</span>
+                        <span className="text-slate-600 font-medium">Awaiting Active Exam</span>
+                      </div>
+                      <h4 className="text-base font-semibold text-slate-900">
+                        {asn.class_name} · {asn.subject_name}
+                      </h4>
+                      <p className="text-xs text-slate-500 font-mono tabular-nums">
+                        {asn.academic_session}
+                        {asn.section_name
+                          ? ` · ${/^sec(tion)?\b/i.test(asn.section_name.trim()) ? asn.section_name.trim() : `Sec ${asn.section_name.trim()}`}`
+                          : ' · All Sections'}
+                        {typeof asn.student_count === 'number' ? ` · ${asn.student_count} student(s)` : ''}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">

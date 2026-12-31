@@ -392,25 +392,38 @@ const ControllerService = {
       throw new Error('VALIDATION: Teacher, class, subject, and academic session are required.');
     }
 
-    const teacher = SheetRepository.readAll('Teachers').find(function (t) { return String(t.teacher_id) === teacherId; });
+    const teacher = SheetRepository.readAll('Teachers').find(function (t) { return String(t.teacher_id || '').trim() === teacherId; });
     if (!teacher) throw new Error('NOT_FOUND: Selected teacher not found.');
-    if (String(teacher.college_id) !== String(collegeId)) {
+    if (String(teacher.college_id || '').trim() !== String(collegeId).trim()) {
       throw new Error('FORBIDDEN: Teacher belongs to a different college.');
     }
 
     if (isActive) {
       const normSec = function (raw) {
         const cleaned = String(raw || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim().toUpperCase();
-        if (!cleaned || cleaned === 'ALL' || cleaned === 'ALL SECTIONS' || cleaned === 'NONE' || cleaned === '-') return '';
+        if (
+          !cleaned ||
+          cleaned === 'ALL' ||
+          cleaned === 'ALL SECTIONS' ||
+          cleaned === 'ALL / NO SECTION' ||
+          cleaned === 'ALL/NO SECTION' ||
+          cleaned === 'NO SECTION' ||
+          cleaned === 'NONE' ||
+          cleaned === 'UNASSIGNED' ||
+          cleaned === 'N/A' ||
+          cleaned === '-'
+        ) {
+          return '';
+        }
         return cleaned.replace(/^(SECTION|SEC|GRP|GROUP)[\s.\-:#]+/i, '').trim();
       };
       const targetSecNorm = normSec(p.section_name);
       const dup = SheetRepository.readAll('Teacher_Assignments').find(function (a) {
-        return String(a.college_id) === String(collegeId) &&
-          String(a.teacher_id) === teacherId &&
-          String(a.subject_id) === subjectId &&
-          String(a.class_id) === classId &&
-          String(a.academic_session) === session &&
+        return String(a.college_id || '').trim() === String(collegeId).trim() &&
+          String(a.teacher_id || '').trim() === teacherId &&
+          String(a.subject_id || '').trim() === subjectId &&
+          String(a.class_id || '').trim() === classId &&
+          String(a.academic_session || '').trim() === session &&
           SheetRepository.isTrue(a.is_active) &&
           normSec(a.section_name) === targetSecNorm;
       });
