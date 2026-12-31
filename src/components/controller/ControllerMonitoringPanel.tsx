@@ -949,7 +949,11 @@ export function ControllerMonitoringPanel({ onNavigate }: ControllerMonitoringPa
                       <tr key={en.result_id}>
                         <td className="py-2 pr-3 font-mono font-medium">{en.roll_no}</td>
                         <td className="py-2 px-3">{en.student_name}</td>
-                        <td className="py-2 px-3 text-right font-mono tabular-nums">
+                        <td
+                          className={`py-2 px-3 text-right font-mono tabular-nums${
+                            !en.is_absent && en.computed_status === 'FAIL' ? ' text-red-700' : ''
+                          }`}
+                        >
                           {en.is_absent ? 'ABS' : en.marks_obtained ?? '—'}
                         </td>
                         <td className="py-2 px-3 text-right font-mono text-xs text-slate-500 tabular-nums">

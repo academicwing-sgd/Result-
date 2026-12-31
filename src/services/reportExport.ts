@@ -2993,6 +2993,28 @@ export async function exportSubjectAwardListPdf(
       5: { halign: 'right', fontStyle: 'bold', cellWidth: 52 },
       6: { halign: 'center', fontStyle: 'bold', cellWidth: 52 },
     },
+    didParseCell: (hookData) => {
+      if (hookData.section === 'body' && hookData.column.index === 5) {
+        const st = sorted[hookData.row.index];
+        if (st) {
+          const status = String(st.computed_status || '').toUpperCase();
+          const isFailed =
+            !st.is_absent &&
+            status !== 'ABSENT' &&
+            (status === 'FAIL' ||
+              (status !== 'PASS' &&
+                payload.gradingMode !== 'PASS_FAIL' &&
+                st.marks_obtained !== null &&
+                st.marks_obtained !== undefined &&
+                st.marks_obtained !== '' &&
+                Number.isFinite(Number(st.marks_obtained)) &&
+                Number(st.marks_obtained) < Number(payload.passMarks)));
+          if (isFailed) {
+            hookData.cell.styles.textColor = [185, 28, 28];
+          }
+        }
+      }
+    },
     theme: 'grid',
     margin: { left: 36, right: 36, bottom: 95 },
   });
