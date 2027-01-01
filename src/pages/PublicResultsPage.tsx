@@ -4,6 +4,7 @@ import {
   Award,
   Check,
   CheckCircle2,
+  ChevronDown,
   Copy,
   Eye,
   EyeOff,
@@ -15,6 +16,7 @@ import {
   Share2,
   ShieldAlert,
   ShieldCheck,
+  X,
 } from 'lucide-react';
 import { apiClient } from '../services/apiClient';
 import { ButtonProgressFill } from '../components/common/ActionProgressBar';
@@ -143,6 +145,11 @@ export function PublicResultsPage({ onBackToLogin }: PublicResultsPageProps) {
   const [downloadingCert, setDownloadingCert] = useState(false);
   const [downloadingXlsx, setDownloadingXlsx] = useState(false);
   const [copiedSummary, setCopiedSummary] = useState(false);
+  const [collegeSearchQuery, setCollegeSearchQuery] = useState('');
+  const [collegeDropdownOpen, setCollegeDropdownOpen] = useState(false);
+  const [collegeHighlightedIndex, setCollegeHighlightedIndex] = useState(0);
+  const collegePickerRef = useRef<HTMLDivElement>(null);
+  const collegeInputRef = useRef<HTMLInputElement>(null);
   const accessCodeInputRef = useRef<HTMLInputElement>(null);
 
   const runLookup = useCallback(
@@ -283,6 +290,36 @@ export function PublicResultsPage({ onBackToLogin }: PublicResultsPageProps) {
     () => meta?.colleges.find((c) => c.college_id === collegeId) || null,
     [meta?.colleges, collegeId]
   );
+
+  const filteredColleges = useMemo(() => {
+    const all = meta?.colleges || [];
+    const tokens = collegeSearchQuery.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    if (tokens.length === 0) return all;
+    return all.filter((c) => {
+      const haystack = `${c.college_name || ''} ${c.college_code || ''} ${c.tehsil || ''}`.toLowerCase();
+      return tokens.every((tok) => haystack.includes(tok));
+    });
+  }, [meta?.colleges, collegeSearchQuery]);
+
+  useEffect(() => {
+    if (!collegeDropdownOpen) return;
+    const handleOutside = (event: MouseEvent) => {
+      if (collegePickerRef.current && !collegePickerRef.current.contains(event.target as Node)) {
+        setCollegeDropdownOpen(false);
+        setCollegeSearchQuery('');
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, [collegeDropdownOpen]);
+
+  const handleSelectCollege = (nextCollegeId: string) => {
+    setCollegeId(nextCollegeId);
+    setCollegeSearchQuery('');
+    setCollegeDropdownOpen(false);
+    setCollegeHighlightedIndex(0);
+    collegeInputRef.current?.blur();
+  };
 
   const handleLookup = async (e: FormEvent) => {
     e.preventDefault();
@@ -459,30 +496,186 @@ export function PublicResultsPage({ onBackToLogin }: PublicResultsPageProps) {
               </select>
             </div>
 
-            <div className="lg:col-span-2">
+            <div className="lg:col-span-2" ref={collegePickerRef}>
               <label htmlFor="pub-college" className="block text-xs font-medium text-slate-700 mb-1.5">
                 College
               </label>
-              <select
-                id="pub-college"
-                required
-                disabled={loadingMeta || !meta || meta.colleges.length === 0}
-                value={collegeId}
-                onChange={(e) => setCollegeId(e.target.value)}
-                className="w-full min-h-[42px] rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0F294A]"
-              >
-                {loadingMeta ? (
-                  <option value="">Loading colleges...</option>
-                ) : meta && meta.colleges.length > 0 ? (
-                  meta.colleges.map((c) => (
-                    <option key={c.college_id} value={c.college_id}>
-                      {c.college_name} ({c.college_code})
-                    </option>
-                  ))
-                ) : (
-                  <option value="">No active colleges found</option>
-                )}
-              </select>
+              <div className="relative">
+                <Search
+                  className="h-4 w-4 text-slate-400 pointer-events-none absolute left-3 top-1/2 -translate-y-1/2"
+                  aria-hidden="true"
+                />
+                <input
+                  ref={collegeInputRef}
+                  id="pub-college"
+                  type="text"
+                  role="combobox"
+                  aria-expanded={collegeDropdownOpen}
+                  aria-controls="pub-college-listbox"
+                  aria-autocomplete="list"
+                  autoComplete="off"
+                  disabled={loadingMeta || !meta || meta.colleges.length === 0}
+                  value={
+                    collegeDropdownOpen
+                      ? collegeSearchQuery
+                      : selectedCollegeMeta
+                        ? `${selectedCollegeMeta.college_name} (${selectedCollegeMeta.college_code})`
+                        : ''
+                  }
+                  placeholder={
+                    loadingMeta
+                      ? 'Loading colleges...'
+                      : meta && meta.colleges.length > 0
+                        ? 'Search college by name, code, or tehsil...'
+                        : 'No active colleges found'
+                  }
+                  onFocus={() => {
+                    if (loadingMeta || !meta || meta.colleges.length === 0) return;
+                    setCollegeSearchQuery('');
+                    setCollegeDropdownOpen(true);
+                    const currentIdx = meta.colleges.findIndex((c) => c.college_id === collegeId);
+                    setCollegeHighlightedIndex(currentIdx >= 0 ? currentIdx : 0);
+                  }}
+                  onBlur={(e) => {
+                    if (collegePickerRef.current && collegePickerRef.current.contains(e.relatedTarget as Node)) {
+                      return;
+                    }
+                    setCollegeDropdownOpen(false);
+                    setCollegeSearchQuery('');
+                  }}
+                  onChange={(e) => {
+                    setCollegeSearchQuery(e.target.value);
+                    setCollegeDropdownOpen(true);
+                    setCollegeHighlightedIndex(0);
+                  }}
+                  onKeyDown={(e) => {
+                    if (!collegeDropdownOpen) {
+                      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                        e.preventDefault();
+                        setCollegeSearchQuery('');
+                        setCollegeDropdownOpen(true);
+                        setCollegeHighlightedIndex(0);
+                      }
+                      return;
+                    }
+                    if (e.key === 'ArrowDown') {
+                      e.preventDefault();
+                      setCollegeHighlightedIndex((prev) =>
+                        filteredColleges.length > 0 ? (prev + 1) % filteredColleges.length : 0
+                      );
+                    } else if (e.key === 'ArrowUp') {
+                      e.preventDefault();
+                      setCollegeHighlightedIndex((prev) =>
+                        filteredColleges.length > 0
+                          ? (prev - 1 + filteredColleges.length) % filteredColleges.length
+                          : 0
+                      );
+                    } else if (e.key === 'Enter') {
+                      e.preventDefault();
+                      const picked = filteredColleges[collegeHighlightedIndex] || filteredColleges[0];
+                      if (picked) {
+                        handleSelectCollege(picked.college_id);
+                      }
+                    } else if (e.key === 'Escape') {
+                      e.preventDefault();
+                      setCollegeDropdownOpen(false);
+                      setCollegeSearchQuery('');
+                    }
+                  }}
+                  className="w-full min-h-[42px] rounded-lg border border-slate-300 bg-white pl-9 pr-16 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0F294A] disabled:bg-slate-50 disabled:text-slate-500"
+                />
+                <div className="absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center gap-0.5">
+                  {collegeDropdownOpen && collegeSearchQuery ? (
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      aria-label="Clear college search"
+                      onClick={() => {
+                        setCollegeSearchQuery('');
+                        setCollegeHighlightedIndex(0);
+                        collegeInputRef.current?.focus();
+                      }}
+                      className="h-7 w-7 inline-flex items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                    >
+                      <X className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    disabled={loadingMeta || !meta || meta.colleges.length === 0}
+                    aria-label={collegeDropdownOpen ? 'Close college list' : 'Open college list'}
+                    onClick={() => {
+                      if (collegeDropdownOpen) {
+                        setCollegeDropdownOpen(false);
+                        setCollegeSearchQuery('');
+                      } else {
+                        setCollegeSearchQuery('');
+                        setCollegeDropdownOpen(true);
+                        const currentIdx = meta?.colleges.findIndex((c) => c.college_id === collegeId) ?? -1;
+                        setCollegeHighlightedIndex(currentIdx >= 0 ? currentIdx : 0);
+                        collegeInputRef.current?.focus();
+                      }
+                    }}
+                    className="h-7 w-7 inline-flex items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 hover:text-slate-800 disabled:opacity-50"
+                  >
+                    <ChevronDown
+                      className={`h-4 w-4 transition-transform ${collegeDropdownOpen ? 'rotate-180' : ''}`}
+                      aria-hidden="true"
+                    />
+                  </button>
+                </div>
+
+                {collegeDropdownOpen ? (
+                  <ul
+                    id="pub-college-listbox"
+                    role="listbox"
+                    aria-label="Colleges"
+                    className="absolute z-30 mt-1 w-full max-h-64 overflow-y-auto rounded-lg border border-slate-200 bg-white py-1 shadow-lg"
+                  >
+                    {filteredColleges.length > 0 ? (
+                      filteredColleges.map((c, idx) => {
+                        const isSelected = c.college_id === collegeId;
+                        const isHighlighted = idx === collegeHighlightedIndex;
+                        return (
+                          <li
+                            key={c.college_id}
+                            role="option"
+                            aria-selected={isSelected}
+                            onMouseEnter={() => setCollegeHighlightedIndex(idx)}
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              handleSelectCollege(c.college_id);
+                            }}
+                            className={`cursor-pointer px-3 py-2 text-sm flex items-center justify-between gap-2 transition-colors ${
+                              isHighlighted
+                                ? 'bg-[#0F294A]/10 text-[#0F294A]'
+                                : isSelected
+                                  ? 'bg-emerald-50 text-slate-900'
+                                  : 'text-slate-800 hover:bg-slate-50'
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <span className="font-medium block truncate">{c.college_name}</span>
+                              <span className="text-[11px] text-slate-500 font-mono">
+                                {c.college_code}
+                                {c.tehsil ? ` · ${c.tehsil}` : ''}
+                              </span>
+                            </div>
+                            {isSelected ? (
+                              <Check className="h-4 w-4 text-[#15803D] shrink-0" aria-hidden="true" />
+                            ) : null}
+                          </li>
+                        );
+                      })
+                    ) : (
+                      <li className="px-3 py-3 text-xs text-slate-500 text-center">
+                        No colleges match &ldquo;{collegeSearchQuery}&rdquo;
+                      </li>
+                    )}
+                  </ul>
+                ) : null}
+              </div>
             </div>
 
             <div>
