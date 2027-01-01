@@ -24,6 +24,7 @@ import {
   computeDivisionLabel,
   computeSubjectGrade,
   exportStudentDmcsPdf,
+  getDmcResultLabel,
   marksToWords,
   preloadPdfDeps,
   type StudentDmcCard,
@@ -1155,7 +1156,10 @@ export function PublicResultsPage({ onBackToLogin }: PublicResultsPageProps) {
                       {result.summary.overall_status === 'PASS' ? (
                         <CheckCircle2 className="h-5 w-5" aria-hidden="true" />
                       ) : null}
-                      {result.summary.overall_status}
+                      {getDmcResultLabel({
+                        overall_status: result.summary.overall_status,
+                        failed_count: result.summary.failed_count,
+                      })}
                     </p>
                   </div>
                 </div>

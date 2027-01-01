@@ -17,6 +17,7 @@ import {
   exportComprehensiveReportExcel,
   exportComprehensiveReportPdf,
   exportStudentDmcsPdf,
+  getDmcResultLabel,
   groupStudentDmcCards,
   preloadPdfDeps,
   type StudentDmcCard,
@@ -1307,7 +1308,7 @@ export function ReportsAnalyticsPanel({ user }: ReportsAnalyticsPanelProps) {
                                           : 'bg-red-50 text-red-700'
                                     }`}
                                   >
-                                    {card.overall_status}
+                                    {getDmcResultLabel(card)}
                                   </span>
                                 </td>
                                 <td className="py-2.5 px-3 text-right">

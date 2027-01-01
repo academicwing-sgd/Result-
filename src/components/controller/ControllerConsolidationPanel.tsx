@@ -36,8 +36,10 @@ import {
   exportCollegeConsolidationPdf,
   exportCollegeGazettePdf,
   exportStudentDmcsPdf,
+  getDmcResultLabel,
   groupStudentDmcCards,
   preloadPdfDeps,
+  type CollegeConsolidationPdfOptions,
   type StudentDmcCard,
 } from '../../services/reportExport';
 import {
@@ -207,9 +209,62 @@ export function ControllerConsolidationPanel({ onNavigate }: { onNavigate?: (nav
   const [auditExpanded, setAuditExpanded] = useState(false);
   const [latestAudit, setLatestAudit] = useState<ReadinessAuditResult | null>(null);
 
+  // Distinct student-level cards for the 7-column Part-I / Part-II submission summary table
+  const [summaryCards, setSummaryCards] = useState<StudentDmcCard[]>([]);
+  const [manualCounts, setManualCounts] = useState<{
+    p1StruckOff: number;
+    p1Fined: number;
+    p2StruckOff: number;
+    p2Fined: number;
+  }>({ p1StruckOff: 0, p1Fined: 0, p2StruckOff: 0, p2Fined: 0 });
+
+  const manualCountsStorageKey =
+    report?.exam?.exam_id && report?.college?.college_id
+      ? `hed_consol_7col_${report.exam.exam_id}_${report.college.college_id}`
+      : '';
+
+  useEffect(() => {
+    if (!manualCountsStorageKey) return;
+    try {
+      const raw = window.localStorage.getItem(manualCountsStorageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<typeof manualCounts>;
+        setManualCounts({
+          p1StruckOff: Math.max(0, Number(parsed.p1StruckOff) || 0),
+          p1Fined: Math.max(0, Number(parsed.p1Fined) || 0),
+          p2StruckOff: Math.max(0, Number(parsed.p2StruckOff) || 0),
+          p2Fined: Math.max(0, Number(parsed.p2Fined) || 0),
+        });
+        return;
+      }
+    } catch {
+      // Ignore storage read errors
+    }
+    setManualCounts({ p1StruckOff: 0, p1Fined: 0, p2StruckOff: 0, p2Fined: 0 });
+  }, [manualCountsStorageKey]);
+
+  const updateManualCount = (
+    field: 'p1StruckOff' | 'p1Fined' | 'p2StruckOff' | 'p2Fined',
+    rawValue: string
+  ) => {
+    const parsed = rawValue.trim() === '' ? 0 : Math.max(0, Math.floor(Number(rawValue) || 0));
+    setManualCounts((prev) => {
+      const next = { ...prev, [field]: parsed };
+      if (manualCountsStorageKey) {
+        try {
+          window.localStorage.setItem(manualCountsStorageKey, JSON.stringify(next));
+        } catch {
+          // Ignore storage quota errors
+        }
+      }
+      return next;
+    });
+  };
+
   async function loadConsolidation(examId?: string) {
     setLoading(true);
     setLatestAudit(null);
+    setSummaryCards([]);
     try {
       const [examList, data, classList] = await Promise.all([
         apiClient.listExaminations(),
@@ -219,7 +274,18 @@ export function ControllerConsolidationPanel({ onNavigate }: { onNavigate?: (nav
       setExams(examList);
       setClasses(classList);
       setReport(data);
-      if (data.exam) setSelectedExamId(data.exam.exam_id);
+      if (data.exam) {
+        setSelectedExamId(data.exam.exam_id);
+        // Non-blocking read-only fetch to populate exact distinct Part-I / Part-II student counts
+        apiClient
+          .getAnalyticsReport({ exam_id: data.exam.exam_id })
+          .then((analytics) => {
+            setSummaryCards(groupStudentDmcCards(analytics.student_results || []));
+          })
+          .catch(() => {
+            setSummaryCards([]);
+          });
+      }
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load consolidated college report.');
@@ -276,6 +342,36 @@ export function ControllerConsolidationPanel({ onNavigate }: { onNavigate?: (nav
     }));
   };
 
+  const consolidationPdfOptions = useMemo<CollegeConsolidationPdfOptions>(() => {
+    const computeYearCounts = (
+      yearLevel: 1 | 2,
+      struckOff: number,
+      fined: number
+    ) => {
+      const yearCards = summaryCards.filter((c) => c.year_level === yearLevel);
+      if (yearCards.length === 0) {
+        return { struckOff, fined };
+      }
+      const ys = report?.year_summaries.find((y) => y.year_level === yearLevel);
+      const uniqueReg =
+        ys?.unique_registered_students ??
+        (yearLevel === 1
+          ? report?.overall.first_year_registered_students
+          : report?.overall.second_year_registered_students) ??
+        0;
+      const absent = yearCards.filter((c) => c.overall_status === 'ABSENT').length;
+      const appeared = yearCards.length - absent;
+      const passed = yearCards.filter((c) => c.overall_status === 'PASS').length;
+      const failed = appeared - passed;
+      const total = Math.max(uniqueReg, yearCards.length);
+      return { total, appeared, passed, failed, absent, struckOff, fined };
+    };
+    return {
+      part1: computeYearCounts(1, manualCounts.p1StruckOff, manualCounts.p1Fined),
+      part2: computeYearCounts(2, manualCounts.p2StruckOff, manualCounts.p2Fined),
+    };
+  }, [summaryCards, report, manualCounts]);
+
   useEffect(() => {
     if (!dmcModalOpen) return;
     const win = window as Window & {
@@ -303,7 +399,7 @@ export function ControllerConsolidationPanel({ onNavigate }: { onNavigate?: (nav
     let activeUrl: string | null = null;
     setPdfPreviewUrl(null);
     const pdfReport = mapReportForPdf(report);
-    void buildCollegeConsolidationPdfBlobUrl(pdfReport, reportDate)
+    void buildCollegeConsolidationPdfBlobUrl(pdfReport, reportDate, consolidationPdfOptions)
       .then((url) => {
         if (cancelled) {
           URL.revokeObjectURL(url);
@@ -325,7 +421,7 @@ export function ControllerConsolidationPanel({ onNavigate }: { onNavigate?: (nav
       setPdfPreviewUrl(null);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [wizardOpen, wizardStep, report, reportDate, classMergePrefs, classMergeModel]);
+  }, [wizardOpen, wizardStep, report, reportDate, classMergePrefs, classMergeModel, consolidationPdfOptions]);
 
   function openWizard(initialStep: SubmissionStep = 1) {
     setWizardStep(initialStep);
@@ -613,7 +709,14 @@ export function ControllerConsolidationPanel({ onNavigate }: { onNavigate?: (nav
             <button
               type="button"
               disabled={!report}
-              onClick={() => report && void exportCollegeConsolidationPdf(mapReportForPdf(report), reportDate)}
+              onClick={() =>
+                report &&
+                void exportCollegeConsolidationPdf(
+                  mapReportForPdf(report),
+                  reportDate,
+                  consolidationPdfOptions
+                )
+              }
               className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
             >
               <FileText className="h-4 w-4" />
@@ -751,6 +854,167 @@ export function ControllerConsolidationPanel({ onNavigate }: { onNavigate?: (nav
                   <span className="font-semibold text-red-700">{report.overall.total_failed}</span>
                 </div>
               </div>
+            </div>
+          </section>
+
+          {/* 7-Column Part-I & Part-II Consolidated Summary (Reference Submission Format) */}
+          <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900">
+                  Part-I &amp; Part-II Consolidated Submission Summary (7-Column Format)
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Included in your consolidated PDF preview and download. You may optionally enter Struck Off and Fined student counts before exporting.
+                </p>
+              </div>
+            </div>
+            <div className="overflow-x-auto border border-slate-200 rounded-lg">
+              <table className="w-full border-collapse text-[11px] min-w-[920px]">
+                <thead>
+                  <tr>
+                    <th
+                      rowSpan={2}
+                      className="bg-[#0F294A] text-white font-bold px-2 py-2 border border-slate-300 text-center w-8"
+                    >
+                      #
+                    </th>
+                    <th
+                      rowSpan={2}
+                      className="bg-[#0F294A] text-white font-bold px-3 py-2 border border-slate-300 text-left min-w-[180px]"
+                    >
+                      COLLEGE NAME
+                    </th>
+                    <th
+                      colSpan={7}
+                      className="bg-[#DCE0EC] text-[#0F294A] font-bold px-2 py-1.5 border border-slate-300 text-center tracking-wide"
+                    >
+                      1ST YEAR (PART-I)
+                    </th>
+                    <th
+                      colSpan={7}
+                      className="bg-[#EDD5DB] text-[#0F294A] font-bold px-2 py-1.5 border border-slate-300 text-center tracking-wide"
+                    >
+                      2ND YEAR (PART-II)
+                    </th>
+                  </tr>
+                  <tr className="bg-slate-50 text-slate-800 text-[10px] leading-tight">
+                    {[1, 2].flatMap((part) => [
+                      <th key={`t-${part}`} className="px-1.5 py-2 border border-slate-300 text-center font-bold">
+                        TOTAL STUDENTS
+                      </th>,
+                      <th key={`a-${part}`} className="px-1.5 py-2 border border-slate-300 text-center font-bold">
+                        NO. OF STUDENTS APPEARED
+                      </th>,
+                      <th key={`p-${part}`} className="px-1.5 py-2 border border-slate-300 text-center font-bold">
+                        NO. OF STUDENTS PASSED
+                      </th>,
+                      <th key={`f-${part}`} className="px-1.5 py-2 border border-slate-300 text-center font-bold">
+                        NO. OF STUDENTS FAILED
+                      </th>,
+                      <th key={`ab-${part}`} className="px-1.5 py-2 border border-slate-300 text-center font-bold">
+                        NO. OF ABSENT STUDENTS
+                      </th>,
+                      <th key={`so-${part}`} className="px-1.5 py-2 border border-slate-300 text-center font-bold">
+                        NO. OF STRUCK OFF STUDENTS
+                      </th>,
+                      <th key={`fn-${part}`} className="px-1.5 py-2 border border-slate-300 text-center font-bold">
+                        NO. OF STUDENTS WHO HAVE BEEN FINED
+                      </th>,
+                    ])}
+                  </tr>
+                </thead>
+                <tbody>
+                  {(() => {
+                    const p1 = consolidationPdfOptions.part1;
+                    const p2 = consolidationPdfOptions.part2;
+                    const y1 = report.year_summaries.find((y) => y.year_level === 1);
+                    const y2 = report.year_summaries.find((y) => y.year_level === 2);
+                    const disp = (v: number | undefined, fallback: number | undefined) => {
+                      const n = v ?? fallback ?? 0;
+                      return String(n);
+                    };
+                    return (
+                      <tr className="bg-white font-mono tabular-nums">
+                        <td className="px-2 py-2.5 border border-slate-200 text-center text-slate-600">1</td>
+                        <td className="px-3 py-2.5 border border-slate-200 font-sans font-semibold text-slate-900">
+                          {report.college.college_name} ({report.college.college_code})
+                        </td>
+                        <td className="px-2 py-2 border border-slate-200 text-right">
+                          {disp(p1?.total, y1?.unique_registered_students)}
+                        </td>
+                        <td className="px-2 py-2 border border-slate-200 text-right">
+                          {disp(p1?.appeared, y1?.total_appeared)}
+                        </td>
+                        <td className="px-2 py-2 border border-slate-200 text-right font-bold text-[#15803D]">
+                          {disp(p1?.passed, y1?.total_passed)}
+                        </td>
+                        <td className="px-2 py-2 border border-slate-200 text-right font-bold text-amber-600">
+                          {disp(p1?.failed, y1?.total_failed)}
+                        </td>
+                        <td className="px-2 py-2 border border-slate-200 text-right">
+                          {disp(p1?.absent, y1?.total_absent)}
+                        </td>
+                        <td className="px-1 py-1 border border-slate-200 text-right">
+                          <input
+                            type="number"
+                            min={0}
+                            aria-label="Part-I Struck Off Students"
+                            value={manualCounts.p1StruckOff}
+                            onChange={(e) => updateManualCount('p1StruckOff', e.target.value)}
+                            className="w-12 rounded border border-slate-200 px-1 py-0.5 text-right text-[11px] font-mono focus:outline-none focus:ring-1 focus:ring-[#0F294A]"
+                          />
+                        </td>
+                        <td className="px-1 py-1 border border-slate-200 text-right">
+                          <input
+                            type="number"
+                            min={0}
+                            aria-label="Part-I Fined Students"
+                            value={manualCounts.p1Fined}
+                            onChange={(e) => updateManualCount('p1Fined', e.target.value)}
+                            className="w-12 rounded border border-slate-200 px-1 py-0.5 text-right text-[11px] font-mono focus:outline-none focus:ring-1 focus:ring-[#0F294A]"
+                          />
+                        </td>
+                        <td className="px-2 py-2 border border-slate-200 text-right">
+                          {disp(p2?.total, y2?.unique_registered_students)}
+                        </td>
+                        <td className="px-2 py-2 border border-slate-200 text-right">
+                          {disp(p2?.appeared, y2?.total_appeared)}
+                        </td>
+                        <td className="px-2 py-2 border border-slate-200 text-right font-bold text-[#15803D]">
+                          {disp(p2?.passed, y2?.total_passed)}
+                        </td>
+                        <td className="px-2 py-2 border border-slate-200 text-right font-bold text-amber-600">
+                          {disp(p2?.failed, y2?.total_failed)}
+                        </td>
+                        <td className="px-2 py-2 border border-slate-200 text-right">
+                          {disp(p2?.absent, y2?.total_absent)}
+                        </td>
+                        <td className="px-1 py-1 border border-slate-200 text-right">
+                          <input
+                            type="number"
+                            min={0}
+                            aria-label="Part-II Struck Off Students"
+                            value={manualCounts.p2StruckOff}
+                            onChange={(e) => updateManualCount('p2StruckOff', e.target.value)}
+                            className="w-12 rounded border border-slate-200 px-1 py-0.5 text-right text-[11px] font-mono focus:outline-none focus:ring-1 focus:ring-[#0F294A]"
+                          />
+                        </td>
+                        <td className="px-1 py-1 border border-slate-200 text-right">
+                          <input
+                            type="number"
+                            min={0}
+                            aria-label="Part-II Fined Students"
+                            value={manualCounts.p2Fined}
+                            onChange={(e) => updateManualCount('p2Fined', e.target.value)}
+                            className="w-12 rounded border border-slate-200 px-1 py-0.5 text-right text-[11px] font-mono focus:outline-none focus:ring-1 focus:ring-[#0F294A]"
+                          />
+                        </td>
+                      </tr>
+                    );
+                  })()}
+                </tbody>
+              </table>
             </div>
           </section>
 
@@ -1276,7 +1540,13 @@ export function ControllerConsolidationPanel({ onNavigate }: { onNavigate?: (nav
                     </p>
                     <button
                       type="button"
-                      onClick={() => void exportCollegeConsolidationPdf(mapReportForPdf(report), reportDate)}
+                      onClick={() =>
+                        void exportCollegeConsolidationPdf(
+                          mapReportForPdf(report),
+                          reportDate,
+                          consolidationPdfOptions
+                        )
+                      }
                       className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50"
                     >
                       <Download className="h-3.5 w-3.5" />

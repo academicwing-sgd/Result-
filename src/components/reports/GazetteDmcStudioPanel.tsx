@@ -17,6 +17,7 @@ import { apiClient } from '../../services/apiClient';
 import {
   exportCollegeGazettePdf,
   exportStudentDmcsPdf,
+  getDmcResultLabel,
   groupStudentDmcCards,
   preloadPdfDeps,
   type StudentDmcCard,
@@ -849,7 +850,7 @@ export function GazetteDmcStudioPanel({ currentUser }: GazetteDmcStudioPanelProp
                                 : 'bg-red-100 text-red-800'
                           }`}
                         >
-                          {card.overall_status}
+                          {getDmcResultLabel(card)}
                         </span>
                       </td>
                       <td className="py-2 px-3 text-right">

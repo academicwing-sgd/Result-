@@ -691,9 +691,84 @@ export async function exportCollegeConsolidationExcel(
   XLSX.writeFile(wb, `${safeCode}_Consolidated_Result_${reportDate}.xlsx`);
 }
 
+export interface ConsolidationPartSummaryCounts {
+  total: number;
+  appeared: number;
+  passed: number;
+  failed: number;
+  absent: number;
+  struckOff: number;
+  fined: number;
+}
+
+export interface CollegeConsolidationPdfOptions {
+  part1?: Partial<ConsolidationPartSummaryCounts>;
+  part2?: Partial<ConsolidationPartSummaryCounts>;
+}
+
+function resolvePartSummaryValues(
+  report: CollegeConsolidationReport,
+  yearLevel: 1 | 2,
+  override?: Partial<ConsolidationPartSummaryCounts>
+): [string, string, string, string, string, string, string] {
+  const ys = report.year_summaries.find((y) => y.year_level === yearLevel);
+  const subjects = yearLevel === 1 ? report.first_year_subjects : report.second_year_subjects;
+  const fallbackTotal =
+    ys?.unique_registered_students ??
+    (yearLevel === 1
+      ? report.overall.first_year_registered_students
+      : report.overall.second_year_registered_students) ??
+    ys?.total_candidates ??
+    0;
+
+  const hasOverrideCounts =
+    override &&
+    (override.total !== undefined ||
+      override.appeared !== undefined ||
+      override.passed !== undefined ||
+      override.failed !== undefined ||
+      override.absent !== undefined);
+
+  const total = Number(override?.total ?? fallbackTotal ?? 0);
+  const appeared = Number(override?.appeared ?? ys?.total_appeared ?? 0);
+  const passed = Number(override?.passed ?? ys?.total_passed ?? 0);
+  const failed = Number(override?.failed ?? ys?.total_failed ?? 0);
+  const absent = Number(override?.absent ?? ys?.total_absent ?? 0);
+  const struckOff = Number(override?.struckOff ?? 0);
+  const fined = Number(override?.fined ?? 0);
+
+  const hasAnyActivity =
+    hasOverrideCounts
+      ? total > 0 || appeared > 0 || passed > 0 || failed > 0 || absent > 0 || struckOff > 0 || fined > 0
+      : (ys &&
+          (ys.approved_subjects_count > 0 ||
+            total > 0 ||
+            appeared > 0 ||
+            passed > 0 ||
+            failed > 0 ||
+            absent > 0)) ||
+        subjects.length > 0 ||
+        struckOff > 0 ||
+        fined > 0;
+
+  if (!hasAnyActivity) {
+    return ['—', '—', '—', '—', '—', '—', '—'];
+  }
+  return [
+    String(total),
+    String(appeared),
+    String(passed),
+    String(failed),
+    String(absent),
+    String(struckOff),
+    String(fined),
+  ];
+}
+
 async function buildCollegeConsolidationPdfDoc(
   report: CollegeConsolidationReport,
-  reportDate: string
+  reportDate: string,
+  options: CollegeConsolidationPdfOptions = {}
 ): Promise<JsPdfType> {
   const { jsPDF, autoTable } = await loadPdfDeps();
   const doc = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'a4' });
@@ -725,49 +800,109 @@ async function buildCollegeConsolidationPdfDoc(
   doc.setFontSize(8);
   doc.setTextColor(71, 85, 105);
   doc.text(
-    `Unique Registered Students — First Year: ${report.overall.first_year_registered_students ?? 0} | Second Year: ${report.overall.second_year_registered_students ?? 0} | College Total: ${report.overall.unique_registered_students ?? 0} (distinct students; never summed across subjects)`,
+    `Part-I & Part-II Consolidated Result Summary (7-Column Submission Format) · Session ${report.exam?.academic_session || 'N/A'}`,
     36,
     99
   );
+
+  const part1Cols = resolvePartSummaryValues(report, 1, options.part1);
+  const part2Cols = resolvePartSummaryValues(report, 2, options.part2);
+  const usableW = pageWidth - 72;
+  const idxW = 24;
+  const nameW = 158;
+  const statColW = (usableW - idxW - nameW) / 14;
 
   autoTable(doc, {
     startY: 110,
     head: [
       [
-        'Year Group',
-        'Approved Subjects',
-        'Unique Students',
-        'Subject Appeared',
-        'Subject Absent',
-        'Subject Passed',
-        'Subject Failed',
-        'Pass %',
+        { content: '#', rowSpan: 2, styles: { halign: 'center', valign: 'middle', fillColor: [15, 41, 74], textColor: 255, fontSize: 7.5 } },
+        { content: 'COLLEGE NAME', rowSpan: 2, styles: { halign: 'left', valign: 'middle', fillColor: [15, 41, 74], textColor: 255, fontSize: 7.5 } },
+        { content: '1ST YEAR (PART-I)', colSpan: 7, styles: { halign: 'center', valign: 'middle', fillColor: [220, 224, 236], textColor: [15, 41, 74], fontSize: 7.8, fontStyle: 'bold' } },
+        { content: '2ND YEAR (PART-II)', colSpan: 7, styles: { halign: 'center', valign: 'middle', fillColor: [237, 213, 219], textColor: [15, 41, 74], fontSize: 7.8, fontStyle: 'bold' } },
       ],
-    ],
-    body: [
-      ...report.year_summaries.map((y) => [
-        y.label,
-        String(y.approved_subjects_count),
-        String(y.unique_registered_students ?? 0),
-        String(y.total_appeared),
-        String(y.total_absent),
-        String(y.total_passed),
-        String(y.total_failed),
-        `${y.pass_percentage.toFixed(1)}%`,
-      ]),
       [
-        'College Total',
-        String(report.overall.approved_subjects_count),
-        String(report.overall.unique_registered_students ?? 0),
-        String(report.overall.total_appeared),
-        String(report.overall.total_absent),
-        String(report.overall.total_passed),
-        String(report.overall.total_failed),
-        `${report.overall.pass_percentage.toFixed(1)}%`,
+        'TOTAL\nSTUDENTS',
+        'NO. OF\nSTUDENTS\nAPPEARED',
+        'NO. OF\nSTUDENTS\nPASSED',
+        'NO. OF\nSTUDENTS\nFAILED',
+        'NO. OF\nABSENT\nSTUDENTS',
+        'NO. OF\nSTRUCK OFF\nSTUDENTS',
+        'NO. OF\nSTUDENTS\nWHO HAVE\nBEEN FINED',
+        'TOTAL\nSTUDENTS',
+        'NO. OF\nSTUDENTS\nAPPEARED',
+        'NO. OF\nSTUDENTS\nPASSED',
+        'NO. OF\nSTUDENTS\nFAILED',
+        'NO. OF\nABSENT\nSTUDENTS',
+        'NO. OF\nSTRUCK OFF\nSTUDENTS',
+        'NO. OF\nSTUDENTS\nWHO HAVE\nBEEN FINED',
       ],
     ],
-    styles: { fontSize: 8, cellPadding: 5 },
-    headStyles: { fillColor: [15, 41, 74], textColor: 255 },
+    body: [[
+      '1',
+      `${report.college.college_name} (${report.college.college_code})`,
+      ...part1Cols,
+      ...part2Cols,
+    ]],
+    styles: {
+      fontSize: 7.8,
+      cellPadding: { top: 4.5, right: 3, bottom: 4.5, left: 3 },
+      textColor: [15, 23, 42],
+      lineColor: [203, 213, 225],
+      lineWidth: 0.5,
+      valign: 'middle',
+      halign: 'right',
+    },
+    headStyles: {
+      fillColor: [248, 250, 252],
+      textColor: [15, 23, 42],
+      fontStyle: 'bold',
+      fontSize: 5.9,
+      halign: 'center',
+      valign: 'middle',
+      lineColor: [203, 213, 225],
+      lineWidth: 0.5,
+      cellPadding: { top: 3.5, right: 2, bottom: 3.5, left: 2 },
+    },
+    columnStyles: {
+      0: { cellWidth: idxW, halign: 'center' },
+      1: { cellWidth: nameW, halign: 'left', fontStyle: 'bold', fontSize: 7 },
+      2: { cellWidth: statColW },
+      3: { cellWidth: statColW },
+      4: { cellWidth: statColW },
+      5: { cellWidth: statColW },
+      6: { cellWidth: statColW },
+      7: { cellWidth: statColW },
+      8: { cellWidth: statColW },
+      9: { cellWidth: statColW },
+      10: { cellWidth: statColW },
+      11: { cellWidth: statColW },
+      12: { cellWidth: statColW },
+      13: { cellWidth: statColW },
+      14: { cellWidth: statColW },
+      15: { cellWidth: statColW },
+    },
+    didParseCell: (hookData) => {
+      if (hookData.section === 'body') {
+        const raw = String(hookData.cell.raw ?? '').trim();
+        if (raw === '—') {
+          hookData.cell.styles.halign = 'center';
+          hookData.cell.styles.textColor = [148, 163, 184];
+          return;
+        }
+        // Passed columns (Part-I: index 4, Part-II: index 11)
+        if (hookData.column.index === 4 || hookData.column.index === 11) {
+          hookData.cell.styles.textColor = [21, 128, 61];
+          hookData.cell.styles.fontStyle = 'bold';
+        }
+        // Failed columns (Part-I: index 5, Part-II: index 12)
+        if (hookData.column.index === 5 || hookData.column.index === 12) {
+          hookData.cell.styles.textColor = [217, 119, 6];
+          hookData.cell.styles.fontStyle = 'bold';
+        }
+      }
+    },
+    theme: 'grid',
     margin: { left: 36, right: 36, bottom: 48 },
   });
 
@@ -835,18 +970,20 @@ async function buildCollegeConsolidationPdfDoc(
 
 export async function buildCollegeConsolidationPdfBlobUrl(
   report: CollegeConsolidationReport,
-  reportDate: string
+  reportDate: string,
+  options?: CollegeConsolidationPdfOptions
 ): Promise<string> {
-  const doc = await buildCollegeConsolidationPdfDoc(report, reportDate);
+  const doc = await buildCollegeConsolidationPdfDoc(report, reportDate, options);
   const blob = doc.output('blob');
   return URL.createObjectURL(blob);
 }
 
 export async function exportCollegeConsolidationPdf(
   report: CollegeConsolidationReport,
-  reportDate: string
+  reportDate: string,
+  options?: CollegeConsolidationPdfOptions
 ): Promise<void> {
-  const doc = await buildCollegeConsolidationPdfDoc(report, reportDate);
+  const doc = await buildCollegeConsolidationPdfDoc(report, reportDate, options);
   const safeCode = report.college.college_code.replace(/[^a-zA-Z0-9_-]+/g, '_');
   doc.save(`${safeCode}_Consolidated_Result_${reportDate}.pdf`);
 }
@@ -1795,6 +1932,15 @@ export interface StudentDmcCard {
   overall_status: 'PASS' | 'FAIL' | 'COMPARTMENT' | 'ABSENT';
 }
 
+export function getDmcResultLabel(
+  card: Pick<StudentDmcCard, 'overall_status' | 'failed_count'>
+): string {
+  if (card.overall_status === 'ABSENT') return 'ABSENT';
+  if (card.overall_status === 'PASS') return 'PASS';
+  if (Number(card.failed_count || 0) > 2) return 'FAILED';
+  return card.overall_status;
+}
+
 function computeDmcGrade(pct: number, overallStatus: StudentDmcCard['overall_status']): string {
   if (overallStatus !== 'PASS') return 'F';
   if (pct >= 80) return 'A+';
@@ -2215,6 +2361,7 @@ export async function exportStudentDmcsPdf(
     }
 
     const certRef = buildDmcReferenceCode(card);
+    const dmcStatusLabel = getDmcResultLabel(card);
     const totalPassMarks = card.subjects.reduce((acc, s) => acc + Number(s.pass_marks || 0), 0);
     const statusColors: { rgb: [number, number, number]; tint: [number, number, number] } =
       card.overall_status === 'PASS'
@@ -2471,7 +2618,7 @@ export async function exportStudentDmcsPdf(
           String(card.total_obtained_marks),
           `${card.percentage.toFixed(2)}%`,
           card.grade,
-          card.overall_status,
+          dmcStatusLabel,
         ],
       ],
       showFoot: 'lastPage',
@@ -2589,7 +2736,7 @@ export async function exportStudentDmcsPdf(
       },
       {
         label: 'OVERALL RESULT',
-        value: card.overall_status,
+        value: dmcStatusLabel,
         color: statusColors.rgb,
       },
     ];
@@ -2664,7 +2811,7 @@ export async function exportStudentDmcsPdf(
     });
     const verifyUrl = originUrl
       ? `${originUrl.replace(/\/+$/, '')}/#/results-lookup?${verifyParams.toString()}`
-      : `HED-SGD|${certRef}|${card.roll_no}|${card.total_obtained_marks}/${card.total_max_marks}|${card.overall_status}`;
+      : `HED-SGD|${certRef}|${card.roll_no}|${card.total_obtained_marks}/${card.total_max_marks}|${dmcStatusLabel}`;
 
     let qrRendered = false;
     if (qrMod && typeof qrMod.toDataURL === 'function') {
@@ -3658,33 +3805,91 @@ export async function exportCollegeGazettePdf(
     doc.setTextColor(15, 41, 74);
     doc.text(`${classTitle} · ${yearTag} (${sortedStudents.length} Students)`, 36, startHeadingY);
 
+    const isSubjectFailed = (sub: AnalyticsStudentResultRow): boolean => {
+      if (sub.is_absent) return false;
+      const stCode = String(sub.computed_status || '').toUpperCase();
+      if (stCode === 'ABSENT' || stCode === 'PASS') return false;
+      if (stCode === 'FAIL') return true;
+      const obt = Number(sub.marks_obtained);
+      const pass = Number(sub.pass_marks);
+      return (
+        sub.marks_obtained !== null &&
+        sub.marks_obtained !== undefined &&
+        Number.isFinite(obt) &&
+        Number.isFinite(pass) &&
+        obt < pass
+      );
+    };
+
+    const gazetteSubColW = pageWidth - 72 - (26 + 64 + 148 + 58 + 44 + 38 + 56);
+    const gazetteSubUsableW = Math.max(120, gazetteSubColW - 7);
+    const sepToken = '  |  ';
+    const gazetteFontSize = 7.5;
+
+    const buildWrappedSubjectLines = (st: StudentDmcCard) => {
+      const tokens = st.subjects.map((sub) => {
+        const code = sub.subject_code || sub.subject_name.slice(0, 6).toUpperCase();
+        const val = sub.is_absent
+          ? 'ABS'
+          : sub.marks_obtained !== null && sub.marks_obtained !== undefined
+            ? String(sub.marks_obtained)
+            : sub.computed_status;
+        return { text: `${code}:${val}`, failed: isSubjectFailed(sub) };
+      });
+      if (tokens.length === 0) return [] as Array<Array<{ text: string; failed: boolean; isSep?: boolean }>>;
+      doc.setFontSize(gazetteFontSize);
+      const sepW = (() => {
+        doc.setFont('helvetica', 'normal');
+        return doc.getTextWidth(sepToken);
+      })();
+      const lines: Array<Array<{ text: string; failed: boolean; isSep?: boolean }>> = [];
+      let currentLine: Array<{ text: string; failed: boolean; isSep?: boolean }> = [];
+      let currentW = 0;
+      tokens.forEach((tok, tIdx) => {
+        doc.setFont('helvetica', tok.failed ? 'bold' : 'normal');
+        const tokW = doc.getTextWidth(tok.text);
+        const addSep = currentLine.length > 0 && tIdx > 0;
+        const neededW = (addSep ? sepW : 0) + tokW;
+        if (currentLine.length > 0 && currentW + neededW > gazetteSubUsableW) {
+          lines.push(currentLine);
+          currentLine = [{ text: tok.text, failed: tok.failed }];
+          currentW = tokW;
+        } else {
+          if (addSep) {
+            currentLine.push({ text: sepToken, failed: false, isSep: true });
+            currentW += sepW;
+          }
+          currentLine.push({ text: tok.text, failed: tok.failed });
+          currentW += tokW;
+        }
+      });
+      if (currentLine.length > 0) lines.push(currentLine);
+      return lines;
+    };
+
+    const wrappedByRow = sortedStudents.map((st) => buildWrappedSubjectLines(st));
+
     autoTable(doc, {
       startY: startHeadingY + 6,
       head: [['Sr.', 'Roll No', 'Student & Father Name', 'Subject-Wise Marks Breakdown', 'Total', '%', 'Grade', 'Result']],
       body: sortedStudents.map((st, sIdx) => {
-        const subjectSummary = st.subjects
-          .map((sub) => {
-            const code = sub.subject_code || sub.subject_name.slice(0, 6).toUpperCase();
-            const val = sub.is_absent
-              ? 'ABS'
-              : sub.marks_obtained !== null && sub.marks_obtained !== undefined
-                ? String(sub.marks_obtained)
-                : sub.computed_status;
-            return `${code}:${val}`;
-          })
-          .join('  |  ');
+        const lines = wrappedByRow[sIdx];
+        const subjectSummary =
+          lines.length > 0
+            ? lines.map((ln) => ln.map((seg) => seg.text).join('')).join('\n')
+            : '—';
         return [
           String(sIdx + 1),
           st.roll_no,
           st.father_name ? `${st.student_name}\nS/O ${st.father_name}` : st.student_name,
-          subjectSummary || '—',
+          subjectSummary,
           `${st.total_obtained_marks}/${st.total_max_marks}`,
           `${st.percentage.toFixed(1)}%`,
           st.grade,
-          st.overall_status,
+          getDmcResultLabel(st),
         ];
       }),
-      styles: { fontSize: 7.5, cellPadding: 3.5, textColor: [15, 23, 42] },
+      styles: { fontSize: gazetteFontSize, cellPadding: 3.5, textColor: [15, 23, 42] },
       headStyles: { fillColor: [15, 41, 74], textColor: 255, fontStyle: 'bold' },
       alternateRowStyles: { fillColor: [248, 250, 252] },
       columnStyles: {
@@ -3695,6 +3900,58 @@ export async function exportCollegeGazettePdf(
         5: { halign: 'right', cellWidth: 44 },
         6: { halign: 'center', cellWidth: 38 },
         7: { halign: 'center', fontStyle: 'bold', cellWidth: 56 },
+      },
+      didParseCell: (hookData) => {
+        if (hookData.section === 'body' && hookData.column.index === 7) {
+          const val = String(hookData.cell.raw || '').toUpperCase();
+          if (val === 'PASS') {
+            hookData.cell.styles.textColor = [21, 128, 61];
+          } else if (val === 'ABSENT') {
+            hookData.cell.styles.textColor = [180, 83, 9];
+          } else {
+            hookData.cell.styles.textColor = [185, 28, 28];
+          }
+        }
+      },
+      willDrawCell: (hookData) => {
+        if (hookData.section === 'body' && hookData.column.index === 3) {
+          const lines = wrappedByRow[hookData.row.index];
+          if (lines && lines.length > 0) {
+            hookData.cell.text = [];
+          }
+        }
+      },
+      didDrawCell: (hookData) => {
+        if (hookData.section === 'body' && hookData.column.index === 3) {
+          const lines = wrappedByRow[hookData.row.index];
+          if (!lines || lines.length === 0) return;
+          const cell = hookData.cell;
+          const padL = cell.padding('left');
+          const padT = cell.padding('top');
+          const padB = cell.padding('bottom');
+          const lineH = gazetteFontSize * doc.getLineHeightFactor();
+          const totalTextH = lines.length * lineH;
+          const startY = cell.y + Math.max(padT, (cell.height - totalTextH) / 2) + gazetteFontSize * 0.8;
+          doc.setFontSize(gazetteFontSize);
+          lines.forEach((segs, lIdx) => {
+            let x = cell.x + padL;
+            const y = Math.min(cell.y + cell.height - padB, startY + lIdx * lineH);
+            segs.forEach((seg) => {
+              if (seg.isSep) {
+                doc.setFont('helvetica', 'normal');
+                doc.setTextColor(148, 163, 184);
+              } else if (seg.failed) {
+                doc.setFont('helvetica', 'bold');
+                doc.setTextColor(185, 28, 28);
+              } else {
+                doc.setFont('helvetica', 'normal');
+                doc.setTextColor(15, 23, 42);
+              }
+              doc.text(seg.text, x, y);
+              x += doc.getTextWidth(seg.text);
+            });
+          });
+        }
       },
       theme: 'grid',
       margin: { left: 36, right: 36, bottom: 72 },
