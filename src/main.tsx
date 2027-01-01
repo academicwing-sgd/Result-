@@ -22,10 +22,27 @@ window.addEventListener('vite:preloadError', (event) => {
 });
 
 if ('serviceWorker' in navigator) {
+  const hadController = Boolean(navigator.serviceWorker.controller);
+  let refreshing = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController || refreshing) return;
+    refreshing = true;
+    triggerSingleSafeReload();
+  });
+
   const updateSW = registerSW({
     immediate: true,
     onNeedRefresh() {
       void updateSW(true);
+    },
+    onRegisteredSW(_swUrl, registration) {
+      if (!registration) return;
+      void registration.update().catch(() => undefined);
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') {
+          void registration.update().catch(() => undefined);
+        }
+      });
     },
   });
 }
