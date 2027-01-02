@@ -19,6 +19,7 @@ import {
   exportModerationExcel,
   exportModerationOrderPdf,
   exportRecheckingRegisterPdf,
+  MAX_GRACE_MARKS_PER_SUBJECT,
   readModerationState,
   simulatePassRateImpact,
   writeModerationState,
@@ -64,6 +65,7 @@ export function ModerationRecheckingPanel({ currentUser }: ModerationRecheckingP
   const [searchQuery, setSearchQuery] = useState('');
 
   const [results, setResults] = useState<AnalyticsStudentResultRow[]>([]);
+  const [liveAwards, setLiveAwards] = useState<GraceAwardRecord[]>([]);
   const [workspace, setWorkspace] = useState<ModerationWorkspaceState>(() => readModerationState());
 
   const [loading, setLoading] = useState(true);
@@ -121,19 +123,28 @@ export function ModerationRecheckingPanel({ currentUser }: ModerationRecheckingP
   const loadResults = useCallback(async () => {
     if (!selectedExamId) {
       setResults([]);
+      setLiveAwards([]);
       return;
     }
     setLoadingResults(true);
     setError(null);
     try {
-      const report = await apiClient.getAnalyticsReport({
-        exam_id: selectedExamId,
-        college_id: activeCollegeId || undefined,
-      });
+      const [report, graceResp] = await Promise.all([
+        apiClient.getAnalyticsReport({
+          exam_id: selectedExamId,
+          college_id: activeCollegeId || undefined,
+        }),
+        apiClient.listGraceMarks(selectedExamId, activeCollegeId || undefined).catch(() => ({
+          max_grace_per_subject: MAX_GRACE_MARKS_PER_SUBJECT,
+          awards: [] as GraceAwardRecord[],
+        })),
+      ]);
       setResults(report.student_results || []);
+      setLiveAwards(graceResp.awards || []);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load examination results.');
       setResults([]);
+      setLiveAwards([]);
     } finally {
       setLoadingResults(false);
     }
@@ -175,13 +186,13 @@ export function ModerationRecheckingPanel({ currentUser }: ModerationRecheckingP
 
   const scopedAwards = useMemo(
     () =>
-      workspace.grace_awards.filter(
+      liveAwards.filter(
         (a) =>
           (!selectedExamId || a.exam_id === selectedExamId) &&
           (!activeCollegeId || a.college_id === activeCollegeId) &&
           (yearFilter === 'ALL' || String(a.year_level) === yearFilter)
       ),
-    [workspace.grace_awards, selectedExamId, activeCollegeId, yearFilter]
+    [liveAwards, selectedExamId, activeCollegeId, yearFilter]
   );
 
   const scopedCases = useMemo(
@@ -233,17 +244,18 @@ export function ModerationRecheckingPanel({ currentUser }: ModerationRecheckingP
     return map;
   }, [scopedAwards]);
 
-  const handleApplySingleGrace = (r: AnalyticsStudentResultRow, amount: number) => {
+  const handleApplySingleGrace = async (r: AnalyticsStudentResultRow, amount: number) => {
     setError(null);
     setFeedback(null);
+    const effectiveCap = Math.max(1, Math.min(MAX_GRACE_MARKS_PER_SUBJECT, workspace.policy.max_grace_per_subject));
     const key = `${r.exam_id}::${r.student_id}::${r.subject_id}`;
     const alreadyForStudent =
       (studentGraceTotals.get(`${r.exam_id}::${r.student_id}`) || 0) -
-      (workspace.grace_awards.find((a) => `${a.exam_id}::${a.student_id}::${a.subject_id}` === key)
+      (liveAwards.find((a) => `${a.exam_id}::${a.student_id}::${a.subject_id}` === key)
         ?.grace_marks || 0);
 
-    if (amount > workspace.policy.max_grace_per_subject) {
-      setError(`Exceeds policy cap of ${workspace.policy.max_grace_per_subject} grace marks per subject.`);
+    if (amount <= 0 || amount > MAX_GRACE_MARKS_PER_SUBJECT || amount > effectiveCap) {
+      setError(`Exceeds policy cap of ${effectiveCap} grace marks per subject (hard limit: ${MAX_GRACE_MARKS_PER_SUBJECT}).`);
       return;
     }
     if (alreadyForStudent + amount > workspace.policy.max_grace_per_student) {
@@ -253,124 +265,138 @@ export function ModerationRecheckingPanel({ currentUser }: ModerationRecheckingP
       return;
     }
 
-    const orig = Number(r.marks_obtained ?? 0);
-    const nextAward: GraceAwardRecord = {
-      award_id: `GRC_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      exam_id: r.exam_id,
-      college_id: r.college_id,
-      student_id: r.student_id,
-      roll_no: r.roll_no,
-      student_name: r.student_name,
-      father_name: r.father_name,
-      class_id: r.class_id,
-      class_name: r.class_name,
-      year_level: r.year_level,
-      subject_id: r.subject_id,
-      subject_name: r.subject_name,
-      original_marks: orig,
-      grace_marks: amount,
-      final_marks: Math.min(r.max_marks, orig + amount),
-      max_marks: r.max_marks,
-      pass_marks: r.pass_marks,
-      reason: `Borderline moderation (+${amount} to reach ${r.pass_marks})`,
-      applied_by: currentUser.full_name,
-      applied_at: new Date().toISOString(),
-    };
-
-    const filtered = workspace.grace_awards.filter(
-      (a) => `${a.exam_id}::${a.student_id}::${a.subject_id}` !== key
-    );
-    persistWorkspace({
-      ...workspace,
-      grace_awards: [...filtered, nextAward],
-      audit_log: addAudit(
-        workspace.audit_log,
-        'GRACE_APPLIED',
-        `Applied +${amount} grace marks to ${r.student_name} (Roll ${r.roll_no}) in ${r.subject_name}: ${orig} → ${nextAward.final_marks}`
-      ),
-    });
-    setFeedback(`Staged +${amount} grace mark(s) for ${r.student_name} (${r.subject_name}).`);
+    const orig = Number(r.original_marks ?? r.marks_obtained ?? 0);
+    const finalMarks = Math.min(r.max_marks, orig + amount);
+    setBusy(`apply:${key}`);
+    try {
+      await apiClient.applyGraceMarks({
+        exam_id: r.exam_id,
+        college_id: r.college_id,
+        max_grace_per_student: workspace.policy.max_grace_per_student,
+        awards: [
+          {
+            student_id: r.student_id,
+            class_id: r.class_id,
+            subject_id: r.subject_id,
+            grace_marks: amount,
+            reason: `Borderline moderation (+${amount} to reach ${r.pass_marks})`,
+          },
+        ],
+      });
+      persistWorkspace({
+        ...workspace,
+        audit_log: addAudit(
+          workspace.audit_log,
+          'GRACE_APPLIED',
+          `Applied +${amount} grace marks to ${r.student_name} (Roll ${r.roll_no}) in ${r.subject_name}: ${orig} → ${finalMarks}*`
+        ),
+      });
+      await loadResults();
+      setFeedback(`Applied +${amount} grace mark(s) for ${r.student_name} (${r.subject_name}). Shown as ${finalMarks}* on DMC, Gazette, and Public Results.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to apply grace marks.');
+    } finally {
+      setBusy(null);
+    }
   };
 
-  const handleRevertGrace = (r: AnalyticsStudentResultRow) => {
+  const handleRevertGrace = async (r: AnalyticsStudentResultRow) => {
     const key = `${r.exam_id}::${r.student_id}::${r.subject_id}`;
-    const existing = workspace.grace_awards.find(
+    const existing = liveAwards.find(
       (a) => `${a.exam_id}::${a.student_id}::${a.subject_id}` === key
     );
-    if (!existing) return;
-    persistWorkspace({
-      ...workspace,
-      grace_awards: workspace.grace_awards.filter((a) => a.award_id !== existing.award_id),
-      audit_log: addAudit(
-        workspace.audit_log,
-        'GRACE_REVERTED',
-        `Reverted +${existing.grace_marks} grace marks for ${r.student_name} (Roll ${r.roll_no}) in ${r.subject_name}.`
-      ),
-    });
-    setFeedback(`Reverted grace marks for ${r.student_name} (${r.subject_name}).`);
+    setError(null);
+    setFeedback(null);
+    setBusy(`revert:${key}`);
+    try {
+      await apiClient.revertGraceMarks({
+        grace_id: existing?.award_id,
+        exam_id: r.exam_id,
+        student_id: r.student_id,
+        subject_id: r.subject_id,
+      });
+      persistWorkspace({
+        ...workspace,
+        audit_log: addAudit(
+          workspace.audit_log,
+          'GRACE_REVERTED',
+          `Reverted +${existing?.grace_marks ?? r.grace_marks ?? 0} grace marks for ${r.student_name} (Roll ${r.roll_no}) in ${r.subject_name}.`
+        ),
+      });
+      await loadResults();
+      setFeedback(`Reverted grace marks for ${r.student_name} (${r.subject_name}). Original teacher marks restored.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to revert grace marks.');
+    } finally {
+      setBusy(null);
+    }
   };
 
-  const handleBulkApplyEligible = () => {
+  const handleBulkApplyEligible = async () => {
     setError(null);
-    const updatedAwards = [...workspace.grace_awards];
+    setFeedback(null);
     const runningStudentTotals = new Map<string, number>();
-    updatedAwards
+    liveAwards
       .filter((a) => a.exam_id === selectedExamId)
       .forEach((a) => {
         const k = `${a.exam_id}::${a.student_id}`;
         runningStudentTotals.set(k, (runningStudentTotals.get(k) || 0) + a.grace_marks);
       });
 
-    let count = 0;
+    const awardsToApply: Array<{
+      student_id: string;
+      class_id: string;
+      subject_id: string;
+      grace_marks: number;
+      reason: string;
+    }> = [];
+
     borderlineRows.forEach((item) => {
       if (!item.eligible || item.applied_grace > 0) return;
+      if (item.shortfall > MAX_GRACE_MARKS_PER_SUBJECT) return;
       const r = item.row;
       const stuKey = `${r.exam_id}::${r.student_id}`;
       const used = runningStudentTotals.get(stuKey) || 0;
       if (used + item.shortfall > workspace.policy.max_grace_per_student) return;
 
-      const orig = Number(r.marks_obtained ?? 0);
-      updatedAwards.push({
-        award_id: `GRC_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        exam_id: r.exam_id,
-        college_id: r.college_id,
+      awardsToApply.push({
         student_id: r.student_id,
-        roll_no: r.roll_no,
-        student_name: r.student_name,
-        father_name: r.father_name,
         class_id: r.class_id,
-        class_name: r.class_name,
-        year_level: r.year_level,
         subject_id: r.subject_id,
-        subject_name: r.subject_name,
-        original_marks: orig,
         grace_marks: item.shortfall,
-        final_marks: Math.min(r.max_marks, orig + item.shortfall),
-        max_marks: r.max_marks,
-        pass_marks: r.pass_marks,
         reason: `Auto borderline moderation (+${item.shortfall})`,
-        applied_by: currentUser.full_name,
-        applied_at: new Date().toISOString(),
       });
       runningStudentTotals.set(stuKey, used + item.shortfall);
-      count += 1;
     });
 
-    if (count === 0) {
-      setFeedback('No additional eligible borderline rows fit inside the student cap.');
+    if (awardsToApply.length === 0) {
+      setFeedback('No additional eligible borderline rows fit inside the policy cap.');
       return;
     }
 
-    persistWorkspace({
-      ...workspace,
-      grace_awards: updatedAwards,
-      audit_log: addAudit(
-        workspace.audit_log,
-        'BULK_GRACE',
-        `Bulk-staged grace marks for ${count} eligible subject row(s) within cap ${workspace.policy.max_grace_per_subject}/${workspace.policy.max_grace_per_student}.`
-      ),
-    });
-    setFeedback(`Staged grace marks for ${count} eligible borderline subject row(s).`);
+    setBusy('bulk-apply');
+    try {
+      await apiClient.applyGraceMarks({
+        exam_id: selectedExamId,
+        college_id: activeCollegeId || undefined,
+        max_grace_per_student: workspace.policy.max_grace_per_student,
+        awards: awardsToApply,
+      });
+      persistWorkspace({
+        ...workspace,
+        audit_log: addAudit(
+          workspace.audit_log,
+          'BULK_GRACE',
+          `Applied grace marks to ${awardsToApply.length} eligible subject row(s) within cap ${Math.min(MAX_GRACE_MARKS_PER_SUBJECT, workspace.policy.max_grace_per_subject)}/${workspace.policy.max_grace_per_student}.`
+        ),
+      });
+      await loadResults();
+      setFeedback(`Applied grace marks to ${awardsToApply.length} eligible borderline subject row(s). Marked with * across DMC, Gazette, and Public Results.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to apply bulk grace marks.');
+    } finally {
+      setBusy(null);
+    }
   };
 
   const matchedCaseResults = useMemo(() => {
@@ -527,14 +553,15 @@ export function ModerationRecheckingPanel({ currentUser }: ModerationRecheckingP
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
           <div>
             <p className="text-xs font-semibold uppercase tracking-wider text-[#15803D]">
-              Moderation Staging · Full Audit Trail
+              Live Grace Marks (Max 3 / Subject) · Full Audit Trail
             </p>
             <h2 className="mt-1 text-xl font-semibold text-[#0F294A]">
               Grace Marks, Moderation &amp; Re-Checking
             </h2>
             <p className="mt-1 text-sm text-slate-600">
-              Preview pass-rate impact of policy-capped grace marks for borderline failures without
-              overwriting live teacher sheets, and track Part-I / Part-II re-checking and supplementary cases.
+              Award up to 3 grace marks per subject directly into student results without erasing
+              original teacher marks. Graced marks are marked with <span className="font-bold text-[#0F294A]">*</span> on
+              the DMC, College Gazette, Public Result page, and PDF reports.
             </p>
           </div>
           <div className="flex flex-wrap gap-2 shrink-0">
@@ -624,19 +651,22 @@ export function ModerationRecheckingPanel({ currentUser }: ModerationRecheckingP
           </label>
 
           <label className="text-xs font-medium text-slate-600 block">
-            Cap / Subject · Cap / Student
+            Cap / Subject (Max 3) · Cap / Student
             <div className="mt-1 flex items-center gap-2">
               <input
                 type="number"
                 min={1}
-                max={15}
+                max={MAX_GRACE_MARKS_PER_SUBJECT}
                 value={workspace.policy.max_grace_per_subject}
                 onChange={(e) =>
                   persistWorkspace({
                     ...workspace,
                     policy: {
                       ...workspace.policy,
-                      max_grace_per_subject: Math.max(1, Math.min(15, Number(e.target.value) || 5)),
+                      max_grace_per_subject: Math.max(
+                        1,
+                        Math.min(MAX_GRACE_MARKS_PER_SUBJECT, Number(e.target.value) || MAX_GRACE_MARKS_PER_SUBJECT)
+                      ),
                     },
                   })
                 }
@@ -696,7 +726,7 @@ export function ModerationRecheckingPanel({ currentUser }: ModerationRecheckingP
           </p>
         </div>
         <div className="bg-white border border-emerald-200 rounded-xl p-4">
-          <p className="text-xs text-emerald-700">Simulated Pass Rate</p>
+          <p className="text-xs text-emerald-700">After Grace Marks</p>
           <p className="mt-1 text-2xl font-semibold font-mono text-[#15803D] tabular-nums">
             {impact.passPctAfter.toFixed(1)}%
           </p>
@@ -712,11 +742,11 @@ export function ModerationRecheckingPanel({ currentUser }: ModerationRecheckingP
           <p className="text-[11px] text-slate-500">Within {workspace.policy.max_grace_per_subject} marks</p>
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-4">
-          <p className="text-xs text-slate-500">Staged Grace Marks</p>
+          <p className="text-xs text-slate-500">Applied Grace Marks</p>
           <p className="mt-1 text-2xl font-semibold font-mono text-slate-900 tabular-nums">
             {impact.totalGraceMarks}
           </p>
-          <p className="text-[11px] text-slate-500 font-mono">{scopedAwards.length} row(s)</p>
+          <p className="text-[11px] text-slate-500 font-mono">{scopedAwards.length} saved row(s)</p>
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-4">
           <p className="text-xs text-slate-500">Re-Check / Supp Cases</p>
@@ -768,12 +798,12 @@ export function ModerationRecheckingPanel({ currentUser }: ModerationRecheckingP
             </div>
             <button
               type="button"
-              onClick={handleBulkApplyEligible}
-              disabled={borderlineRows.filter((b) => b.eligible && b.applied_grace === 0).length === 0}
+              onClick={() => void handleBulkApplyEligible()}
+              disabled={busy !== null || borderlineRows.filter((b) => b.eligible && b.applied_grace === 0).length === 0}
               className="min-h-[38px] px-4 py-2 rounded-lg bg-[#15803D] text-white text-xs font-semibold hover:bg-[#166534] disabled:opacity-50 inline-flex items-center gap-1.5"
             >
               <Sparkles className="h-3.5 w-3.5" />
-              Stage All Eligible Within Policy Cap
+              {busy === 'bulk-apply' ? 'Applying...' : 'Apply All Eligible (Max 3/Subj)'}
             </button>
           </div>
 
@@ -782,8 +812,7 @@ export function ModerationRecheckingPanel({ currentUser }: ModerationRecheckingP
               <div className="p-8 text-center text-sm text-slate-500">Scanning examination results...</div>
             ) : borderlineRows.length === 0 ? (
               <div className="p-8 text-center text-sm text-slate-500">
-                No borderline failures found within {workspace.policy.max_grace_per_subject} marks of passing.
-                Increase the cap above to inspect wider ranges.
+                No borderline failures found within {workspace.policy.max_grace_per_subject} marks of passing (hard limit: {MAX_GRACE_MARKS_PER_SUBJECT} marks/subject).
               </div>
             ) : (
               <div className="overflow-x-auto">
@@ -793,9 +822,9 @@ export function ModerationRecheckingPanel({ currentUser }: ModerationRecheckingP
                       <th className="px-4 py-3 text-left font-semibold">Roll &amp; Student</th>
                       <th className="px-4 py-3 text-left font-semibold">Part / Class</th>
                       <th className="px-4 py-3 text-left font-semibold">Subject</th>
-                      <th className="px-4 py-3 text-center font-semibold">Marks / Pass</th>
+                      <th className="px-4 py-3 text-center font-semibold">Original / Pass</th>
                       <th className="px-4 py-3 text-center font-semibold">Short By</th>
-                      <th className="px-4 py-3 text-center font-semibold">Staged Grace</th>
+                      <th className="px-4 py-3 text-center font-semibold">Applied Grace</th>
                       <th className="px-4 py-3 text-right font-semibold">Action</th>
                     </tr>
                   </thead>
@@ -803,6 +832,7 @@ export function ModerationRecheckingPanel({ currentUser }: ModerationRecheckingP
                     {borderlineRows.map((item) => {
                       const r = item.row;
                       const stuTotal = studentGraceTotals.get(`${r.exam_id}::${r.student_id}`) || 0;
+                      const isRowBusy = busy === `apply:${item.key}` || busy === `revert:${item.key}`;
                       return (
                         <tr key={item.key} className={item.applied_grace > 0 ? 'bg-emerald-50/50' : ''}>
                           <td className="px-4 py-3">
@@ -826,10 +856,10 @@ export function ModerationRecheckingPanel({ currentUser }: ModerationRecheckingP
                             {item.applied_grace > 0 ? (
                               <div>
                                 <span className="inline-block px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-semibold">
-                                  +{item.applied_grace} → {Math.min(r.max_marks, item.marks_obtained + item.applied_grace)}
+                                  +{item.applied_grace} → {Math.min(r.max_marks, item.marks_obtained + item.applied_grace)}*
                                 </span>
                                 <p className="text-[10px] text-slate-500 mt-0.5">
-                                  Student total: {stuTotal}/{workspace.policy.max_grace_per_student}
+                                  Saved · Student total: {stuTotal}/{workspace.policy.max_grace_per_student}
                                 </p>
                               </div>
                             ) : (
@@ -840,20 +870,21 @@ export function ModerationRecheckingPanel({ currentUser }: ModerationRecheckingP
                             {item.applied_grace > 0 ? (
                               <button
                                 type="button"
-                                onClick={() => handleRevertGrace(r)}
-                                className="px-2.5 py-1.5 rounded-md border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 font-semibold inline-flex items-center gap-1"
+                                onClick={() => void handleRevertGrace(r)}
+                                disabled={busy !== null}
+                                className="px-2.5 py-1.5 rounded-md border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-50 font-semibold inline-flex items-center gap-1"
                               >
                                 <RotateCcw className="h-3 w-3" />
-                                Revert
+                                {isRowBusy ? 'Reverting...' : 'Revert'}
                               </button>
                             ) : (
                               <button
                                 type="button"
-                                onClick={() => handleApplySingleGrace(r, item.shortfall)}
-                                disabled={!item.eligible}
+                                onClick={() => void handleApplySingleGrace(r, item.shortfall)}
+                                disabled={!item.eligible || busy !== null}
                                 className="px-3 py-1.5 rounded-md bg-[#0F294A] text-white hover:bg-[#1a3d6b] disabled:opacity-40 font-semibold"
                               >
-                                Stage +{item.shortfall}
+                                {isRowBusy ? 'Applying...' : `Apply +${item.shortfall}`}
                               </button>
                             )}
                           </td>
@@ -862,6 +893,9 @@ export function ModerationRecheckingPanel({ currentUser }: ModerationRecheckingP
                     })}
                   </tbody>
                 </table>
+                <div className="px-4 py-2.5 bg-slate-50 border-t border-slate-200 text-[11px] text-slate-600">
+                  * = Grace marks awarded (maximum 3 marks per subject; original teacher marks are never overwritten and can be reverted anytime).
+                </div>
               </div>
             )}
           </div>

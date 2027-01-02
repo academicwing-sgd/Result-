@@ -89,11 +89,12 @@ export interface ModerationWorkspaceState {
 }
 
 export const MODERATION_STORAGE_KEY = 'hed_moderation_workspace_v1';
+export const MAX_GRACE_MARKS_PER_SUBJECT = 3;
 
 export function createEmptyModerationState(): ModerationWorkspaceState {
   return {
     policy: {
-      max_grace_per_subject: 5,
+      max_grace_per_subject: MAX_GRACE_MARKS_PER_SUBJECT,
       max_grace_per_student: 8,
     },
     grace_awards: [],
@@ -111,7 +112,7 @@ export function readModerationState(): ModerationWorkspaceState {
       policy: {
         max_grace_per_subject: Math.max(
           1,
-          Math.min(15, Number(parsed.policy?.max_grace_per_subject) || 5)
+          Math.min(MAX_GRACE_MARKS_PER_SUBJECT, Number(parsed.policy?.max_grace_per_subject) || MAX_GRACE_MARKS_PER_SUBJECT)
         ),
         max_grace_per_student: Math.max(
           1,
@@ -149,28 +150,37 @@ export function computeBorderlineCandidates(
   maxGracePerSubject: number,
   awards: GraceAwardRecord[]
 ): BorderlineCandidateRow[] {
+  const effectiveCap = Math.max(1, Math.min(MAX_GRACE_MARKS_PER_SUBJECT, maxGracePerSubject));
   const awardMap = new Map(
-    awards.map((a) => [`${a.exam_id}::${a.student_id}::${a.subject_id}`, a.grace_marks])
+    awards.map((a) => [`${a.exam_id}::${a.student_id}::${a.subject_id}`, a])
   );
 
   return rows
-    .filter((r) => !r.is_absent && r.marks_obtained !== null && r.computed_status === 'FAIL')
+    .filter((r) => !r.is_absent && r.marks_obtained !== null)
     .map((r) => {
-      const obtained = Number(r.marks_obtained ?? 0);
-      const passMarks = Number(r.pass_marks || 0);
-      const shortfall = Math.max(0, Math.ceil(passMarks - obtained));
       const key = `${r.exam_id}::${r.student_id}::${r.subject_id}`;
-      const applied = awardMap.get(key) || 0;
+      const existingAward = awardMap.get(key);
+      const hasAppliedGrace = Boolean(existingAward || (r.grace_marks && r.grace_marks > 0));
+      const baseMarks = hasAppliedGrace
+        ? Number(existingAward?.original_marks ?? r.original_marks ?? r.marks_obtained ?? 0)
+        : Number(r.marks_obtained ?? 0);
+      const passMarks = Number(r.pass_marks || 0);
+      const wasOriginallyFailing = baseMarks < passMarks;
+      if (!wasOriginallyFailing && !hasAppliedGrace) return null;
+      const shortfall = Math.max(0, Math.ceil(passMarks - baseMarks));
+      const applied = existingAward ? existingAward.grace_marks : Number(r.grace_marks || 0);
       return {
         key,
         row: r,
-        marks_obtained: obtained,
+        marks_obtained: baseMarks,
         shortfall,
         applied_grace: applied,
-        eligible: shortfall > 0 && shortfall <= maxGracePerSubject,
+        eligible: shortfall > 0 && shortfall <= effectiveCap,
       };
     })
-    .filter((item) => item.shortfall > 0 && (item.shortfall <= maxGracePerSubject || item.applied_grace > 0))
+    .filter((item): item is BorderlineCandidateRow =>
+      item !== null && item.shortfall > 0 && (item.shortfall <= effectiveCap || item.applied_grace > 0)
+    )
     .sort((a, b) => a.shortfall - b.shortfall || a.row.roll_no.localeCompare(b.row.roll_no, undefined, { numeric: true }));
 }
 
@@ -190,7 +200,7 @@ export function simulatePassRateImpact(
   awards: GraceAwardRecord[]
 ): PassImpactSummary {
   const awardMap = new Map(
-    awards.map((a) => [`${a.exam_id}::${a.student_id}::${a.subject_id}`, a.grace_marks])
+    awards.map((a) => [`${a.exam_id}::${a.student_id}::${a.subject_id}`, a])
   );
 
   const byStudent = new Map<string, AnalyticsStudentResultRow[]>();
@@ -211,15 +221,29 @@ export function simulatePassRateImpact(
     if (!allAbsent) appearedStudents += 1;
 
     const beforePass =
-      !allAbsent && studentRows.every((r) => !r.is_absent && r.computed_status === 'PASS');
+      !allAbsent &&
+      studentRows.every((r) => {
+        if (r.is_absent) return false;
+        const existingAward = awardMap.get(`${r.exam_id}::${r.student_id}::${r.subject_id}`);
+        const baseMarks =
+          existingAward || (r.grace_marks && r.grace_marks > 0)
+            ? Number(existingAward?.original_marks ?? r.original_marks ?? r.marks_obtained ?? 0)
+            : Number(r.marks_obtained ?? 0);
+        return baseMarks >= r.pass_marks;
+      });
 
     const afterPass =
       !allAbsent &&
       studentRows.every((r) => {
         if (r.is_absent) return false;
-        const grace = awardMap.get(`${r.exam_id}::${r.student_id}::${r.subject_id}`) || 0;
+        const existingAward = awardMap.get(`${r.exam_id}::${r.student_id}::${r.subject_id}`);
+        const grace = existingAward ? existingAward.grace_marks : Number(r.grace_marks || 0);
+        const baseMarks =
+          existingAward || (r.grace_marks && r.grace_marks > 0)
+            ? Number(existingAward?.original_marks ?? r.original_marks ?? r.marks_obtained ?? 0)
+            : Number(r.marks_obtained ?? 0);
         totalGraceMarks += grace;
-        const finalMarks = Math.min(r.max_marks, Number(r.marks_obtained ?? 0) + grace);
+        const finalMarks = Math.min(r.max_marks, baseMarks + grace);
         return finalMarks >= r.pass_marks;
       });
 
@@ -309,13 +333,22 @@ export async function exportModerationOrderPdf(params: {
       a.subject_name,
       `${a.original_marks}/${a.max_marks}`,
       `+${a.grace_marks}`,
-      `${a.final_marks} (Pass ${a.pass_marks})`,
+      `${a.final_marks}* (Pass ${a.pass_marks})`,
       a.reason || 'Borderline Moderation',
       `${a.applied_by}\n${new Date(a.applied_at).toLocaleDateString('en-PK')}`,
     ]),
     styles: { fontSize: 7.8, cellPadding: 4.5, lineColor: [203, 213, 225], lineWidth: 0.5 },
     headStyles: { fillColor: [15, 41, 74], textColor: [255, 255, 255], fontStyle: 'bold' },
   });
+
+  doc.setFontSize(7.5);
+  doc.setFont('helvetica', 'italic');
+  doc.setTextColor(71, 85, 105);
+  doc.text(
+    '* = Grace marks awarded (maximum 3 marks per subject; original teacher marks preserved unchanged).',
+    26,
+    pageH - 64
+  );
 
   const sigY = pageH - 46;
   doc.setDrawColor(100, 116, 139);
@@ -397,7 +430,7 @@ export async function exportModerationExcel(params: {
         Subject: a.subject_name,
         Original_Marks: a.original_marks,
         Grace_Marks: a.grace_marks,
-        Final_Marks: a.final_marks,
+        Final_Marks: `${a.final_marks}*`,
         Pass_Marks: a.pass_marks,
         Reason: a.reason,
         Applied_By: a.applied_by,

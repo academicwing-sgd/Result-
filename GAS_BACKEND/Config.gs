@@ -152,5 +152,18 @@ const SHEET_SCHEMAS = {
     'session_id', 'token_hash', 'user_id', 'role', 'college_id',
     'ip_hash', 'user_agent', 'issued_at', 'last_activity_at',
     'expires_at', 'revoked'
+  ],
+  Grace_Marks: [
+    'grace_id', 'exam_id', 'college_id', 'student_id', 'class_id', 'subject_id',
+    'original_marks', 'grace_marks', 'final_marks', 'max_marks', 'pass_marks',
+    'reason', 'applied_by_user_id', 'applied_by_name', 'applied_at'
+  ],
+  Student_Contacts: [
+    'contact_id', 'college_id', 'student_id', 'mobile_number', 'updated_by', 'updated_at'
+  ],
+  Result_Dispatch_Logs: [
+    'dispatch_id', 'college_id', 'exam_id', 'student_id',
+    'wa_status', 'sms_status', 'wa_opened_at', 'wa_confirmed_at',
+    'sms_opened_at', 'sms_confirmed_at', 'updated_by', 'updated_at'
   ]
 };

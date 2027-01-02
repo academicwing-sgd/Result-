@@ -73,6 +73,14 @@ const STATIC_ROUTE_ACTION_MAP: Record<string, string> = {
   'GET /api/public/results/lookup': 'public.results.lookup',
   'POST /api/controller/students/promote': 'controller.students.promote',
   'POST /api/controller/teachers/import': 'controller.teachers.import',
+  'GET /api/controller/moderation/grace': 'controller.moderation.list',
+  'POST /api/controller/moderation/grace/apply': 'controller.moderation.apply',
+  'POST /api/controller/moderation/grace/revert': 'controller.moderation.revert',
+  'GET /api/controller/whatsapp-number': 'controller.whatsapp.get',
+  'PUT /api/controller/whatsapp-number': 'controller.whatsapp.save',
+  'GET /api/controller/dispatch': 'controller.dispatch.get',
+  'POST /api/controller/dispatch/phones': 'controller.dispatch.savePhones',
+  'POST /api/controller/dispatch/status': 'controller.dispatch.updateStatus',
 };
 
 function isOriginAllowed(normalizedOrigin: string, allowedList: string[], requestOrigin: string): boolean {

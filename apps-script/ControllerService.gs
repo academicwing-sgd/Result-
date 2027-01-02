@@ -1778,5 +1778,589 @@ const ControllerService = {
       ipHash
     );
     return this.readResultAccessCodeForCollege_(collegeId);
+  },
+
+  ensureNamedSheet_: function (sheetName) {
+    const ss = getCentralSpreadsheet_();
+    let sheet = ss.getSheetByName(sheetName);
+    if (!sheet) {
+      sheet = ss.insertSheet(sheetName);
+      const headers = SHEET_SCHEMAS[sheetName];
+      sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+      SheetRepository.invalidateCache(sheetName);
+    }
+    return sheet;
+  },
+
+  normalizeWaDigits_: function (raw) {
+    const digits = String(raw || '').replace(/\D+/g, '');
+    if (!digits) return '';
+    if (digits.indexOf('923') === 0 && digits.length === 12) return digits;
+    if (digits.indexOf('00923') === 0 && digits.length === 14) return digits.slice(2);
+    if (digits.indexOf('03') === 0 && digits.length === 11) return '92' + digits.slice(1);
+    if (digits.indexOf('3') === 0 && digits.length === 10) return '92' + digits;
+    return digits.length >= 10 && digits.length <= 15 ? digits : '';
+  },
+
+  readWhatsappNumberForCollege_: function (collegeId) {
+    const cid = String(collegeId || '').trim();
+    if (!cid) {
+      return { college_id: '', whatsapp_number: '', normalized_wa_digits: '', is_configured: false, updated_at: null };
+    }
+    const key = 'college_whatsapp_number_' + cid;
+    const found = SheetRepository.readAll('Settings').find(function (r) {
+      return String(r.setting_key || '') === key;
+    });
+    const rawNum = found ? String(found.setting_value || '').trim() : '';
+    const norm = this.normalizeWaDigits_(rawNum);
+    return {
+      college_id: cid,
+      whatsapp_number: rawNum,
+      normalized_wa_digits: norm,
+      is_configured: Boolean(norm),
+      updated_at: found && found.updated_at ? String(found.updated_at) : null
+    };
+  },
+
+  getWhatsappNumber: function (token, payload) {
+    const auth = Security.requireSession(token, ['COLLEGE_CONTROLLER', 'SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON']);
+    const collegeId = Security.enforceCollegeScope(auth.user, payload && payload.college_id);
+    if (!collegeId) throw new Error('VALIDATION: College ID is required.');
+    return this.readWhatsappNumberForCollege_(collegeId);
+  },
+
+  saveWhatsappNumber: function (token, payload, ipHash) {
+    const auth = Security.requireSession(token, ['COLLEGE_CONTROLLER', 'SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON']);
+    const p = payload || {};
+    const collegeId = Security.enforceCollegeScope(auth.user, p.college_id);
+    if (!collegeId) throw new Error('VALIDATION: College ID is required.');
+
+    const rawNum = String(p.whatsapp_number || '').trim().slice(0, 24);
+    if (rawNum && !this.normalizeWaDigits_(rawNum)) {
+      throw new Error('VALIDATION: Enter a valid mobile number (10 to 15 digits, e.g. 03001234567 or +923001234567).');
+    }
+
+    const now = new Date().toISOString();
+    const self = this;
+    SheetRepository.withLock(function () {
+      self.upsertSetting_(
+        'college_whatsapp_number_' + collegeId,
+        rawNum,
+        'Intended college controller personal WhatsApp sender number for manual result sharing (' + collegeId + ')',
+        String(auth.user.user_id),
+        now
+      );
+    });
+
+    AuditNotificationService.log(
+      auth.user,
+      'COLLEGE_WHATSAPP_NUMBER_UPDATED',
+      'Colleges',
+      String(collegeId),
+      rawNum ? 'Updated college personal WhatsApp number for manual result sharing' : 'Cleared college personal WhatsApp number',
+      { college_id: String(collegeId) },
+      ipHash
+    );
+    return this.readWhatsappNumberForCollege_(collegeId);
+  },
+
+  getDispatchState: function (token, payload) {
+    const auth = Security.requireSession(token, ['COLLEGE_CONTROLLER', 'SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON']);
+    const p = payload || {};
+    const collegeId = Security.enforceCollegeScope(auth.user, p.college_id);
+    if (!collegeId) throw new Error('VALIDATION: College ID is required.');
+    const examId = String(p.exam_id || '').trim();
+
+    const ss = getCentralSpreadsheet_();
+    const phones = {};
+    if (ss.getSheetByName('Student_Contacts')) {
+      SheetRepository.readAll('Student_Contacts').forEach(function (r) {
+        if (String(r.college_id || '') === collegeId && r.student_id && r.mobile_number) {
+          phones[String(r.student_id)] = String(r.mobile_number);
+        }
+      });
+    }
+
+    const statuses = {};
+    if (examId && ss.getSheetByName('Result_Dispatch_Logs')) {
+      SheetRepository.readAll('Result_Dispatch_Logs').forEach(function (r) {
+        if (String(r.college_id || '') === collegeId && String(r.exam_id || '') === examId && r.student_id) {
+          const waRaw = String(r.wa_status || 'NOT_OPENED');
+          const smsRaw = String(r.sms_status || 'NOT_OPENED');
+          statuses[String(r.student_id)] = {
+            student_id: String(r.student_id),
+            wa_status: waRaw === 'CONFIRMED_SENT' || waRaw === 'CHAT_OPENED' ? waRaw : 'NOT_OPENED',
+            sms_status: smsRaw === 'CONFIRMED_SENT' || smsRaw === 'CHAT_OPENED' ? smsRaw : 'NOT_OPENED',
+            wa_opened_at: r.wa_opened_at ? String(r.wa_opened_at) : null,
+            wa_confirmed_at: r.wa_confirmed_at ? String(r.wa_confirmed_at) : null,
+            sms_opened_at: r.sms_opened_at ? String(r.sms_opened_at) : null,
+            sms_confirmed_at: r.sms_confirmed_at ? String(r.sms_confirmed_at) : null,
+            updated_at: r.updated_at ? String(r.updated_at) : null
+          };
+        }
+      });
+    }
+
+    return {
+      college_id: collegeId,
+      exam_id: examId,
+      phones: phones,
+      statuses: statuses
+    };
+  },
+
+  saveDispatchPhones: function (token, payload) {
+    const auth = Security.requireSession(token, ['COLLEGE_CONTROLLER', 'SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON']);
+    const p = payload || {};
+    const collegeId = Security.enforceCollegeScope(auth.user, p.college_id);
+    if (!collegeId) throw new Error('VALIDATION: College ID is required.');
+    const entries = Array.isArray(p.entries) ? p.entries : [];
+    if (entries.length === 0) throw new Error('VALIDATION: Provide at least one student mobile number entry.');
+
+    const self = this;
+    const now = new Date().toISOString();
+    let savedCount = 0;
+
+    SheetRepository.withLock(function () {
+      const sheet = self.ensureNamedSheet_('Student_Contacts');
+      const validStudents = {};
+      SheetRepository.readAll('Students').forEach(function (st) {
+        if (String(st.college_id || '') === collegeId) validStudents[String(st.student_id)] = true;
+      });
+      const existing = SheetRepository.readAll('Student_Contacts');
+      const kept = existing.filter(function (r) {
+        return String(r.college_id || '') !== collegeId;
+      });
+      const collegeMap = {};
+      existing.forEach(function (r) {
+        if (String(r.college_id || '') === collegeId && r.student_id) {
+          collegeMap[String(r.student_id)] = r;
+        }
+      });
+
+      entries.forEach(function (item) {
+        const sid = String(item && item.student_id || '').trim();
+        if (!sid || !validStudents[sid]) return;
+        const phone = String(item && item.mobile_number || '').trim().slice(0, 24);
+        if (!phone) {
+          delete collegeMap[sid];
+          savedCount += 1;
+        } else {
+          collegeMap[sid] = {
+            contact_id: collegeMap[sid] ? String(collegeMap[sid].contact_id) : 'CNT-' + Utilities.getUuid().slice(0, 12),
+            college_id: collegeId,
+            student_id: sid,
+            mobile_number: phone,
+            updated_by: String(auth.user.user_id),
+            updated_at: now
+          };
+          savedCount += 1;
+        }
+      });
+
+      Object.keys(collegeMap).forEach(function (k) {
+        kept.push(collegeMap[k]);
+      });
+      const headers = SHEET_SCHEMAS.Student_Contacts;
+      sheet.clearContents();
+      const matrix = [headers].concat(kept.map(function (obj) {
+        return headers.map(function (h) { return obj[h] !== undefined ? obj[h] : ''; });
+      }));
+      sheet.getRange(1, 1, matrix.length, headers.length).setValues(matrix);
+      SheetRepository.invalidateCache('Student_Contacts');
+    });
+
+    return { saved_count: savedCount, updated_at: now };
+  },
+
+  updateDispatchStatus: function (token, payload) {
+    const auth = Security.requireSession(token, ['COLLEGE_CONTROLLER', 'SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON']);
+    const p = payload || {};
+    const collegeId = Security.enforceCollegeScope(auth.user, p.college_id);
+    if (!collegeId) throw new Error('VALIDATION: College ID is required.');
+    const examId = String(p.exam_id || '').trim();
+    const studentId = String(p.student_id || '').trim();
+    const channel = String(p.channel || 'WA').trim().toUpperCase() === 'SMS' ? 'SMS' : 'WA';
+    const nextStatus = String(p.status || '').trim().toUpperCase();
+    if (!examId || !studentId) throw new Error('VALIDATION: exam_id and student_id are required.');
+    if (nextStatus !== 'NOT_OPENED' && nextStatus !== 'CHAT_OPENED' && nextStatus !== 'CONFIRMED_SENT') {
+      throw new Error('VALIDATION: Dispatch status must be NOT_OPENED, CHAT_OPENED, or CONFIRMED_SENT.');
+    }
+
+    const self = this;
+    const now = new Date().toISOString();
+    let resultObj = null;
+
+    SheetRepository.withLock(function () {
+      const stu = SheetRepository.readAll('Students').find(function (st) {
+        return String(st.college_id || '') === collegeId && String(st.student_id || '') === studentId;
+      });
+      if (!stu) throw new Error('FORBIDDEN: Student record does not belong to this college.');
+
+      const sheet = self.ensureNamedSheet_('Result_Dispatch_Logs');
+      const all = SheetRepository.readAll('Result_Dispatch_Logs');
+      let existing = null;
+      const others = all.filter(function (r) {
+        const hit = String(r.college_id || '') === collegeId && String(r.exam_id || '') === examId && String(r.student_id || '') === studentId;
+        if (hit) existing = r;
+        return !hit;
+      });
+
+      let waStatus = existing && existing.wa_status ? String(existing.wa_status) : 'NOT_OPENED';
+      let smsStatus = existing && existing.sms_status ? String(existing.sms_status) : 'NOT_OPENED';
+      let waOpenedAt = existing && existing.wa_opened_at ? String(existing.wa_opened_at) : '';
+      let waConfirmedAt = existing && existing.wa_confirmed_at ? String(existing.wa_confirmed_at) : '';
+      let smsOpenedAt = existing && existing.sms_opened_at ? String(existing.sms_opened_at) : '';
+      let smsConfirmedAt = existing && existing.sms_confirmed_at ? String(existing.sms_confirmed_at) : '';
+
+      if (channel === 'WA') {
+        waStatus = nextStatus;
+        if (nextStatus === 'NOT_OPENED') { waOpenedAt = ''; waConfirmedAt = ''; }
+        else if (nextStatus === 'CHAT_OPENED') { waOpenedAt = waOpenedAt || now; waConfirmedAt = ''; }
+        else { waOpenedAt = waOpenedAt || now; waConfirmedAt = now; }
+      } else {
+        smsStatus = nextStatus;
+        if (nextStatus === 'NOT_OPENED') { smsOpenedAt = ''; smsConfirmedAt = ''; }
+        else if (nextStatus === 'CHAT_OPENED') { smsOpenedAt = smsOpenedAt || now; smsConfirmedAt = ''; }
+        else { smsOpenedAt = smsOpenedAt || now; smsConfirmedAt = now; }
+      }
+
+      const rowObj = {
+        dispatch_id: existing && existing.dispatch_id ? String(existing.dispatch_id) : 'DSP-' + Utilities.getUuid().slice(0, 12),
+        college_id: collegeId,
+        exam_id: examId,
+        student_id: studentId,
+        wa_status: waStatus,
+        sms_status: smsStatus,
+        wa_opened_at: waOpenedAt,
+        wa_confirmed_at: waConfirmedAt,
+        sms_opened_at: smsOpenedAt,
+        sms_confirmed_at: smsConfirmedAt,
+        updated_by: String(auth.user.user_id),
+        updated_at: now
+      };
+      others.push(rowObj);
+
+      const headers = SHEET_SCHEMAS.Result_Dispatch_Logs;
+      sheet.clearContents();
+      const matrix = [headers].concat(others.map(function (obj) {
+        return headers.map(function (h) { return obj[h] !== undefined ? obj[h] : ''; });
+      }));
+      sheet.getRange(1, 1, matrix.length, headers.length).setValues(matrix);
+      SheetRepository.invalidateCache('Result_Dispatch_Logs');
+
+      resultObj = {
+        student_id: studentId,
+        wa_status: waStatus,
+        sms_status: smsStatus,
+        wa_opened_at: waOpenedAt || null,
+        wa_confirmed_at: waConfirmedAt || null,
+        sms_opened_at: smsOpenedAt || null,
+        sms_confirmed_at: smsConfirmedAt || null,
+        updated_at: now
+      };
+    });
+
+    return resultObj;
+  },
+
+  ensureGraceMarksSheet_: function () {
+    const ss = getCentralSpreadsheet_();
+    let sheet = ss.getSheetByName('Grace_Marks');
+    if (!sheet) {
+      sheet = ss.insertSheet('Grace_Marks');
+      const headers = SHEET_SCHEMAS.Grace_Marks;
+      sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+      SheetRepository.invalidateCache('Grace_Marks');
+    }
+    return sheet;
+  },
+
+  readGraceMarksSafe_: function () {
+    try {
+      const ss = getCentralSpreadsheet_();
+      if (!ss.getSheetByName('Grace_Marks')) return [];
+      return SheetRepository.readAll('Grace_Marks');
+    } catch (_e) {
+      return [];
+    }
+  },
+
+  listGraceMarks: function (token, payload) {
+    const auth = Security.requireSession(token, ['COLLEGE_CONTROLLER', 'SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON']);
+    const isDistrict = auth.user.role === 'SYSTEM_ADMIN' || auth.user.role === 'DISTRICT_FOCAL_PERSON';
+    const p = payload || {};
+    const examId = String(p.exam_id || '').trim();
+    if (!examId) throw new Error('VALIDATION: Examination ID is required.');
+    const reqCollegeId = p.college_id ? String(p.college_id).trim() : '';
+    const effectiveCollegeId = isDistrict ? reqCollegeId : Security.enforceCollegeScope(auth.user, reqCollegeId || null);
+
+    const rows = this.readGraceMarksSafe_().filter(function (gm) {
+      if (String(gm.exam_id) !== examId) return false;
+      if (effectiveCollegeId && String(gm.college_id) !== String(effectiveCollegeId)) return false;
+      return true;
+    });
+
+    const studentMap = {};
+    SheetRepository.readAll('Students').forEach(function (st) { studentMap[String(st.student_id)] = st; });
+    const classMap = {};
+    SheetRepository.readAll('Classes').forEach(function (c) { classMap[String(c.class_id)] = c; });
+    const subjectMap = {};
+    SheetRepository.readAll('Subjects').forEach(function (sb) { subjectMap[String(sb.subject_id)] = sb; });
+
+    rows.sort(function (a, b) {
+      return String(b.applied_at || '').localeCompare(String(a.applied_at || ''));
+    });
+
+    return {
+      max_grace_per_subject: 3,
+      awards: rows.map(function (r) {
+        const st = studentMap[String(r.student_id)] || {};
+        const cls = classMap[String(r.class_id)] || {};
+        const sub = subjectMap[String(r.subject_id)] || {};
+        return {
+          award_id: String(r.grace_id),
+          exam_id: String(r.exam_id),
+          college_id: String(r.college_id),
+          student_id: String(r.student_id),
+          roll_no: String(st.roll_no || r.student_id),
+          student_name: String(st.student_name || 'Unknown Student'),
+          father_name: String(st.father_name || ''),
+          class_id: String(r.class_id),
+          class_name: String(cls.class_name || r.class_id),
+          year_level: Number(cls.year_level) === 2 ? 2 : 1,
+          subject_id: String(r.subject_id),
+          subject_name: String(sub.subject_name || r.subject_id),
+          original_marks: Number(r.original_marks || 0),
+          grace_marks: Number(r.grace_marks || 0),
+          final_marks: Number(r.final_marks || 0),
+          max_marks: Number(r.max_marks || 100),
+          pass_marks: Number(r.pass_marks || 33),
+          reason: String(r.reason || ''),
+          applied_by: String(r.applied_by_name || r.applied_by_user_id || 'Controller'),
+          applied_at: String(r.applied_at || '')
+        };
+      })
+    };
+  },
+
+  applyGraceMarks: function (token, payload, ipHash) {
+    const MAX_GRACE_PER_SUBJECT = 3;
+    const auth = Security.requireSession(token, ['COLLEGE_CONTROLLER', 'SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON']);
+    const isDistrict = auth.user.role === 'SYSTEM_ADMIN' || auth.user.role === 'DISTRICT_FOCAL_PERSON';
+    const p = payload || {};
+    const examId = String(p.exam_id || '').trim();
+    if (!examId) throw new Error('VALIDATION: Examination ID is required.');
+    const rawAwards = Array.isArray(p.awards) ? p.awards : [];
+    if (rawAwards.length === 0) {
+      throw new Error('VALIDATION: Provide at least one grace mark award.');
+    }
+    const maxPerStudent = Math.max(1, Math.min(30, Number(p.max_grace_per_student) || 8));
+    const reqCollegeId = p.college_id ? String(p.college_id).trim() : '';
+    const scopedCollegeId = isDistrict ? reqCollegeId : Security.enforceCollegeScope(auth.user, reqCollegeId || null);
+
+    const self = this;
+    const saved = SheetRepository.withLock(function () {
+      const sheet = self.ensureGraceMarksSheet_();
+      const exam = SheetRepository.readAll('Examinations').find(function (e) {
+        return String(e.exam_id) === examId;
+      });
+      if (!exam) throw new Error('NOT_FOUND: Examination not found.');
+      const examStatus = String(exam.status || '').toUpperCase();
+      if (examStatus === 'LOCKED' || examStatus === 'ARCHIVED') {
+        throw new Error('VALIDATION: Cannot award grace marks on a locked or archived examination.');
+      }
+
+      const entriesByKey = {};
+      SheetRepository.readAll('Result_Entries').forEach(function (re) {
+        if (String(re.exam_id) !== examId) return;
+        const k = String(re.student_id) + '::' + String(re.subject_id);
+        const prev = entriesByKey[k];
+        if (!prev || String(re.updated_at || '') >= String(prev.updated_at || '')) {
+          entriesByKey[k] = re;
+        }
+      });
+
+      const existingRows = SheetRepository.readAll('Grace_Marks');
+      const existingByKey = {};
+      const studentTotals = {};
+      existingRows.forEach(function (gm) {
+        if (String(gm.exam_id) !== examId) return;
+        const ak = String(gm.college_id) + '::' + String(gm.student_id) + '::' + String(gm.subject_id);
+        existingByKey[ak] = gm;
+        const sk = String(gm.college_id) + '::' + String(gm.student_id);
+        studentTotals[sk] = (studentTotals[sk] || 0) + Number(gm.grace_marks || 0);
+      });
+
+      const now = new Date().toISOString();
+      const updatedMap = {};
+      const savedOut = [];
+
+      rawAwards.forEach(function (item) {
+        const studentId = String((item && item.student_id) || '').trim();
+        const subjectId = String((item && item.subject_id) || '').trim();
+        const graceMarks = Number(item && item.grace_marks);
+        if (!studentId || !subjectId) {
+          throw new Error('VALIDATION: Each grace mark award requires student_id and subject_id.');
+        }
+        if (!isFinite(graceMarks) || graceMarks <= 0 || graceMarks > MAX_GRACE_PER_SUBJECT) {
+          throw new Error('VALIDATION: Grace marks per subject must be greater than 0 and cannot exceed ' + MAX_GRACE_PER_SUBJECT + ' marks.');
+        }
+        const entry = entriesByKey[studentId + '::' + subjectId];
+        if (!entry) {
+          throw new Error('NOT_FOUND: Original result entry not found for the selected student and subject.');
+        }
+        const entryCollegeId = String(entry.college_id);
+        if (scopedCollegeId && entryCollegeId !== String(scopedCollegeId)) {
+          throw new Error('FORBIDDEN: Cannot award grace marks for a student from another college.');
+        }
+        const isAbsent = ControllerService.isTrue_(entry.is_absent);
+        if (isAbsent || entry.marks_obtained === '' || entry.marks_obtained === null || entry.marks_obtained === undefined) {
+          throw new Error('VALIDATION: Grace marks cannot be awarded to absent students.');
+        }
+        const origMarks = Number(entry.marks_obtained);
+        const maxMarks = Number(entry.max_marks || 100);
+        const passMarks = Number(entry.pass_marks || 33);
+        if (origMarks >= passMarks) {
+          throw new Error('VALIDATION: Grace marks can only be awarded to failing subjects below passing marks.');
+        }
+        const ak = entryCollegeId + '::' + studentId + '::' + subjectId;
+        const sk = entryCollegeId + '::' + studentId;
+        const prevGrace = existingByKey[ak] ? Number(existingByKey[ak].grace_marks || 0) : 0;
+        const nextTotal = (studentTotals[sk] || 0) - prevGrace + graceMarks;
+        if (nextTotal > maxPerStudent) {
+          throw new Error('VALIDATION: Total grace marks for student ' + studentId + ' would exceed the policy limit of ' + maxPerStudent + ' marks.');
+        }
+        const finalMarks = Math.min(maxMarks, Number((origMarks + graceMarks).toFixed(2)));
+        const classId = String((item && item.class_id) || entry.class_id || '');
+        const reason = String((item && item.reason) || ('Borderline moderation (+' + graceMarks + ' to reach ' + passMarks + ')')).slice(0, 240);
+        const graceId = existingByKey[ak] ? String(existingByKey[ak].grace_id) : ('GRC-' + Utilities.getUuid().slice(0, 10).toUpperCase());
+
+        const rec = {
+          grace_id: graceId,
+          exam_id: examId,
+          college_id: entryCollegeId,
+          student_id: studentId,
+          class_id: classId,
+          subject_id: subjectId,
+          original_marks: origMarks,
+          grace_marks: graceMarks,
+          final_marks: finalMarks,
+          max_marks: maxMarks,
+          pass_marks: passMarks,
+          reason: reason,
+          applied_by_user_id: String(auth.user.user_id),
+          applied_by_name: String(auth.user.full_name || auth.user.username || 'Controller'),
+          applied_at: now
+        };
+        updatedMap[examId + '::' + ak] = rec;
+        existingByKey[ak] = rec;
+        studentTotals[sk] = nextTotal;
+        savedOut.push({
+          award_id: graceId,
+          exam_id: examId,
+          college_id: entryCollegeId,
+          student_id: studentId,
+          class_id: classId,
+          subject_id: subjectId,
+          original_marks: origMarks,
+          grace_marks: graceMarks,
+          final_marks: finalMarks,
+          max_marks: maxMarks,
+          pass_marks: passMarks,
+          reason: reason,
+          applied_by: rec.applied_by_name,
+          applied_at: now
+        });
+      });
+
+      const headers = SHEET_SCHEMAS.Grace_Marks;
+      const keptRows = [headers];
+      existingRows.forEach(function (r) {
+        const k = String(r.exam_id) + '::' + String(r.college_id) + '::' + String(r.student_id) + '::' + String(r.subject_id);
+        if (!updatedMap[k]) {
+          keptRows.push(headers.map(function (h) { return r[h] !== undefined && r[h] !== null ? r[h] : ''; }));
+        }
+      });
+      Object.keys(updatedMap).forEach(function (k) {
+        const rec = updatedMap[k];
+        keptRows.push(headers.map(function (h) { return rec[h] !== undefined && rec[h] !== null ? rec[h] : ''; }));
+      });
+      sheet.clearContents();
+      sheet.getRange(1, 1, keptRows.length, headers.length).setValues(keptRows);
+      SheetRepository.invalidateCache('Grace_Marks');
+      return savedOut;
+    });
+
+    AuditNotificationService.log(
+      auth.user,
+      saved.length > 1 ? 'BULK_GRACE_MARKS_APPLIED' : 'GRACE_MARKS_APPLIED',
+      'Grace_Marks',
+      examId,
+      'Awarded grace marks (max ' + MAX_GRACE_PER_SUBJECT + '/subject) for ' + saved.length + ' subject row(s) without altering teacher marks',
+      { exam_id: examId },
+      ipHash
+    );
+    return { applied_count: saved.length, awards: saved };
+  },
+
+  revertGraceMarks: function (token, payload, ipHash) {
+    const auth = Security.requireSession(token, ['COLLEGE_CONTROLLER', 'SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON']);
+    const isDistrict = auth.user.role === 'SYSTEM_ADMIN' || auth.user.role === 'DISTRICT_FOCAL_PERSON';
+    const p = payload || {};
+    const graceId = String(p.grace_id || '').trim();
+    const examId = String(p.exam_id || '').trim();
+    const studentId = String(p.student_id || '').trim();
+    const subjectId = String(p.subject_id || '').trim();
+    if (!graceId && (!examId || !studentId || !subjectId)) {
+      throw new Error('VALIDATION: Provide grace_id or (exam_id, student_id, subject_id) to revert.');
+    }
+
+    const self = this;
+    const removed = SheetRepository.withLock(function () {
+      const sheet = self.ensureGraceMarksSheet_();
+      const rows = SheetRepository.readAll('Grace_Marks');
+      const existing = rows.find(function (gm) {
+        if (graceId) return String(gm.grace_id) === graceId;
+        return String(gm.exam_id) === examId && String(gm.student_id) === studentId && String(gm.subject_id) === subjectId;
+      });
+      if (!existing) throw new Error('NOT_FOUND: Grace mark award not found.');
+
+      const exam = SheetRepository.readAll('Examinations').find(function (e) {
+        return String(e.exam_id) === String(existing.exam_id);
+      });
+      if (exam) {
+        const es = String(exam.status || '').toUpperCase();
+        if (es === 'LOCKED' || es === 'ARCHIVED') {
+          throw new Error('VALIDATION: Cannot revert grace marks on a locked or archived examination.');
+        }
+      }
+      if (!isDistrict) {
+        Security.enforceCollegeScope(auth.user, String(existing.college_id));
+      }
+
+      const headers = SHEET_SCHEMAS.Grace_Marks;
+      const keptRows = [headers];
+      rows.forEach(function (r) {
+        if (String(r.grace_id) !== String(existing.grace_id)) {
+          keptRows.push(headers.map(function (h) { return r[h] !== undefined && r[h] !== null ? r[h] : ''; }));
+        }
+      });
+      sheet.clearContents();
+      sheet.getRange(1, 1, keptRows.length, headers.length).setValues(keptRows);
+      SheetRepository.invalidateCache('Grace_Marks');
+      return existing;
+    });
+
+    AuditNotificationService.log(
+      auth.user,
+      'GRACE_MARKS_REVERTED',
+      'Grace_Marks',
+      String(removed.grace_id),
+      'Reverted +' + removed.grace_marks + ' grace marks for student ' + removed.student_id + ' in subject ' + removed.subject_id,
+      { exam_id: String(removed.exam_id) },
+      ipHash
+    );
+    return { reverted: true, grace_id: String(removed.grace_id) };
   }
 };

@@ -14,10 +14,14 @@ import type {
   CollegeRecord,
   CollegeResultAccessCodeResponse,
   CollegeSubmissionRecord,
+  CollegeWhatsappNumberResponse,
   ComprehensiveAnalyticsReport,
   ControllerMonitoringRow,
   ControllerTeacherRecord,
   DashboardSummary,
+  DispatchDeliveryStatus,
+  DispatchStateEntry,
+  DispatchStateResponse,
   DistrictAnalyticsReport,
   DistrictSubmissionDetailResponse,
   ExaminationRecord,
@@ -318,6 +322,14 @@ const MUTATION_INVALIDATION_RULES: Array<{ match: string; invalidate: string[] }
     invalidate: ['/api/controller/result-access-code', '/api/public/results/meta'],
   },
   {
+    match: '/api/controller/whatsapp-number',
+    invalidate: ['/api/controller/whatsapp-number'],
+  },
+  {
+    match: '/api/controller/dispatch',
+    invalidate: ['/api/controller/dispatch'],
+  },
+  {
     match: '/api/controller/teachers',
     invalidate: ['/api/controller/teachers', '/api/controller/assignments', '/api/dashboard/summary', '/api/audit-logs'],
   },
@@ -363,6 +375,17 @@ const MUTATION_INVALIDATION_RULES: Array<{ match: string; invalidate: string[] }
       '/api/dashboard/summary',
       '/api/reports/',
       '/api/workflow/',
+    ],
+  },
+  {
+    match: '/api/controller/moderation',
+    invalidate: [
+      '/api/controller/moderation',
+      '/api/controller/consolidation',
+      '/api/district/',
+      '/api/dashboard/summary',
+      '/api/reports/',
+      '/api/audit-logs',
     ],
   },
   {
@@ -429,6 +452,9 @@ function getCacheTtlMs(url: string): number {
   if (url.startsWith('/api/sessions/')) return 0;
   if (url.startsWith('/api/system/gas-status')) return 0;
   if (url.startsWith('/api/public/results/')) return 0;
+  if (url.startsWith('/api/controller/moderation/grace')) return 0;
+  if (url.startsWith('/api/controller/whatsapp-number')) return 0;
+  if (url.startsWith('/api/controller/dispatch')) return 0;
   if (url.startsWith('/api/controller/branding')) return 5 * 60_000;
   if (
     url.startsWith('/api/colleges') ||
@@ -1138,6 +1164,51 @@ export const apiClient = {
     });
   },
 
+  getControllerWhatsappNumber(collegeId?: string): Promise<CollegeWhatsappNumberResponse> {
+    const q = collegeId ? `?college_id=${encodeURIComponent(collegeId)}` : '';
+    return requestJson<CollegeWhatsappNumberResponse>(`/api/controller/whatsapp-number${q}`);
+  },
+
+  saveControllerWhatsappNumber(payload: {
+    college_id?: string;
+    whatsapp_number: string;
+  }): Promise<CollegeWhatsappNumberResponse> {
+    return requestJson<CollegeWhatsappNumberResponse>('/api/controller/whatsapp-number', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  getDispatchState(params: { college_id?: string; exam_id: string }): Promise<DispatchStateResponse> {
+    const qs = new URLSearchParams();
+    if (params.college_id) qs.set('college_id', params.college_id);
+    qs.set('exam_id', params.exam_id);
+    return requestJson<DispatchStateResponse>(`/api/controller/dispatch?${qs.toString()}`);
+  },
+
+  saveDispatchPhones(payload: {
+    college_id?: string;
+    entries: Array<{ student_id: string; mobile_number: string }>;
+  }): Promise<{ saved_count: number; updated_at: string }> {
+    return requestJson('/api/controller/dispatch/phones', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateDispatchStatus(payload: {
+    college_id?: string;
+    exam_id: string;
+    student_id: string;
+    channel: 'WA' | 'SMS';
+    status: DispatchDeliveryStatus;
+  }): Promise<DispatchStateEntry> {
+    return requestJson('/api/controller/dispatch/status', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
   listCollegeTeachers(collegeId?: string): Promise<ControllerTeacherRecord[]> {
     const q = collegeId ? `?college_id=${encodeURIComponent(collegeId)}` : '';
     return requestJson<ControllerTeacherRecord[]>(`/api/controller/teachers${q}`);
@@ -1364,6 +1435,66 @@ export const apiClient = {
     college_id?: string;
   }): Promise<CollegeSubmissionRecord> {
     return requestJson<CollegeSubmissionRecord>('/api/controller/consolidation/submit', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  listGraceMarks(examId: string, collegeId?: string): Promise<{
+    max_grace_per_subject: number;
+    awards: Array<{
+      award_id: string;
+      exam_id: string;
+      college_id: string;
+      student_id: string;
+      roll_no: string;
+      student_name: string;
+      father_name: string;
+      class_id: string;
+      class_name: string;
+      year_level: 1 | 2;
+      subject_id: string;
+      subject_name: string;
+      original_marks: number;
+      grace_marks: number;
+      final_marks: number;
+      max_marks: number;
+      pass_marks: number;
+      reason: string;
+      applied_by: string;
+      applied_at: string;
+    }>;
+  }> {
+    const params = new URLSearchParams({ exam_id: examId });
+    if (collegeId) params.set('college_id', collegeId);
+    return requestJson(`/api/controller/moderation/grace?${params.toString()}`);
+  },
+
+  applyGraceMarks(payload: {
+    exam_id: string;
+    college_id?: string;
+    max_grace_per_student?: number;
+    awards: Array<{
+      student_id: string;
+      class_id: string;
+      subject_id: string;
+      grace_marks: number;
+      reason?: string;
+    }>;
+  }): Promise<{ applied_count: number; awards: Array<Record<string, unknown>> }> {
+    return requestJson('/api/controller/moderation/grace/apply', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  revertGraceMarks(payload: {
+    exam_id?: string;
+    grace_id?: string;
+    student_id?: string;
+    subject_id?: string;
+  }): Promise<{ reverted: boolean; grace_id: string }> {
+    return requestJson('/api/controller/moderation/grace/revert', {
       method: 'POST',
       body: JSON.stringify(payload),
     });

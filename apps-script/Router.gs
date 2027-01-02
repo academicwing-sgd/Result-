@@ -227,6 +227,15 @@ function doPost(e) {
       case 'controller.consolidation.submit':
         result = ControllerService.submitConsolidation(token, payload, ipHash);
         break;
+      case 'controller.moderation.list':
+        result = ControllerService.listGraceMarks(token, payload);
+        break;
+      case 'controller.moderation.apply':
+        result = ControllerService.applyGraceMarks(token, payload, ipHash);
+        break;
+      case 'controller.moderation.revert':
+        result = ControllerService.revertGraceMarks(token, payload, ipHash);
+        break;
       case 'teacher.portal.dashboard':
         result = TeacherService.getDashboard(token);
         break;
@@ -286,6 +295,21 @@ function doPost(e) {
         break;
       case 'controller.resultAccessCode.save':
         result = ControllerService.saveResultAccessCode(token, payload, ipHash);
+        break;
+      case 'controller.whatsapp.get':
+        result = ControllerService.getWhatsappNumber(token, payload);
+        break;
+      case 'controller.whatsapp.save':
+        result = ControllerService.saveWhatsappNumber(token, payload, ipHash);
+        break;
+      case 'controller.dispatch.get':
+        result = ControllerService.getDispatchState(token, payload);
+        break;
+      case 'controller.dispatch.savePhones':
+        result = ControllerService.saveDispatchPhones(token, payload);
+        break;
+      case 'controller.dispatch.updateStatus':
+        result = ControllerService.updateDispatchStatus(token, payload);
         break;
       case 'system.gasStatus': {
         Security.requireSession(token, ['SYSTEM_ADMIN']);

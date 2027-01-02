@@ -5,6 +5,7 @@ import {
   FileSpreadsheet,
   GraduationCap,
   MapPin,
+  MessageCircle,
   Phone,
   ShieldCheck,
   UserCheck,
@@ -14,6 +15,7 @@ import { apiClient } from '../../services/apiClient';
 import type { CollegeProfileResponse } from '../../types/domain';
 import { CollegeBrandingCard } from './CollegeBrandingCard';
 import { CollegeResultAccessCodeCard } from './CollegeResultAccessCodeCard';
+import { CollegeWhatsappNumberCard } from './CollegeWhatsappNumberCard';
 
 interface ControllerProfilePanelProps {
   onNavigate: (navId: string) => void;
@@ -141,9 +143,17 @@ export function ControllerProfilePanel({ onNavigate }: ControllerProfilePanelPro
             <button
               type="button"
               onClick={() => onNavigate('controller-consolidation')}
-              className="min-h-[40px] px-3.5 py-2 rounded-lg bg-[#15803D] text-xs font-semibold text-white hover:bg-[#166534] transition-colors whitespace-nowrap"
+              className="min-h-[40px] px-3.5 py-2 rounded-lg bg-[#0F294A] text-xs font-semibold text-white hover:bg-[#1a3d6b] transition-colors whitespace-nowrap"
             >
               Consolidate &amp; Submit
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('result-dispatch')}
+              className="min-h-[40px] px-3.5 py-2 rounded-lg bg-[#15803D] text-xs font-semibold text-white hover:bg-[#166534] transition-colors inline-flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <MessageCircle className="h-3.5 w-3.5" />
+              Send Results via WhatsApp
             </button>
           </div>
         </div>
@@ -284,6 +294,13 @@ export function ControllerProfilePanel({ onNavigate }: ControllerProfilePanelPro
       <CollegeResultAccessCodeCard
         collegeId={college.college_id}
         collegeName={college.college_name}
+      />
+
+      {/* Official College Personal WhatsApp Number for Manual Result Sharing */}
+      <CollegeWhatsappNumberCard
+        collegeId={college.college_id}
+        collegeName={college.college_name}
+        onOpenBulkSender={() => onNavigate('result-dispatch')}
       />
 
       {/* DMC Official Logo & Electronic Signatures */}

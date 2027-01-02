@@ -248,6 +248,19 @@ export function handleReportSqliteAction(
   const allStudents = db.prepare('SELECT * FROM Students WHERE is_active = 1').all() as Array<Record<string, unknown>>;
   const studentMap = new Map(allStudents.map((st) => [String(st.student_id), st]));
 
+  let allGraceMarks: Array<Record<string, unknown>> = [];
+  try {
+    allGraceMarks = db.prepare('SELECT * FROM Grace_Marks').all() as Array<Record<string, unknown>>;
+  } catch {
+    allGraceMarks = [];
+  }
+  const graceByKey = new Map<string, number>();
+  for (const gm of allGraceMarks) {
+    const gVal = Math.max(0, Math.min(3, Number(gm.grace_marks) || 0));
+    if (gVal <= 0) continue;
+    graceByKey.set(`${gm.exam_id}|${gm.college_id}|${gm.student_id}|${gm.subject_id}`, gVal);
+  }
+
   // Match college filter helper (respects college_id + tehsil)
   const matchesCollegeAndTehsil = (cid: string): boolean => {
     if (effectiveCollegeId && cid !== effectiveCollegeId) return false;
@@ -292,14 +305,24 @@ export function handleReportSqliteAction(
     return true;
   });
 
-  // Compute marks stats per submission/composite from filteredEntries
+  // Compute marks stats & grace lift deltas per submission/composite from filteredEntries
   const marksByComposite = new Map<string, number[]>();
+  const graceLiftBySubKey = new Map<string, number>();
   for (const r of filteredEntries) {
     if (Number(r.is_absent) === 1 || r.marks_obtained === null || r.marks_obtained === undefined) continue;
+    const rawMarks = Number(r.marks_obtained);
+    const maxMarks = Number(r.max_marks || 100);
+    const passMarks = Number(r.pass_marks || 33);
+    const grace = graceByKey.get(`${r.exam_id}|${r.college_id}|${r.student_id}|${r.subject_id}`) || 0;
+    const finalMarks = grace > 0 ? Math.min(maxMarks, Number((rawMarks + grace).toFixed(2))) : rawMarks;
     const key = `${r.exam_id}|${r.college_id}|${r.class_id}|${r.subject_id}|${r.teacher_id}`;
     const list = marksByComposite.get(key) || [];
-    list.push(Number(r.marks_obtained));
+    list.push(finalMarks);
     marksByComposite.set(key, list);
+    if (grace > 0 && rawMarks < passMarks && finalMarks >= passMarks) {
+      const liftKey = r.submission_id ? `sub:${r.submission_id}` : key;
+      graceLiftBySubKey.set(liftKey, (graceLiftBySubKey.get(liftKey) || 0) + 1);
+    }
   }
 
   // 1. Subject Performance Rows (from Teacher_Submissions)
@@ -316,9 +339,19 @@ export function handleReportSqliteAction(
       const sub = subjectMap.get(sid);
       const tch = teacherMap.get(tid);
 
-      const marksArr = marksByComposite.get(`${eid}|${cid}|${clsid}|${sid}|${tid}`) || [];
+      const compKey = `${eid}|${cid}|${clsid}|${sid}|${tid}`;
+      const marksArr = marksByComposite.get(compKey) || [];
       const avgMarks =
         marksArr.length > 0 ? Number((marksArr.reduce((a, b) => a + b, 0) / marksArr.length).toFixed(2)) : null;
+
+      const appearedCount = Number(s.appeared_count || 0);
+      const lifted =
+        (graceLiftBySubKey.get(`sub:${s.submission_id}`) || 0) + (graceLiftBySubKey.get(compKey) || 0);
+      const rawPassed = Number(s.passed_count || 0);
+      const rawFailed = Number(s.failed_count || 0);
+      const adjPassed = Math.min(appearedCount, rawPassed + lifted);
+      const adjFailed = Math.max(0, rawFailed - lifted);
+      const adjPassPct = appearedCount > 0 ? Number(((adjPassed / appearedCount) * 100).toFixed(2)) : Number(s.pass_percentage || 0);
 
       return {
         exam_id: eid,
@@ -336,11 +369,11 @@ export function handleReportSqliteAction(
         submission_id: String(s.submission_id),
         workflow_status: mapCanonicalTeacherStatus(s.workflow_status || s.status),
         total_students: Number(s.total_students || 0),
-        appeared: Number(s.appeared_count || 0),
+        appeared: appearedCount,
         absent: Number(s.absent_count || 0),
-        passed: Number(s.passed_count || 0),
-        failed: Number(s.failed_count || 0),
-        pass_percentage: Number(s.pass_percentage || 0),
+        passed: adjPassed,
+        failed: adjFailed,
+        pass_percentage: adjPassPct,
         average_marks: avgMarks,
         highest_marks: marksArr.length > 0 ? Math.max(...marksArr) : null,
         lowest_marks: marksArr.length > 0 ? Math.min(...marksArr) : null,
@@ -437,6 +470,29 @@ export function handleReportSqliteAction(
     const sub = subjectMap.get(String(r.subject_id));
     const tch = teacherMap.get(String(r.teacher_id));
 
+    const isAbsent = Number(r.is_absent) === 1;
+    const rawMarks =
+      isAbsent || r.marks_obtained === null || r.marks_obtained === undefined
+        ? null
+        : Number(r.marks_obtained);
+    const maxMarks = Number(r.max_marks || 100);
+    const passMarks = Number(r.pass_marks || 33);
+    const grace =
+      !isAbsent && rawMarks !== null
+        ? graceByKey.get(`${r.exam_id}|${r.college_id}|${r.student_id}|${r.subject_id}`) || 0
+        : 0;
+    const finalMarks =
+      rawMarks !== null && grace > 0
+        ? Math.min(maxMarks, Number((rawMarks + grace).toFixed(2)))
+        : rawMarks;
+    const computedStatus: 'PASS' | 'FAIL' | 'ABSENT' = isAbsent
+      ? 'ABSENT'
+      : finalMarks !== null && grace > 0
+        ? finalMarks >= passMarks
+          ? 'PASS'
+          : 'FAIL'
+        : (String(r.computed_status || 'FAIL') as 'PASS' | 'FAIL' | 'ABSENT');
+
     studentResults.push({
       result_id: String(r.result_id),
       exam_id: String(r.exam_id),
@@ -455,14 +511,14 @@ export function handleReportSqliteAction(
       roll_no: String(st?.roll_no || r.student_id),
       student_name: String(st?.student_name || 'Unknown Student'),
       father_name: String(st?.father_name || ''),
-      marks_obtained:
-        Number(r.is_absent) === 1 || r.marks_obtained === null || r.marks_obtained === undefined
-          ? null
-          : Number(r.marks_obtained),
-      max_marks: Number(r.max_marks || 100),
-      pass_marks: Number(r.pass_marks || 33),
-      is_absent: Number(r.is_absent) === 1,
-      computed_status: (String(r.computed_status || 'FAIL') as 'PASS' | 'FAIL' | 'ABSENT'),
+      marks_obtained: finalMarks,
+      original_marks: grace > 0 ? rawMarks : undefined,
+      grace_marks: grace > 0 ? grace : undefined,
+      has_grace_marks: grace > 0 ? true : undefined,
+      max_marks: maxMarks,
+      pass_marks: passMarks,
+      is_absent: isAbsent,
+      computed_status: computedStatus,
       teacher_remark: String(r.teacher_remark || ''),
       submission_status: subStatus,
       updated_at: String(r.updated_at || ''),

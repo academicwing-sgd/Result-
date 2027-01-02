@@ -497,6 +497,51 @@ function initializeAll28Tables(db: DatabaseSync): void {
       PRIMARY KEY (user_id, notification_id)
     );
 
+    CREATE TABLE IF NOT EXISTS Grace_Marks (
+      grace_id TEXT PRIMARY KEY,
+      exam_id TEXT NOT NULL,
+      college_id TEXT NOT NULL,
+      student_id TEXT NOT NULL,
+      class_id TEXT NOT NULL,
+      subject_id TEXT NOT NULL,
+      original_marks REAL NOT NULL,
+      grace_marks REAL NOT NULL,
+      final_marks REAL NOT NULL,
+      max_marks REAL NOT NULL,
+      pass_marks REAL NOT NULL,
+      reason TEXT NOT NULL DEFAULT '',
+      applied_by_user_id TEXT NOT NULL,
+      applied_by_name TEXT NOT NULL,
+      applied_at TEXT NOT NULL,
+      UNIQUE (exam_id, college_id, student_id, subject_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS Student_Contacts (
+      contact_id TEXT PRIMARY KEY,
+      college_id TEXT NOT NULL,
+      student_id TEXT NOT NULL,
+      mobile_number TEXT NOT NULL DEFAULT '',
+      updated_by TEXT NOT NULL DEFAULT '',
+      updated_at TEXT NOT NULL,
+      UNIQUE (college_id, student_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS Result_Dispatch_Logs (
+      dispatch_id TEXT PRIMARY KEY,
+      college_id TEXT NOT NULL,
+      exam_id TEXT NOT NULL,
+      student_id TEXT NOT NULL,
+      wa_status TEXT NOT NULL DEFAULT 'NOT_OPENED',
+      sms_status TEXT NOT NULL DEFAULT 'NOT_OPENED',
+      wa_opened_at TEXT,
+      wa_confirmed_at TEXT,
+      sms_opened_at TEXT,
+      sms_confirmed_at TEXT,
+      updated_by TEXT NOT NULL DEFAULT '',
+      updated_at TEXT NOT NULL,
+      UNIQUE (college_id, exam_id, student_id)
+    );
+
     CREATE INDEX IF NOT EXISTS idx_sessions_token ON Sessions(token_hash, revoked);
     CREATE INDEX IF NOT EXISTS idx_sessions_user ON Sessions(user_id, revoked);
     CREATE INDEX IF NOT EXISTS idx_users_role_college ON Users(role, college_id, is_active);
@@ -507,6 +552,9 @@ function initializeAll28Tables(db: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS idx_assignments_scope ON Teacher_Assignments(college_id, teacher_id, is_active);
     CREATE INDEX IF NOT EXISTS idx_teacher_sub_scope ON Teacher_Submissions(exam_id, college_id, status);
     CREATE INDEX IF NOT EXISTS idx_results_scope ON Result_Entries(exam_id, college_id, class_id, subject_id, teacher_id);
+    CREATE INDEX IF NOT EXISTS idx_grace_marks_scope ON Grace_Marks(exam_id, college_id, student_id, subject_id);
+    CREATE INDEX IF NOT EXISTS idx_student_contacts_college ON Student_Contacts(college_id, student_id);
+    CREATE INDEX IF NOT EXISTS idx_dispatch_logs_scope ON Result_Dispatch_Logs(college_id, exam_id, student_id);
     CREATE INDEX IF NOT EXISTS idx_ser_scope ON Student_Exam_Registrations(exam_id, college_id, class_id, subject_id);
     CREATE INDEX IF NOT EXISTS idx_exam_subjects_scope ON Exam_Subjects(exam_id, class_id, subject_id, is_enabled);
     CREATE INDEX IF NOT EXISTS idx_college_sub_exam ON College_Submissions(exam_id, college_id, version_no);
@@ -1006,6 +1054,108 @@ function readCollegeResultAccessCode(db: DatabaseSync, collegeId: string) {
     access_code: code,
     is_configured: Boolean(code),
     updated_at: row?.updated_at || null,
+  };
+}
+
+function normalizeWaPhoneDigits(raw: unknown): string {
+  const digits = String(raw || '').replace(/\D+/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('923') && digits.length === 12) return digits;
+  if (digits.startsWith('00923') && digits.length === 14) return digits.slice(2);
+  if (digits.startsWith('03') && digits.length === 11) return `92${digits.slice(1)}`;
+  if (digits.startsWith('3') && digits.length === 10) return `92${digits}`;
+  return digits.length >= 10 && digits.length <= 15 ? digits : '';
+}
+
+function validateMobileNumberInput(raw: unknown, allowEmpty = false): string {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) {
+    if (allowEmpty) return '';
+    throw new Error('VALIDATION: WhatsApp mobile number is required (e.g. 03001234567 or +923001234567).');
+  }
+  const digits = normalizeWaPhoneDigits(trimmed);
+  if (!digits) {
+    throw new Error('VALIDATION: Enter a valid mobile number (10 to 15 digits, e.g. 03001234567 or +923001234567).');
+  }
+  return trimmed.slice(0, 24);
+}
+
+function readCollegeWhatsappNumber(db: DatabaseSync, collegeId: string) {
+  const key = `college_whatsapp_number_${collegeId}`;
+  const row = db
+    .prepare('SELECT setting_value, updated_at FROM Settings WHERE setting_key = ?')
+    .get(key) as { setting_value?: string; updated_at?: string } | undefined;
+  const rawNumber = String(row?.setting_value || '').trim();
+  const normalized = normalizeWaPhoneDigits(rawNumber);
+  return {
+    college_id: collegeId,
+    whatsapp_number: rawNumber,
+    normalized_wa_digits: normalized,
+    is_configured: Boolean(normalized),
+    updated_at: row?.updated_at || null,
+  };
+}
+
+function normalizeDispatchStatusValue(raw: unknown): 'NOT_OPENED' | 'CHAT_OPENED' | 'CONFIRMED_SENT' {
+  const s = String(raw || '').trim().toUpperCase();
+  if (s === 'CONFIRMED_SENT' || s === 'CHAT_OPENED' || s === 'NOT_OPENED') return s;
+  throw new Error('VALIDATION: Dispatch status must be NOT_OPENED, CHAT_OPENED, or CONFIRMED_SENT.');
+}
+
+function readDispatchStateForCollegeExam(db: DatabaseSync, collegeId: string, examId: string) {
+  const phoneRows = db
+    .prepare('SELECT student_id, mobile_number FROM Student_Contacts WHERE college_id = ?')
+    .all(collegeId) as Array<{ student_id: string; mobile_number: string }>;
+  const phones: Record<string, string> = {};
+  for (const r of phoneRows) {
+    if (r.student_id && r.mobile_number) {
+      phones[String(r.student_id)] = String(r.mobile_number);
+    }
+  }
+
+  const statuses: Record<
+    string,
+    {
+      student_id: string;
+      wa_status: 'NOT_OPENED' | 'CHAT_OPENED' | 'CONFIRMED_SENT';
+      sms_status: 'NOT_OPENED' | 'CHAT_OPENED' | 'CONFIRMED_SENT';
+      wa_opened_at: string | null;
+      wa_confirmed_at: string | null;
+      sms_opened_at: string | null;
+      sms_confirmed_at: string | null;
+      updated_at: string | null;
+    }
+  > = {};
+
+  if (examId) {
+    const statusRows = db
+      .prepare('SELECT * FROM Result_Dispatch_Logs WHERE college_id = ? AND exam_id = ?')
+      .all(collegeId, examId) as Array<Record<string, unknown>>;
+    for (const r of statusRows) {
+      const sid = String(r.student_id || '');
+      if (!sid) continue;
+      const waRaw = String(r.wa_status || 'NOT_OPENED');
+      const smsRaw = String(r.sms_status || 'NOT_OPENED');
+      statuses[sid] = {
+        student_id: sid,
+        wa_status:
+          waRaw === 'CONFIRMED_SENT' || waRaw === 'CHAT_OPENED' ? waRaw : 'NOT_OPENED',
+        sms_status:
+          smsRaw === 'CONFIRMED_SENT' || smsRaw === 'CHAT_OPENED' ? smsRaw : 'NOT_OPENED',
+        wa_opened_at: r.wa_opened_at ? String(r.wa_opened_at) : null,
+        wa_confirmed_at: r.wa_confirmed_at ? String(r.wa_confirmed_at) : null,
+        sms_opened_at: r.sms_opened_at ? String(r.sms_opened_at) : null,
+        sms_confirmed_at: r.sms_confirmed_at ? String(r.sms_confirmed_at) : null,
+        updated_at: r.updated_at ? String(r.updated_at) : null,
+      };
+    }
+  }
+
+  return {
+    college_id: collegeId,
+    exam_id: examId,
+    phones,
+    statuses,
   };
 }
 
@@ -4884,6 +5034,242 @@ export function handleLocalSqliteAction(
       return readCollegeResultAccessCode(db, collegeId);
     }
 
+    case 'controller.whatsapp.get': {
+      const auth = requireSession(db, token, ['COLLEGE_CONTROLLER', 'SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON']);
+      const collegeId = enforceCollegeScope(
+        auth.sanitized,
+        payload.college_id ? String(payload.college_id) : null
+      );
+      if (!collegeId) {
+        throw new Error('VALIDATION: College ID is required.');
+      }
+      return readCollegeWhatsappNumber(db, collegeId);
+    }
+
+    case 'controller.whatsapp.save': {
+      const auth = requireSession(db, token, ['COLLEGE_CONTROLLER', 'SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON']);
+      const collegeId = enforceCollegeScope(
+        auth.sanitized,
+        payload.college_id ? String(payload.college_id) : null
+      );
+      if (!collegeId) {
+        throw new Error('VALIDATION: College ID is required.');
+      }
+      const cleanNumber = validateMobileNumberInput(payload.whatsapp_number, true);
+      const now = new Date().toISOString();
+      upsertSettingValue(
+        db,
+        `college_whatsapp_number_${collegeId}`,
+        cleanNumber,
+        `Intended college controller personal WhatsApp sender number for manual result sharing (${collegeId})`,
+        String(auth.sanitized.user_id),
+        now
+      );
+      writeAudit(
+        db,
+        auth.sanitized,
+        'COLLEGE_WHATSAPP_NUMBER_UPDATED',
+        'Colleges',
+        collegeId,
+        cleanNumber
+          ? 'Updated college personal WhatsApp number for manual result sharing'
+          : 'Cleared college personal WhatsApp number',
+        ipHash,
+        { college_id: collegeId }
+      );
+      return readCollegeWhatsappNumber(db, collegeId);
+    }
+
+    case 'controller.dispatch.get': {
+      const auth = requireSession(db, token, ['COLLEGE_CONTROLLER', 'SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON']);
+      const collegeId = enforceCollegeScope(
+        auth.sanitized,
+        payload.college_id ? String(payload.college_id) : null
+      );
+      if (!collegeId) {
+        throw new Error('VALIDATION: College ID is required.');
+      }
+      const examId = String(payload.exam_id || '').trim();
+      return readDispatchStateForCollegeExam(db, collegeId, examId);
+    }
+
+    case 'controller.dispatch.savePhones': {
+      const auth = requireSession(db, token, ['COLLEGE_CONTROLLER', 'SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON']);
+      const collegeId = enforceCollegeScope(
+        auth.sanitized,
+        payload.college_id ? String(payload.college_id) : null
+      );
+      if (!collegeId) {
+        throw new Error('VALIDATION: College ID is required.');
+      }
+      const items = Array.isArray(payload.entries)
+        ? (payload.entries as Array<{ student_id?: unknown; mobile_number?: unknown }>)
+        : [];
+      if (items.length === 0) {
+        throw new Error('VALIDATION: Provide at least one student mobile number entry.');
+      }
+      if (items.length > 2000) {
+        throw new Error('VALIDATION: Maximum 2000 contact entries per batch.');
+      }
+
+      const validStudents = new Set(
+        (
+          db
+            .prepare('SELECT student_id FROM Students WHERE college_id = ?')
+            .all(collegeId) as Array<{ student_id: string }>
+        ).map((r) => String(r.student_id))
+      );
+
+      const now = new Date().toISOString();
+      const upsertStmt = db.prepare(`
+        INSERT INTO Student_Contacts (contact_id, college_id, student_id, mobile_number, updated_by, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(college_id, student_id) DO UPDATE SET
+          mobile_number = excluded.mobile_number,
+          updated_by = excluded.updated_by,
+          updated_at = excluded.updated_at
+      `);
+      const deleteStmt = db.prepare(
+        'DELETE FROM Student_Contacts WHERE college_id = ? AND student_id = ?'
+      );
+
+      let savedCount = 0;
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        for (const item of items) {
+          const sid = String(item.student_id || '').trim();
+          if (!sid || !validStudents.has(sid)) continue;
+          const rawPhone = String(item.mobile_number || '').trim().slice(0, 24);
+          if (!rawPhone) {
+            deleteStmt.run(collegeId, sid);
+            savedCount += 1;
+            continue;
+          }
+          upsertStmt.run(
+            `CNT-${crypto.randomUUID().slice(0, 12)}`,
+            collegeId,
+            sid,
+            rawPhone,
+            String(auth.sanitized.user_id),
+            now
+          );
+          savedCount += 1;
+        }
+        db.exec('COMMIT');
+      } catch (err) {
+        db.exec('ROLLBACK');
+        throw err;
+      }
+
+      return { saved_count: savedCount, updated_at: now };
+    }
+
+    case 'controller.dispatch.updateStatus': {
+      const auth = requireSession(db, token, ['COLLEGE_CONTROLLER', 'SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON']);
+      const collegeId = enforceCollegeScope(
+        auth.sanitized,
+        payload.college_id ? String(payload.college_id) : null
+      );
+      if (!collegeId) {
+        throw new Error('VALIDATION: College ID is required.');
+      }
+      const examId = String(payload.exam_id || '').trim();
+      const studentId = String(payload.student_id || '').trim();
+      const channel = String(payload.channel || 'WA').trim().toUpperCase() === 'SMS' ? 'SMS' : 'WA';
+      const nextStatus = normalizeDispatchStatusValue(payload.status);
+      if (!examId || !studentId) {
+        throw new Error('VALIDATION: exam_id and student_id are required.');
+      }
+
+      const belongs = db
+        .prepare('SELECT student_id FROM Students WHERE college_id = ? AND student_id = ?')
+        .get(collegeId, studentId) as { student_id?: string } | undefined;
+      if (!belongs) {
+        throw new Error('FORBIDDEN: Student record does not belong to this college.');
+      }
+
+      const existing = db
+        .prepare(
+          'SELECT * FROM Result_Dispatch_Logs WHERE college_id = ? AND exam_id = ? AND student_id = ?'
+        )
+        .get(collegeId, examId, studentId) as Record<string, unknown> | undefined;
+
+      const now = new Date().toISOString();
+      let waStatus = existing?.wa_status ? String(existing.wa_status) : 'NOT_OPENED';
+      let smsStatus = existing?.sms_status ? String(existing.sms_status) : 'NOT_OPENED';
+      let waOpenedAt = existing?.wa_opened_at ? String(existing.wa_opened_at) : null;
+      let waConfirmedAt = existing?.wa_confirmed_at ? String(existing.wa_confirmed_at) : null;
+      let smsOpenedAt = existing?.sms_opened_at ? String(existing.sms_opened_at) : null;
+      let smsConfirmedAt = existing?.sms_confirmed_at ? String(existing.sms_confirmed_at) : null;
+
+      if (channel === 'WA') {
+        waStatus = nextStatus;
+        if (nextStatus === 'NOT_OPENED') {
+          waOpenedAt = null;
+          waConfirmedAt = null;
+        } else if (nextStatus === 'CHAT_OPENED') {
+          waOpenedAt = waOpenedAt || now;
+          waConfirmedAt = null;
+        } else {
+          waOpenedAt = waOpenedAt || now;
+          waConfirmedAt = now;
+        }
+      } else {
+        smsStatus = nextStatus;
+        if (nextStatus === 'NOT_OPENED') {
+          smsOpenedAt = null;
+          smsConfirmedAt = null;
+        } else if (nextStatus === 'CHAT_OPENED') {
+          smsOpenedAt = smsOpenedAt || now;
+          smsConfirmedAt = null;
+        } else {
+          smsOpenedAt = smsOpenedAt || now;
+          smsConfirmedAt = now;
+        }
+      }
+
+      db.prepare(`
+        INSERT INTO Result_Dispatch_Logs (
+          dispatch_id, college_id, exam_id, student_id,
+          wa_status, sms_status, wa_opened_at, wa_confirmed_at, sms_opened_at, sms_confirmed_at,
+          updated_by, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(college_id, exam_id, student_id) DO UPDATE SET
+          wa_status = excluded.wa_status,
+          sms_status = excluded.sms_status,
+          wa_opened_at = excluded.wa_opened_at,
+          wa_confirmed_at = excluded.wa_confirmed_at,
+          sms_opened_at = excluded.sms_opened_at,
+          sms_confirmed_at = excluded.sms_confirmed_at,
+          updated_by = excluded.updated_by,
+          updated_at = excluded.updated_at
+      `).run(
+        existing?.dispatch_id ? String(existing.dispatch_id) : `DSP-${crypto.randomUUID().slice(0, 12)}`,
+        collegeId,
+        examId,
+        studentId,
+        waStatus,
+        smsStatus,
+        waOpenedAt,
+        waConfirmedAt,
+        smsOpenedAt,
+        smsConfirmedAt,
+        String(auth.sanitized.user_id),
+        now
+      );
+
+      return {
+        student_id: studentId,
+        wa_status: waStatus,
+        sms_status: smsStatus,
+        wa_opened_at: waOpenedAt,
+        wa_confirmed_at: waConfirmedAt,
+        sms_opened_at: smsOpenedAt,
+        sms_confirmed_at: smsConfirmedAt,
+        updated_at: now,
+      };
+    }
+
     case 'controller.profile': {
       const auth = requireSession(db, token, ['COLLEGE_CONTROLLER', 'SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON']);
       const collegeId = enforceCollegeScope(
@@ -8309,16 +8695,50 @@ export function handleLocalSqliteAction(
         )
         .get(examId, collegeId) as { status?: string; reviewed_at?: string; submitted_at?: string } | undefined;
 
-      const subjects = approvedRows.map((r) => ({
-        subject_id: String(r.subject_id),
-        subject_code: String(r.subject_code || r.subject_id),
-        subject_name: String(r.subject_name || r.subject_id),
-        max_marks: Number(r.max_marks || 100),
-        pass_marks: Number(r.pass_marks || 33),
-        marks_obtained: r.marks_obtained === null || r.marks_obtained === undefined ? null : Number(r.marks_obtained),
-        is_absent: Number(r.is_absent) === 1,
-        computed_status: String(r.computed_status || 'PASS') as 'PASS' | 'FAIL' | 'ABSENT',
-      }));
+      const graceRows = db
+        .prepare(
+          'SELECT subject_id, grace_marks FROM Grace_Marks WHERE exam_id = ? AND college_id = ? AND student_id = ?'
+        )
+        .all(examId, collegeId, studentId) as Array<{ subject_id: string; grace_marks: number }>;
+      const graceBySubject = new Map(
+        graceRows.map((g) => [String(g.subject_id), Math.max(0, Math.min(3, Number(g.grace_marks) || 0))])
+      );
+
+      const subjects = approvedRows.map((r) => {
+        const subjectId = String(r.subject_id);
+        const maxMarks = Number(r.max_marks || 100);
+        const passMarks = Number(r.pass_marks || 33);
+        const isAbsent = Number(r.is_absent) === 1;
+        const rawMarks =
+          isAbsent || r.marks_obtained === null || r.marks_obtained === undefined
+            ? null
+            : Number(r.marks_obtained);
+        const appliedGrace = !isAbsent && rawMarks !== null ? graceBySubject.get(subjectId) || 0 : 0;
+        const finalMarks =
+          rawMarks !== null && appliedGrace > 0
+            ? Math.min(maxMarks, Number((rawMarks + appliedGrace).toFixed(2)))
+            : rawMarks;
+        const computedStatus: 'PASS' | 'FAIL' | 'ABSENT' = isAbsent
+          ? 'ABSENT'
+          : finalMarks !== null && appliedGrace > 0
+            ? finalMarks >= passMarks
+              ? 'PASS'
+              : 'FAIL'
+            : (String(r.computed_status || 'PASS') as 'PASS' | 'FAIL' | 'ABSENT');
+        return {
+          subject_id: subjectId,
+          subject_code: String(r.subject_code || subjectId),
+          subject_name: String(r.subject_name || subjectId),
+          max_marks: maxMarks,
+          pass_marks: passMarks,
+          marks_obtained: finalMarks,
+          original_marks: appliedGrace > 0 ? rawMarks : undefined,
+          grace_marks: appliedGrace > 0 ? appliedGrace : undefined,
+          has_grace_marks: appliedGrace > 0 ? true : undefined,
+          is_absent: isAbsent,
+          computed_status: computedStatus,
+        };
+      });
 
       let totalMax = 0;
       let totalObtained = 0;
@@ -8407,6 +8827,279 @@ export function handleLocalSqliteAction(
         },
         subjects,
       };
+    }
+
+    case 'controller.moderation.list': {
+      const auth = requireSession(db, token, ['COLLEGE_CONTROLLER', 'SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON']);
+      const isDistrict = auth.sanitized.role === 'SYSTEM_ADMIN' || auth.sanitized.role === 'DISTRICT_FOCAL_PERSON';
+      const examId = String(payload.exam_id || '').trim();
+      if (!examId) throw new Error('VALIDATION: Examination ID is required.');
+      const reqCollegeId = payload.college_id ? String(payload.college_id).trim() : '';
+      const effectiveCollegeId = isDistrict ? reqCollegeId : enforceCollegeScope(auth.sanitized, reqCollegeId || null);
+
+      const where = ['gm.exam_id = ?'];
+      const params: Array<string> = [examId];
+      if (effectiveCollegeId) {
+        where.push('gm.college_id = ?');
+        params.push(effectiveCollegeId);
+      }
+
+      const rows = db
+        .prepare(`
+          SELECT
+            gm.grace_id, gm.exam_id, gm.college_id, gm.student_id, gm.class_id, gm.subject_id,
+            gm.original_marks, gm.grace_marks, gm.final_marks, gm.max_marks, gm.pass_marks,
+            gm.reason, gm.applied_by_user_id, gm.applied_by_name, gm.applied_at,
+            st.roll_no, st.student_name, st.father_name,
+            cls.class_name, cls.year_level,
+            sub.subject_name
+          FROM Grace_Marks gm
+          LEFT JOIN Students st ON st.student_id = gm.student_id
+          LEFT JOIN Classes cls ON cls.class_id = gm.class_id
+          LEFT JOIN Subjects sub ON sub.subject_id = gm.subject_id
+          WHERE ${where.join(' AND ')}
+          ORDER BY gm.applied_at DESC
+        `)
+        .all(...params) as Array<Record<string, unknown>>;
+
+      return {
+        max_grace_per_subject: 3,
+        awards: rows.map((r) => ({
+          award_id: String(r.grace_id),
+          exam_id: String(r.exam_id),
+          college_id: String(r.college_id),
+          student_id: String(r.student_id),
+          roll_no: String(r.roll_no || r.student_id),
+          student_name: String(r.student_name || 'Unknown Student'),
+          father_name: String(r.father_name || ''),
+          class_id: String(r.class_id),
+          class_name: String(r.class_name || r.class_id),
+          year_level: (Number(r.year_level) === 2 ? 2 : 1) as 1 | 2,
+          subject_id: String(r.subject_id),
+          subject_name: String(r.subject_name || r.subject_id),
+          original_marks: Number(r.original_marks || 0),
+          grace_marks: Number(r.grace_marks || 0),
+          final_marks: Number(r.final_marks || 0),
+          max_marks: Number(r.max_marks || 100),
+          pass_marks: Number(r.pass_marks || 33),
+          reason: String(r.reason || ''),
+          applied_by: String(r.applied_by_name || r.applied_by_user_id || 'Controller'),
+          applied_at: String(r.applied_at || ''),
+        })),
+      };
+    }
+
+    case 'controller.moderation.apply': {
+      const MAX_GRACE_PER_SUBJECT = 3;
+      const auth = requireSession(db, token, ['COLLEGE_CONTROLLER', 'SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON']);
+      const isDistrict = auth.sanitized.role === 'SYSTEM_ADMIN' || auth.sanitized.role === 'DISTRICT_FOCAL_PERSON';
+      const examId = String(payload.exam_id || '').trim();
+      if (!examId) throw new Error('VALIDATION: Examination ID is required.');
+      const exam = db.prepare('SELECT exam_id, status FROM Examinations WHERE exam_id = ?').get(examId) as
+        | { exam_id: string; status: string }
+        | undefined;
+      if (!exam) throw new Error('NOT_FOUND: Examination not found.');
+      if (exam.status === 'LOCKED' || exam.status === 'ARCHIVED') {
+        throw new Error('VALIDATION: Cannot award grace marks on a locked or archived examination.');
+      }
+
+      const reqCollegeId = payload.college_id ? String(payload.college_id).trim() : '';
+      const scopedCollegeId = isDistrict ? reqCollegeId : enforceCollegeScope(auth.sanitized, reqCollegeId || null);
+      const rawAwards = Array.isArray(payload.awards) ? (payload.awards as Array<Record<string, unknown>>) : [];
+      if (rawAwards.length === 0) {
+        throw new Error('VALIDATION: Provide at least one grace mark award.');
+      }
+      const maxPerStudent = Math.max(1, Math.min(30, Number(payload.max_grace_per_student) || 8));
+      const now = new Date().toISOString();
+
+      const resultEntryStmt = db.prepare(`
+        SELECT result_id, college_id, class_id, subject_id, student_id, marks_obtained, max_marks, pass_marks, is_absent
+        FROM Result_Entries
+        WHERE exam_id = ? AND student_id = ? AND subject_id = ?
+        ORDER BY updated_at DESC
+        LIMIT 1
+      `);
+      const upsertGraceStmt = db.prepare(`
+        INSERT INTO Grace_Marks (
+          grace_id, exam_id, college_id, student_id, class_id, subject_id,
+          original_marks, grace_marks, final_marks, max_marks, pass_marks,
+          reason, applied_by_user_id, applied_by_name, applied_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(exam_id, college_id, student_id, subject_id) DO UPDATE SET
+          class_id = excluded.class_id,
+          original_marks = excluded.original_marks,
+          grace_marks = excluded.grace_marks,
+          final_marks = excluded.final_marks,
+          max_marks = excluded.max_marks,
+          pass_marks = excluded.pass_marks,
+          reason = excluded.reason,
+          applied_by_user_id = excluded.applied_by_user_id,
+          applied_by_name = excluded.applied_by_name,
+          applied_at = excluded.applied_at
+      `);
+
+      const existingRows = db
+        .prepare('SELECT college_id, student_id, subject_id, grace_marks FROM Grace_Marks WHERE exam_id = ?')
+        .all(examId) as Array<{ college_id: string; student_id: string; subject_id: string; grace_marks: number }>;
+      const existingByKey = new Map(
+        existingRows.map((e) => [`${e.college_id}::${e.student_id}::${e.subject_id}`, Number(e.grace_marks || 0)])
+      );
+      const studentTotals = new Map<string, number>();
+      existingRows.forEach((e) => {
+        const sk = `${e.college_id}::${e.student_id}`;
+        studentTotals.set(sk, (studentTotals.get(sk) || 0) + Number(e.grace_marks || 0));
+      });
+
+      const savedAwards: Array<Record<string, unknown>> = [];
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        for (const item of rawAwards) {
+          const studentId = String(item.student_id || '').trim();
+          const subjectId = String(item.subject_id || '').trim();
+          const graceMarks = Number(item.grace_marks);
+          if (!studentId || !subjectId) {
+            throw new Error('VALIDATION: Each grace mark award requires student_id and subject_id.');
+          }
+          if (!Number.isFinite(graceMarks) || graceMarks <= 0 || graceMarks > MAX_GRACE_PER_SUBJECT) {
+            throw new Error(
+              `VALIDATION: Grace marks per subject must be greater than 0 and cannot exceed ${MAX_GRACE_PER_SUBJECT} marks.`
+            );
+          }
+
+          const entry = resultEntryStmt.get(examId, studentId, subjectId) as Record<string, unknown> | undefined;
+          if (!entry) {
+            throw new Error('NOT_FOUND: Original result entry not found for the selected student and subject.');
+          }
+          const entryCollegeId = String(entry.college_id);
+          if (scopedCollegeId && entryCollegeId !== scopedCollegeId) {
+            throw new Error('FORBIDDEN: Cannot award grace marks for a student from another college.');
+          }
+          if (Number(entry.is_absent) === 1 || entry.marks_obtained === null || entry.marks_obtained === undefined) {
+            throw new Error('VALIDATION: Grace marks cannot be awarded to absent students.');
+          }
+
+          const origMarks = Number(entry.marks_obtained);
+          const maxMarks = Number(entry.max_marks || 100);
+          const passMarks = Number(entry.pass_marks || 33);
+          if (origMarks >= passMarks) {
+            throw new Error('VALIDATION: Grace marks can only be awarded to failing subjects below passing marks.');
+          }
+
+          const awardKey = `${entryCollegeId}::${studentId}::${subjectId}`;
+          const stuKey = `${entryCollegeId}::${studentId}`;
+          const prevGraceForSubject = existingByKey.get(awardKey) || 0;
+          const nextStudentTotal = (studentTotals.get(stuKey) || 0) - prevGraceForSubject + graceMarks;
+          if (nextStudentTotal > maxPerStudent) {
+            throw new Error(
+              `VALIDATION: Total grace marks for student ${studentId} would exceed the policy limit of ${maxPerStudent} marks.`
+            );
+          }
+
+          const finalMarks = Math.min(maxMarks, Number((origMarks + graceMarks).toFixed(2)));
+          const classId = String(item.class_id || entry.class_id || '');
+          const reason = String(item.reason || `Borderline moderation (+${graceMarks} to reach ${passMarks})`).slice(0, 240);
+          const graceId = `GRC-${crypto.randomUUID().slice(0, 10).toUpperCase()}`;
+
+          upsertGraceStmt.run(
+            graceId,
+            examId,
+            entryCollegeId,
+            studentId,
+            classId,
+            subjectId,
+            origMarks,
+            graceMarks,
+            finalMarks,
+            maxMarks,
+            passMarks,
+            reason,
+            auth.sanitized.user_id,
+            auth.sanitized.full_name,
+            now
+          );
+          existingByKey.set(awardKey, graceMarks);
+          studentTotals.set(stuKey, nextStudentTotal);
+
+          savedAwards.push({
+            award_id: graceId,
+            exam_id: examId,
+            college_id: entryCollegeId,
+            student_id: studentId,
+            class_id: classId,
+            subject_id: subjectId,
+            original_marks: origMarks,
+            grace_marks: graceMarks,
+            final_marks: finalMarks,
+            max_marks: maxMarks,
+            pass_marks: passMarks,
+            reason,
+            applied_by: auth.sanitized.full_name,
+            applied_at: now,
+          });
+        }
+        db.exec('COMMIT');
+      } catch (err) {
+        db.exec('ROLLBACK');
+        throw err;
+      }
+
+      writeAudit(
+        db,
+        { user_id: auth.sanitized.user_id, role: auth.sanitized.role, college_id: auth.sanitized.college_id },
+        savedAwards.length > 1 ? 'BULK_GRACE_MARKS_APPLIED' : 'GRACE_MARKS_APPLIED',
+        'Grace_Marks',
+        examId,
+        `Awarded grace marks (max ${MAX_GRACE_PER_SUBJECT}/subject) for ${savedAwards.length} subject row(s) without altering teacher marks`,
+        ipHash
+      );
+
+      return { applied_count: savedAwards.length, awards: savedAwards };
+    }
+
+    case 'controller.moderation.revert': {
+      const auth = requireSession(db, token, ['COLLEGE_CONTROLLER', 'SYSTEM_ADMIN', 'DISTRICT_FOCAL_PERSON']);
+      const isDistrict = auth.sanitized.role === 'SYSTEM_ADMIN' || auth.sanitized.role === 'DISTRICT_FOCAL_PERSON';
+      const examId = String(payload.exam_id || '').trim();
+      const graceId = String(payload.grace_id || '').trim();
+      const studentId = String(payload.student_id || '').trim();
+      const subjectId = String(payload.subject_id || '').trim();
+      if (!graceId && (!examId || !studentId || !subjectId)) {
+        throw new Error('VALIDATION: Provide grace_id or (exam_id, student_id, subject_id) to revert.');
+      }
+
+      const existing = graceId
+        ? (db.prepare('SELECT * FROM Grace_Marks WHERE grace_id = ?').get(graceId) as Record<string, unknown> | undefined)
+        : (db
+            .prepare('SELECT * FROM Grace_Marks WHERE exam_id = ? AND student_id = ? AND subject_id = ?')
+            .get(examId, studentId, subjectId) as Record<string, unknown> | undefined);
+
+      if (!existing) {
+        throw new Error('NOT_FOUND: Grace mark award not found.');
+      }
+      const targetExamId = String(existing.exam_id);
+      const exam = db.prepare('SELECT status FROM Examinations WHERE exam_id = ?').get(targetExamId) as
+        | { status: string }
+        | undefined;
+      if (exam && (exam.status === 'LOCKED' || exam.status === 'ARCHIVED')) {
+        throw new Error('VALIDATION: Cannot revert grace marks on a locked or archived examination.');
+      }
+      if (!isDistrict) {
+        enforceCollegeScope(auth.sanitized, String(existing.college_id));
+      }
+
+      db.prepare('DELETE FROM Grace_Marks WHERE grace_id = ?').run(String(existing.grace_id));
+
+      writeAudit(
+        db,
+        { user_id: auth.sanitized.user_id, role: auth.sanitized.role, college_id: auth.sanitized.college_id },
+        'GRACE_MARKS_REVERTED',
+        'Grace_Marks',
+        String(existing.grace_id),
+        `Reverted +${existing.grace_marks} grace marks for student ${existing.student_id} in subject ${existing.subject_id}`,
+        ipHash
+      );
+
+      return { reverted: true, grace_id: String(existing.grace_id) };
     }
 
     case 'controller.students.promote': {

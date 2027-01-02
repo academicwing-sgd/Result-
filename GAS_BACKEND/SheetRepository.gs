@@ -48,7 +48,8 @@ const SheetRepository = {
     Form_Submissions: 60,
     Form_Responses: 45,
     Import_Logs: 60,
-    Backup_Logs: 60
+    Backup_Logs: 60,
+    Grace_Marks: 45
   },
 
   DATE_ONLY_COLUMNS: {

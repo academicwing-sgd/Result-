@@ -1316,6 +1316,9 @@ export interface AnalyticsStudentResultRow {
   student_name: string;
   father_name: string;
   marks_obtained: number | null;
+  original_marks?: number | null;
+  grace_marks?: number;
+  has_grace_marks?: boolean;
   max_marks: number;
   pass_marks: number;
   is_absent: boolean;
@@ -1531,6 +1534,34 @@ export interface CollegeResultAccessCodeResponse {
   updated_at: string | null;
 }
 
+export type DispatchDeliveryStatus = 'NOT_OPENED' | 'CHAT_OPENED' | 'CONFIRMED_SENT';
+
+export interface CollegeWhatsappNumberResponse {
+  college_id: string;
+  whatsapp_number: string;
+  normalized_wa_digits: string;
+  is_configured: boolean;
+  updated_at: string | null;
+}
+
+export interface DispatchStateEntry {
+  student_id: string;
+  wa_status: DispatchDeliveryStatus;
+  sms_status: DispatchDeliveryStatus;
+  wa_opened_at: string | null;
+  wa_confirmed_at: string | null;
+  sms_opened_at: string | null;
+  sms_confirmed_at: string | null;
+  updated_at: string | null;
+}
+
+export interface DispatchStateResponse {
+  college_id: string;
+  exam_id: string;
+  phones: Record<string, string>;
+  statuses: Record<string, DispatchStateEntry>;
+}
+
 export interface PublicResultCandidateMatch {
   student_id: string;
   roll_no: string;
@@ -1556,6 +1587,9 @@ export interface PublicResultSubjectRow {
   max_marks: number;
   pass_marks: number;
   marks_obtained: number | null;
+  original_marks?: number | null;
+  grace_marks?: number;
+  has_grace_marks?: boolean;
   is_absent: boolean;
   computed_status: 'PASS' | 'FAIL' | 'ABSENT';
 }

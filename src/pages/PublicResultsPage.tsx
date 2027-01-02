@@ -104,6 +104,9 @@ function mapResultToDmcCard(result: PublicStudentResultLookupResponse): StudentD
       student_name: result.student.student_name,
       father_name: result.student.father_name,
       marks_obtained: s.marks_obtained,
+      original_marks: s.original_marks,
+      grace_marks: s.grace_marks,
+      has_grace_marks: s.has_grace_marks,
       max_marks: s.max_marks,
       pass_marks: s.pass_marks,
       is_absent: s.is_absent,
@@ -1071,7 +1074,11 @@ export function PublicResultsPage({ onBackToLogin }: PublicResultsPageProps) {
                             {sub.pass_marks}
                           </td>
                           <td className="py-3 px-3 text-right font-mono tabular-nums font-semibold text-slate-900">
-                            {sub.is_absent ? 'ABS' : sub.marks_obtained ?? '—'}
+                            {sub.is_absent
+                              ? 'ABS'
+                              : sub.marks_obtained !== null && sub.marks_obtained !== undefined
+                                ? `${sub.marks_obtained}${Number(sub.grace_marks || 0) > 0 ? '*' : ''}`
+                                : '—'}
                           </td>
                           <td className="py-3 px-3 text-right hidden sm:table-cell">
                             <div className="inline-flex items-center justify-end gap-2">
@@ -1113,6 +1120,11 @@ export function PublicResultsPage({ onBackToLogin }: PublicResultsPageProps) {
                     })}
                   </tbody>
                 </table>
+                {result.subjects.some((s) => Number(s.grace_marks || 0) > 0) ? (
+                  <p className="mt-2.5 text-xs text-slate-600">
+                    <span className="font-semibold text-[#0F294A]">*</span> = Grace marks awarded (maximum 3 marks per subject; original teacher marks preserved).
+                  </p>
+                ) : null}
               </div>
 
               {/* Overall Summary Totals */}

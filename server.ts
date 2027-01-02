@@ -1434,6 +1434,89 @@ export async function createApp(options: { attachFrontend?: boolean } = {}) {
     }
   });
 
+  app.get('/api/controller/whatsapp-number', authenticateRequest(), controllerRoles, controllerCollegeGuard, async (req: AuthedRequest, res: Response) => {
+    try {
+      const data = await dispatchAction(
+        'controller.whatsapp.get',
+        { college_id: req.query.college_id ? String(req.query.college_id) : '' },
+        extractBearerToken(req),
+        hashIpAddress(req)
+      );
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ ok: true, data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to load college WhatsApp number';
+      res.status(mapErrorStatus(msg)).json({ ok: false, error: msg });
+    }
+  });
+
+  app.put('/api/controller/whatsapp-number', authenticateRequest(), controllerRoles, controllerCollegeGuard, async (req: AuthedRequest, res: Response) => {
+    try {
+      const data = await dispatchAction(
+        'controller.whatsapp.save',
+        req.body || {},
+        extractBearerToken(req),
+        hashIpAddress(req)
+      );
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ ok: true, data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to save college WhatsApp number';
+      res.status(mapErrorStatus(msg)).json({ ok: false, error: msg });
+    }
+  });
+
+  app.get('/api/controller/dispatch', authenticateRequest(), controllerRoles, controllerCollegeGuard, async (req: AuthedRequest, res: Response) => {
+    try {
+      const data = await dispatchAction(
+        'controller.dispatch.get',
+        {
+          college_id: req.query.college_id ? String(req.query.college_id) : '',
+          exam_id: req.query.exam_id ? String(req.query.exam_id) : '',
+        },
+        extractBearerToken(req),
+        hashIpAddress(req)
+      );
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ ok: true, data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to load dispatch tracking';
+      res.status(mapErrorStatus(msg)).json({ ok: false, error: msg });
+    }
+  });
+
+  app.post('/api/controller/dispatch/phones', authenticateRequest(), controllerRoles, controllerCollegeGuard, async (req: AuthedRequest, res: Response) => {
+    try {
+      const data = await dispatchAction(
+        'controller.dispatch.savePhones',
+        req.body || {},
+        extractBearerToken(req),
+        hashIpAddress(req)
+      );
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ ok: true, data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to save student mobile numbers';
+      res.status(mapErrorStatus(msg)).json({ ok: false, error: msg });
+    }
+  });
+
+  app.post('/api/controller/dispatch/status', authenticateRequest(), controllerRoles, controllerCollegeGuard, async (req: AuthedRequest, res: Response) => {
+    try {
+      const data = await dispatchAction(
+        'controller.dispatch.updateStatus',
+        req.body || {},
+        extractBearerToken(req),
+        hashIpAddress(req)
+      );
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ ok: true, data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to update dispatch status';
+      res.status(mapErrorStatus(msg)).json({ ok: false, error: msg });
+    }
+  });
+
   app.get('/api/controller/teachers', authenticateRequest(), controllerRoles, controllerCollegeGuard, async (req: AuthedRequest, res: Response) => {
     try {
       const data = await dispatchAction(
@@ -1725,6 +1808,54 @@ export async function createApp(options: { attachFrontend?: boolean } = {}) {
       res.json({ ok: true, data });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to review teacher submission';
+      res.status(mapErrorStatus(msg)).json({ ok: false, error: msg });
+    }
+  });
+
+  app.get('/api/controller/moderation/grace', authenticateRequest(), controllerRoles, controllerCollegeGuard, async (req: AuthedRequest, res: Response) => {
+    try {
+      const data = await dispatchAction(
+        'controller.moderation.list',
+        {
+          exam_id: req.query.exam_id ? String(req.query.exam_id) : '',
+          college_id: req.query.college_id ? String(req.query.college_id) : '',
+        },
+        extractBearerToken(req),
+        hashIpAddress(req)
+      );
+      res.json({ ok: true, data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to load grace marks';
+      res.status(mapErrorStatus(msg)).json({ ok: false, error: msg });
+    }
+  });
+
+  app.post('/api/controller/moderation/grace/apply', authenticateRequest(), controllerRoles, async (req: AuthedRequest, res: Response) => {
+    try {
+      const data = await dispatchAction(
+        'controller.moderation.apply',
+        req.body || {},
+        extractBearerToken(req),
+        hashIpAddress(req)
+      );
+      res.json({ ok: true, data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to apply grace marks';
+      res.status(mapErrorStatus(msg)).json({ ok: false, error: msg });
+    }
+  });
+
+  app.post('/api/controller/moderation/grace/revert', authenticateRequest(), controllerRoles, async (req: AuthedRequest, res: Response) => {
+    try {
+      const data = await dispatchAction(
+        'controller.moderation.revert',
+        req.body || {},
+        extractBearerToken(req),
+        hashIpAddress(req)
+      );
+      res.json({ ok: true, data });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to revert grace marks';
       res.status(mapErrorStatus(msg)).json({ ok: false, error: msg });
     }
   });

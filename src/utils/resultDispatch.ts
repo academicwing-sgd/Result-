@@ -1,19 +1,29 @@
 import { buildVerifyDeepLink } from '../services/certificateHallExport';
 import {
   drawCollegeLogoMedallion,
+  getDmcResultLabel,
   loadPdfDeps,
   loadQrModule,
   loadXlsx,
   prepareBrandingMap,
   type StudentDmcCard,
 } from '../services/reportExport';
-import type { CollegeBrandingAssets, ExaminationRecord } from '../types/domain';
+import type {
+  CollegeBrandingAssets,
+  DispatchDeliveryStatus,
+  DispatchStateEntry,
+  ExaminationRecord,
+} from '../types/domain';
 
 export interface DispatchStorageState {
   /** key: `${college_id}::${student_id}` or `${college_id}::${year_level}::${roll_no}` -> raw phone */
   phones: Record<string, string>;
-  /** key: `${exam_id}::${college_id}::${student_id}` -> ISO timestamp */
+  /** Legacy key: `${exam_id}::${college_id}::${student_id}` -> ISO timestamp */
   sent_at: Record<string, string>;
+  /** key: `${exam_id}::${college_id}::${student_id}` -> granular manual WhatsApp/SMS status */
+  statuses?: Record<string, DispatchStateEntry>;
+  /** Fallback local cache of college personal WhatsApp number per college_id */
+  college_whatsapp_numbers?: Record<string, string>;
 }
 
 export const DISPATCH_STORAGE_KEY = 'hed_result_dispatch_v1';
@@ -21,14 +31,19 @@ export const DISPATCH_STORAGE_KEY = 'hed_result_dispatch_v1';
 export function readDispatchState(): DispatchStorageState {
   try {
     const raw = window.localStorage.getItem(DISPATCH_STORAGE_KEY);
-    if (!raw) return { phones: {}, sent_at: {} };
+    if (!raw) return { phones: {}, sent_at: {}, statuses: {}, college_whatsapp_numbers: {} };
     const parsed = JSON.parse(raw) as Partial<DispatchStorageState>;
     return {
       phones: parsed.phones && typeof parsed.phones === 'object' ? parsed.phones : {},
       sent_at: parsed.sent_at && typeof parsed.sent_at === 'object' ? parsed.sent_at : {},
+      statuses: parsed.statuses && typeof parsed.statuses === 'object' ? parsed.statuses : {},
+      college_whatsapp_numbers:
+        parsed.college_whatsapp_numbers && typeof parsed.college_whatsapp_numbers === 'object'
+          ? parsed.college_whatsapp_numbers
+          : {},
     };
   } catch {
-    return { phones: {}, sent_at: {} };
+    return { phones: {}, sent_at: {}, statuses: {}, college_whatsapp_numbers: {} };
   }
 }
 
@@ -46,6 +61,29 @@ export function phoneKeyForCard(card: StudentDmcCard): string {
 
 export function sentKeyForCard(card: StudentDmcCard): string {
   return `${card.exam_id}::${card.college_id}::${card.student_id}`;
+}
+
+export function getEffectiveChannelStatus(
+  dispatch: DispatchStorageState,
+  card: StudentDmcCard,
+  channel: 'WA' | 'SMS'
+): DispatchDeliveryStatus {
+  const sk = sentKeyForCard(card);
+  const entry = dispatch.statuses?.[sk];
+  if (entry) {
+    const raw = channel === 'SMS' ? entry.sms_status : entry.wa_status;
+    if (raw === 'CONFIRMED_SENT' || raw === 'CHAT_OPENED' || raw === 'NOT_OPENED') return raw;
+  }
+  if (channel === 'WA' && dispatch.sent_at?.[sk]) {
+    return 'CONFIRMED_SENT';
+  }
+  return 'NOT_OPENED';
+}
+
+export function formatDispatchStatusLabel(status: DispatchDeliveryStatus): string {
+  if (status === 'CONFIRMED_SENT') return 'Manually Confirmed as Sent';
+  if (status === 'CHAT_OPENED') return 'Chat Opened';
+  return 'Not Opened';
 }
 
 /**
@@ -67,14 +105,99 @@ export function normalizePakistanPhone(raw: string): { waDigits: string; smsLoca
   if (digits.startsWith('3') && digits.length === 10) {
     return { waDigits: `92${digits}`, smsLocal: `0${digits}`, valid: true };
   }
-  // Fallback for international/other length
-  return { waDigits: digits, smsLocal: digits, valid: digits.length >= 10 };
+  return {
+    waDigits: digits,
+    smsLocal: digits,
+    valid: digits.length >= 10 && digits.length <= 15,
+  };
+}
+
+/**
+ * Generates a detailed personalized WhatsApp message containing student name, roll number,
+ * class, every subject's marks (with `*` for grace marks), total marks, and result status.
+ */
+export function buildStudentDetailedWhatsAppText(
+  card: StudentDmcCard,
+  options?: {
+    verifyUrl?: string;
+    collegeWhatsappNumber?: string;
+  }
+): string {
+  const partLabel = card.year_level === 2 ? 'Part-II' : 'Part-I';
+  const resultLabel = getDmcResultLabel(card);
+  let hasGrace = false;
+
+  const subjectLines = (card.subjects || []).map((sub) => {
+    const isAbsent = Boolean(sub.is_absent || sub.computed_status === 'ABSENT');
+    const grace = Number(sub.grace_marks || 0);
+    if (grace > 0) hasGrace = true;
+    if (isAbsent) {
+      return `• ${sub.subject_name}: ABSENT`;
+    }
+    const marksStr = `${sub.marks_obtained ?? 0}${grace > 0 ? '*' : ''}/${sub.max_marks}`;
+    const tag = sub.computed_status === 'FAIL' ? ' (Fail)' : '';
+    return `• ${sub.subject_name}: ${marksStr}${tag}`;
+  });
+
+  const lines = [
+    `*${card.college_name}*`,
+    `*Result Notification — ${card.exam_title}${card.academic_session ? ` (${card.academic_session})` : ''}*`,
+    ``,
+    `Student Name: *${card.student_name}*`,
+    `Father's Name: ${card.father_name || '—'}`,
+    `Roll No: *${card.roll_no}* | Class: ${card.class_name} (${partLabel})`,
+    ``,
+    `*Subject-Wise Marks:*`,
+    ...(subjectLines.length > 0 ? subjectLines : ['• No subject entries available']),
+    ``,
+    `Total Marks: *${card.total_obtained_marks} / ${card.total_max_marks}* (${card.percentage.toFixed(1)}%)`,
+    `Grade: ${card.grade} | Result Status: *${resultLabel}*`,
+  ];
+
+  if (hasGrace) {
+    lines.push(`_* = Grace marks awarded (original teacher marks preserved)._`);
+  }
+  if (options?.verifyUrl && /^https?:\/\//i.test(options.verifyUrl)) {
+    lines.push(``, `Verify Online: ${options.verifyUrl}`);
+  }
+  if (options?.collegeWhatsappNumber && options.collegeWhatsappNumber.trim()) {
+    lines.push(`Official College Contact: ${options.collegeWhatsappNumber.trim()}`);
+  }
+  return lines.join('\n');
+}
+
+/**
+ * Generates a strict, safe WhatsApp Click-to-Chat URL (`https://wa.me/<digits>?text=...`).
+ * Returns null if the student mobile number is missing or invalid.
+ */
+export function buildSafeWhatsAppHref(rawPhone: string, message: string): string | null {
+  const norm = normalizePakistanPhone(rawPhone);
+  if (!norm.valid || !/^\d{10,15}$/.test(norm.waDigits)) return null;
+  return `https://wa.me/${norm.waDigits}?text=${encodeURIComponent(message)}`;
+}
+
+/**
+ * Generates a strict, safe native device SMS URL (`sms:<number>?body=...`).
+ * Works natively on Android phones (and modern iOS) for manual review & send.
+ */
+export function buildSafeSmsHref(rawPhone: string, message: string): string | null {
+  const norm = normalizePakistanPhone(rawPhone);
+  if (!norm.valid || !/^\d{10,15}$/.test(norm.smsLocal)) return null;
+  return `sms:${norm.smsLocal}?body=${encodeURIComponent(message)}`;
 }
 
 export function buildSmsCompactText(card: StudentDmcCard, originUrl?: string): string {
   const partLabel = card.year_level === 2 ? 'Part-II' : 'Part-I';
+  const resultLabel = getDmcResultLabel(card);
+  const subjectSummary = (card.subjects || [])
+    .map((s) => {
+      if (s.is_absent || s.computed_status === 'ABSENT') return `${s.subject_name}:AB`;
+      const grace = Number(s.grace_marks || 0);
+      return `${s.subject_name}:${s.marks_obtained ?? 0}${grace > 0 ? '*' : ''}/${s.max_marks}`;
+    })
+    .join(', ');
   const url = buildVerifyDeepLink(card, originUrl);
-  return `HED Sargodha Result: ${card.student_name} (Roll ${card.roll_no}, ${partLabel} ${card.class_name}) scored ${card.total_obtained_marks}/${card.total_max_marks} (${card.percentage.toFixed(1)}%) - ${card.overall_status}. Verify: ${url}`;
+  return `${card.college_name} Result: ${card.student_name} (Roll ${card.roll_no}, ${partLabel} ${card.class_name}). ${subjectSummary}. Total: ${card.total_obtained_marks}/${card.total_max_marks} (${card.percentage.toFixed(1)}%) - ${resultLabel}. Verify: ${url}`;
 }
 
 export function buildCollegePortalUrl(params: {

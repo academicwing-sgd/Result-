@@ -252,6 +252,13 @@ const ReportService = {
     const studentMap = {};
     allStudents.forEach(function (st) { studentMap[String(st.student_id)] = st; });
 
+    const graceByKey = {};
+    ControllerService.readGraceMarksSafe_().forEach(function (gm) {
+      const gVal = Math.max(0, Math.min(3, Number(gm.grace_marks) || 0));
+      if (gVal <= 0) return;
+      graceByKey[[gm.exam_id, gm.college_id, gm.student_id, gm.subject_id].join('|')] = gVal;
+    });
+
     const matchesCollegeAndTehsil = function (cid) {
       if (effectiveCollegeId && cid !== effectiveCollegeId) return false;
       if (reqTehsil) {
@@ -292,11 +299,21 @@ const ReportService = {
     });
 
     const marksByComposite = {};
+    const graceLiftBySubKey = {};
     filteredEntries.forEach(function (r) {
       if (SheetRepository.isTrue(r.is_absent) || r.marks_obtained === null || r.marks_obtained === undefined || r.marks_obtained === '') return;
+      const rawMarks = Number(r.marks_obtained);
+      const maxMarks = Number(r.max_marks || 100);
+      const passMarks = Number(r.pass_marks || 33);
+      const grace = graceByKey[[r.exam_id, r.college_id, r.student_id, r.subject_id].join('|')] || 0;
+      const finalMarks = grace > 0 ? Math.min(maxMarks, Number((rawMarks + grace).toFixed(2))) : rawMarks;
       const key = [r.exam_id, r.college_id, r.class_id, r.subject_id, r.teacher_id].join('|');
       if (!marksByComposite[key]) marksByComposite[key] = [];
-      marksByComposite[key].push(Number(r.marks_obtained));
+      marksByComposite[key].push(finalMarks);
+      if (grace > 0 && rawMarks < passMarks && finalMarks >= passMarks) {
+        const liftKey = r.submission_id ? ('sub:' + String(r.submission_id)) : key;
+        graceLiftBySubKey[liftKey] = (graceLiftBySubKey[liftKey] || 0) + 1;
+      }
     });
 
     const subjectPerformance = filteredTeacherSubs.map(function (s) {
@@ -310,9 +327,16 @@ const ReportService = {
       const cls = classMap[clsid] || {};
       const sub = subjectMap[sid] || {};
       const tch = teacherMap[tid] || {};
-      const marksArr = marksByComposite[[eid, cid, clsid, sid, tid].join('|')] || [];
+      const compKey = [eid, cid, clsid, sid, tid].join('|');
+      const marksArr = marksByComposite[compKey] || [];
       const sumMarks = marksArr.reduce(function (a, b) { return a + b; }, 0);
       const avgMarks = marksArr.length > 0 ? Number((sumMarks / marksArr.length).toFixed(2)) : null;
+
+      const appearedCount = Number(s.appeared_count || 0);
+      const lifted = (graceLiftBySubKey['sub:' + String(s.submission_id)] || 0) + (graceLiftBySubKey[compKey] || 0);
+      const adjPassed = Math.min(appearedCount, Number(s.passed_count || 0) + lifted);
+      const adjFailed = Math.max(0, Number(s.failed_count || 0) - lifted);
+      const adjPassPct = appearedCount > 0 ? Number(((adjPassed / appearedCount) * 100).toFixed(2)) : Number(s.pass_percentage || 0);
 
       return {
         exam_id: eid,
@@ -330,11 +354,11 @@ const ReportService = {
         submission_id: String(s.submission_id),
         workflow_status: ReportService.canonTeacherStatus_(s.workflow_status || s.status),
         total_students: Number(s.total_students || 0),
-        appeared: Number(s.appeared_count || 0),
+        appeared: appearedCount,
         absent: Number(s.absent_count || 0),
-        passed: Number(s.passed_count || 0),
-        failed: Number(s.failed_count || 0),
-        pass_percentage: Number(s.pass_percentage || 0),
+        passed: adjPassed,
+        failed: adjFailed,
+        pass_percentage: adjPassPct,
         average_marks: avgMarks,
         highest_marks: marksArr.length > 0 ? Math.max.apply(null, marksArr) : null,
         lowest_marks: marksArr.length > 0 ? Math.min.apply(null, marksArr) : null,
@@ -423,8 +447,20 @@ const ReportService = {
       const sub = subjectMap[String(r.subject_id)] || {};
       const tch = teacherMap[String(r.teacher_id)] || {};
       const absent = SheetRepository.isTrue(r.is_absent);
+      const rawMarks = (absent || r.marks_obtained === null || r.marks_obtained === undefined || r.marks_obtained === '') ? null : Number(r.marks_obtained);
+      const maxMarks = Number(r.max_marks || 100);
+      const passMarks = Number(r.pass_marks || 33);
+      const grace = (!absent && rawMarks !== null)
+        ? (graceByKey[[r.exam_id, r.college_id, r.student_id, r.subject_id].join('|')] || 0)
+        : 0;
+      const finalMarks = (rawMarks !== null && grace > 0)
+        ? Math.min(maxMarks, Number((rawMarks + grace).toFixed(2)))
+        : rawMarks;
+      const computedStatus = absent
+        ? 'ABSENT'
+        : ((finalMarks !== null && grace > 0) ? (finalMarks >= passMarks ? 'PASS' : 'FAIL') : String(r.computed_status || 'FAIL'));
 
-      studentResults.push({
+      const rowOut = {
         result_id: String(r.result_id),
         exam_id: String(r.exam_id),
         exam_title: String(exam.exam_title || r.exam_id),
@@ -442,15 +478,21 @@ const ReportService = {
         roll_no: String(st.roll_no || r.student_id),
         student_name: String(st.student_name || 'Unknown Student'),
         father_name: String(st.father_name || ''),
-        marks_obtained: (absent || r.marks_obtained === null || r.marks_obtained === undefined || r.marks_obtained === '') ? null : Number(r.marks_obtained),
-        max_marks: Number(r.max_marks || 100),
-        pass_marks: Number(r.pass_marks || 33),
+        marks_obtained: finalMarks,
+        max_marks: maxMarks,
+        pass_marks: passMarks,
         is_absent: absent,
-        computed_status: String(r.computed_status || 'FAIL'),
+        computed_status: computedStatus,
         teacher_remark: String(r.teacher_remark || ''),
         submission_status: subStatus,
         updated_at: String(r.updated_at || '')
-      });
+      };
+      if (grace > 0) {
+        rowOut.original_marks = rawMarks;
+        rowOut.grace_marks = grace;
+        rowOut.has_grace_marks = true;
+      }
+      studentResults.push(rowOut);
     });
     studentResults.sort(function (a, b) { return a.roll_no.localeCompare(b.roll_no); });
 
@@ -1072,6 +1114,11 @@ const ReportService = {
       'Examinations', 'Colleges', 'Students', 'Classes',
       'College_Submissions', 'Teacher_Submissions', 'Subjects', 'Result_Entries', 'Settings'
     ];
+    try {
+      if (getCentralSpreadsheet_().getSheetByName('Grace_Marks')) {
+        depSheets.push('Grace_Marks');
+      }
+    } catch (_e) { /* ignore */ }
     const rollLower = rollNo.toLowerCase();
     const regLower = registrationNo.toLowerCase();
 
@@ -1170,6 +1217,13 @@ const ReportService = {
     });
 
     const allResultEntries = SheetRepository.readAll('Result_Entries');
+    const graceByStuSub = {};
+    ControllerService.readGraceMarksSafe_().forEach(function (gm) {
+      if (String(gm.exam_id) !== examId || String(gm.college_id) !== collegeId) return;
+      const gVal = Math.max(0, Math.min(3, Number(gm.grace_marks) || 0));
+      if (gVal <= 0) return;
+      graceByStuSub[String(gm.student_id) + '::' + String(gm.subject_id)] = gVal;
+    });
     function collectApprovedForStudent(targetStudentId) {
       const rows = [];
       let revMax = null;
@@ -1197,16 +1251,34 @@ const ReportService = {
         const isAbsent = SheetRepository.isTrue(re.is_absent) || String(re.computed_status || '').toUpperCase() === 'ABSENT';
         const rawMarks = re.marks_obtained;
         const parsedMarks = (rawMarks === '' || rawMarks === null || rawMarks === undefined) ? null : Number(rawMarks);
-        rows.push({
+        const cleanRaw = isAbsent ? null : (isFinite(parsedMarks) ? parsedMarks : null);
+        const maxMarks = Number(re.max_marks || 100);
+        const passMarks = Number(re.pass_marks || 33);
+        const grace = (!isAbsent && cleanRaw !== null)
+          ? (graceByStuSub[targetStudentId + '::' + String(re.subject_id)] || 0)
+          : 0;
+        const finalMarks = (cleanRaw !== null && grace > 0)
+          ? Math.min(maxMarks, Number((cleanRaw + grace).toFixed(2)))
+          : cleanRaw;
+        const computedStatus = isAbsent
+          ? 'ABSENT'
+          : ((finalMarks !== null && grace > 0) ? (finalMarks >= passMarks ? 'PASS' : 'FAIL') : (String(re.computed_status || 'PASS').toUpperCase() === 'FAIL' ? 'FAIL' : 'PASS'));
+        const rowObj = {
           subject_id: String(re.subject_id),
           subject_code: String(sb.subject_code || re.subject_id),
           subject_name: String(sb.subject_name || re.subject_id),
-          max_marks: Number(re.max_marks || 100),
-          pass_marks: Number(re.pass_marks || 33),
-          marks_obtained: isAbsent ? null : (isFinite(parsedMarks) ? parsedMarks : null),
+          max_marks: maxMarks,
+          pass_marks: passMarks,
+          marks_obtained: finalMarks,
           is_absent: isAbsent,
-          computed_status: isAbsent ? 'ABSENT' : (String(re.computed_status || 'PASS').toUpperCase() === 'FAIL' ? 'FAIL' : 'PASS')
-        });
+          computed_status: computedStatus
+        };
+        if (grace > 0) {
+          rowObj.original_marks = cleanRaw;
+          rowObj.grace_marks = grace;
+          rowObj.has_grace_marks = true;
+        }
+        rows.push(rowObj);
       });
       return { rows: rows, latestApprovedAt: revMax };
     }
