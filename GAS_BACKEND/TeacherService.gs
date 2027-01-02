@@ -403,14 +403,19 @@ const TeacherService = {
         max_marks: isFinite(Number(subFallback.default_max_marks)) && String(subFallback.default_max_marks).trim() !== '' ? Number(subFallback.default_max_marks) : 100,
         pass_marks: isFinite(Number(subFallback.default_pass_marks)) && String(subFallback.default_pass_marks).trim() !== '' ? Number(subFallback.default_pass_marks) : 33
       };
-      historyMap[String(s.exam_id) + '::' + String(s.class_id) + '::' + String(s.subject_id)] = buildCard(exam, asn, es);
+      const historyScope = String(asn.assignment_id || '').trim() || String(s.submission_id || '').trim();
+      const historyKey = historyScope
+        ? (String(s.exam_id) + '::' + historyScope)
+        : (String(s.exam_id) + '::' + String(s.class_id) + '::' + String(s.subject_id));
+      historyMap[historyKey] = buildCard(exam, asn, es);
     });
     previousExams.forEach(function (exam) {
       assignments.forEach(function (a) {
-        const key = String(exam.exam_id) + '::' + String(a.class_id) + '::' + String(a.subject_id);
-        const es = examSubjectMap[key];
-        if (es && !historyMap[key]) {
-          historyMap[key] = buildCard(exam, a, es);
+        const esKey = String(exam.exam_id) + '::' + String(a.class_id) + '::' + String(a.subject_id);
+        const historyKey = String(exam.exam_id) + '::' + (String(a.assignment_id || '').trim() || (String(a.class_id) + '::' + String(a.subject_id)));
+        const es = examSubjectMap[esKey];
+        if (es && !historyMap[historyKey]) {
+          historyMap[historyKey] = buildCard(exam, a, es);
         }
       });
     });
@@ -596,8 +601,12 @@ const TeacherService = {
       : (sub.default_pass_marks !== null && sub.default_pass_marks !== undefined && String(sub.default_pass_marks).trim() !== '' && isFinite(Number(sub.default_pass_marks)) ? Number(sub.default_pass_marks) : 33);
 
     const eligibleStudents = this.resolveEligibleStudents_(collegeId, examId, classId, subjectId, assignmentId, asnRow && asnRow.section_name, sub.subject_code);
+    const currentSubId = existingSub ? String(existingSub.submission_id || '').trim() : '';
     const savedEntries = SheetRepository.readAll('Result_Entries').filter(function (e) {
+      const entrySubId = String(e.submission_id || '').trim();
+      if (currentSubId && entrySubId === currentSubId) return true;
       return (
+        !entrySubId &&
         String(e.exam_id) === examId &&
         String(e.college_id) === collegeId &&
         String(e.class_id) === classId &&
@@ -606,7 +615,15 @@ const TeacherService = {
       );
     });
     const entryByStudent = {};
-    savedEntries.forEach(function (e) { entryByStudent[String(e.student_id)] = e; });
+    // Legacy blank-submission_id rows first so explicit currentSubId rows always win.
+    savedEntries.forEach(function (e) {
+      if (!String(e.submission_id || '').trim()) entryByStudent[String(e.student_id)] = e;
+    });
+    savedEntries.forEach(function (e) {
+      if (currentSubId && String(e.submission_id || '').trim() === currentSubId) {
+        entryByStudent[String(e.student_id)] = e;
+      }
+    });
 
     const mappedStudents = eligibleStudents.map(function (st) {
       const sid = String(st.student_id);
@@ -931,11 +948,15 @@ const TeacherService = {
     });
 
     SheetRepository.replaceWhere('Result_Entries', function (row) {
-      return String(row.exam_id) === examId &&
+      const rowSubId = String(row.submission_id || '').trim();
+      if (rowSubId === submissionId) return true;
+      return !rowSubId &&
+        String(row.exam_id) === examId &&
         String(row.college_id) === collegeId &&
         String(row.class_id) === classId &&
         String(row.subject_id) === subjectId &&
-        String(row.teacher_id) === ownTeacherId;
+        String(row.teacher_id) === ownTeacherId &&
+        Boolean(eligibleMap[String(row.student_id || '').trim()]);
     }, newResultRecords);
 
     if (mode === 'SUBMIT') {

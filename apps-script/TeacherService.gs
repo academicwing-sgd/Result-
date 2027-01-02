@@ -353,14 +353,19 @@ const TeacherService = {
         max_marks: 100,
         pass_marks: 33
       };
-      historyMap[String(s.exam_id) + '::' + String(s.class_id) + '::' + String(s.subject_id)] = buildCard(exam, asn, es);
+      const historyScope = String(asn.assignment_id || '').trim() || String(s.submission_id || '').trim();
+      const historyKey = historyScope
+        ? (String(s.exam_id) + '::' + historyScope)
+        : (String(s.exam_id) + '::' + String(s.class_id) + '::' + String(s.subject_id));
+      historyMap[historyKey] = buildCard(exam, asn, es);
     });
     previousExams.forEach(function (exam) {
       assignments.forEach(function (a) {
-        const key = String(exam.exam_id) + '::' + String(a.class_id) + '::' + String(a.subject_id);
-        const es = examSubjectMap[key];
-        if (es && !historyMap[key]) {
-          historyMap[key] = buildCard(exam, a, es);
+        const esKey = String(exam.exam_id) + '::' + String(a.class_id) + '::' + String(a.subject_id);
+        const historyKey = String(exam.exam_id) + '::' + (String(a.assignment_id || '').trim() || (String(a.class_id) + '::' + String(a.subject_id)));
+        const es = examSubjectMap[esKey];
+        if (es && !historyMap[historyKey]) {
+          historyMap[historyKey] = buildCard(exam, a, es);
         }
       });
     });
@@ -499,13 +504,20 @@ const TeacherService = {
         assignmentId = String(asnRow.assignment_id);
       }
 
-      existingSub = allSubs.find(function (s) {
+      existingSub = (assignmentId
+        ? allSubs.find(function (s) {
+            return String(s.exam_id) === examId &&
+              String(s.college_id) === collegeId &&
+              String(s.assignment_id) === assignmentId;
+          })
+        : null) || allSubs.find(function (s) {
         return (
           String(s.exam_id) === examId &&
           String(s.college_id) === collegeId &&
           String(s.teacher_id) === ownTeacherId &&
           String(s.class_id) === classId &&
-          String(s.subject_id) === subjectId
+          String(s.subject_id) === subjectId &&
+          !String(s.assignment_id || '').trim()
         );
       });
     }
@@ -543,8 +555,12 @@ const TeacherService = {
       : Number(sub.default_pass_marks || 33);
 
     const eligibleStudents = this.resolveEligibleStudents_(collegeId, examId, classId, subjectId, assignmentId, asnRow && asnRow.section_name, sub.subject_code);
+    const currentSubId = existingSub ? String(existingSub.submission_id || '').trim() : '';
     const savedEntries = SheetRepository.readAll('Result_Entries').filter(function (e) {
+      const entrySubId = String(e.submission_id || '').trim();
+      if (currentSubId && entrySubId === currentSubId) return true;
       return (
+        !entrySubId &&
         String(e.exam_id) === examId &&
         String(e.college_id) === collegeId &&
         String(e.class_id) === classId &&
@@ -553,7 +569,14 @@ const TeacherService = {
       );
     });
     const entryByStudent = {};
-    savedEntries.forEach(function (e) { entryByStudent[String(e.student_id)] = e; });
+    savedEntries.forEach(function (e) {
+      if (!String(e.submission_id || '').trim()) entryByStudent[String(e.student_id)] = e;
+    });
+    savedEntries.forEach(function (e) {
+      if (currentSubId && String(e.submission_id || '').trim() === currentSubId) {
+        entryByStudent[String(e.student_id)] = e;
+      }
+    });
 
     const mappedStudents = eligibleStudents.map(function (st) {
       const sid = String(st.student_id);
@@ -867,15 +890,21 @@ const TeacherService = {
       const idxCls = headers.indexOf('class_id');
       const idxSub = headers.indexOf('subject_id');
       const idxTch = headers.indexOf('teacher_id');
+      const idxStd = headers.indexOf('student_id');
+      const idxSubId = headers.indexOf('submission_id');
 
       for (let r = 1; r < values.length; r++) {
         const row = values[r];
+        const rowSubId = idxSubId >= 0 ? String(row[idxSubId] || '').trim() : '';
         const match =
-          String(row[idxExam]) === examId &&
-          String(row[idxCol]) === collegeId &&
-          String(row[idxCls]) === classId &&
-          String(row[idxSub]) === subjectId &&
-          String(row[idxTch]) === ownTeacherId;
+          rowSubId === submissionId ||
+          (!rowSubId &&
+            String(row[idxExam]) === examId &&
+            String(row[idxCol]) === collegeId &&
+            String(row[idxCls]) === classId &&
+            String(row[idxSub]) === subjectId &&
+            String(row[idxTch]) === ownTeacherId &&
+            Boolean(eligibleMap[String(row[idxStd] || '').trim()]));
         if (!match) keptRows.push(row);
       }
 

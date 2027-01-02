@@ -61,6 +61,23 @@ import type {
 
 export type TeacherViewMode = 'overview' | 'results' | 'history' | 'profile';
 
+function formatSectionSuffix(sectionName?: string | null): string {
+  const clean = String(sectionName || '').trim();
+  if (!clean) return '';
+  return ` · ${/^sec(tion)?\b/i.test(clean) ? clean : `Sec ${clean}`}`;
+}
+
+function getSheetSelectKey(item: {
+  exam_id: string;
+  assignment_id?: string | null;
+  submission_id?: string | null;
+  class_id: string;
+  subject_id: string;
+}): string {
+  const scope = String(item.assignment_id || '').trim() || String(item.submission_id || '').trim();
+  return scope ? `${item.exam_id}::${scope}` : `${item.exam_id}::${item.class_id}::${item.subject_id}`;
+}
+
 interface TeacherPortalPanelProps {
   viewMode: TeacherViewMode;
   onSelectNav: (navId: string) => void;
@@ -1513,10 +1530,10 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
           ) : (
             <div className="mt-4 space-y-3">
               {filteredHistorySheets.map((item) => {
-                const rowKey = `${item.exam_id}::${item.assignment_id}`;
+                const rowKey = getSheetSelectKey(item);
                 return (
                 <div
-                  key={`${item.exam_id}-${item.class_id}-${item.subject_id}`}
+                  key={rowKey}
                   className="border border-slate-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4"
                 >
                   <div className="min-w-0 space-y-1">
@@ -1534,7 +1551,8 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
                       ) : null}
                     </div>
                     <h3 className="text-sm font-semibold text-slate-900">
-                      {item.class_name} · {item.subject_name} ({item.subject_code})
+                      {item.class_name}
+                      {formatSectionSuffix(item.section_name)} · {item.subject_name} ({item.subject_code})
                     </h3>
                     <p className="text-xs text-slate-600 font-mono tabular-nums">
                       Entered {item.entered_count}/{item.total_students} · Appeared {item.appeared_count} · Passed{' '}
@@ -1606,7 +1624,7 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
                 <p className="text-xs text-slate-500">Subject &amp; Class Assignment</p>
                 <p className="text-sm font-semibold text-slate-900">
                   {sheet
-                    ? `${sheet.assignment.class_name} · ${sheet.assignment.subject_name}`
+                    ? `${sheet.assignment.class_name}${formatSectionSuffix(sheet.assignment.section_name)} · ${sheet.assignment.subject_name}`
                     : 'Select an assigned subject sheet'}
                 </p>
               </div>
@@ -1616,12 +1634,18 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
               <select
                 value={
                   sheet
-                    ? `${sheet.exam.exam_id}::${sheet.assignment.class_id}::${sheet.assignment.subject_id}`
+                    ? getSheetSelectKey({
+                        exam_id: sheet.exam.exam_id,
+                        assignment_id: sheet.assignment.assignment_id,
+                        submission_id: sheet.submission.submission_id,
+                        class_id: sheet.assignment.class_id,
+                        subject_id: sheet.assignment.subject_id,
+                      })
                     : ''
                 }
                 onChange={(e) => {
                   const chosen = selectableSheets.find(
-                    (s) => `${s.exam_id}::${s.class_id}::${s.subject_id}` === e.target.value
+                    (s) => getSheetSelectKey(s) === e.target.value
                   );
                   if (chosen) {
                     openMarkSheet(
@@ -1634,14 +1658,15 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
                 className="min-h-[44px] rounded-lg border border-slate-300 bg-white px-3 text-xs font-medium text-slate-800 max-w-full sm:max-w-sm"
                 aria-label="Select assigned subject and class"
               >
-                {selectableSheets.map((s) => (
-                  <option
-                    key={`${s.exam_id}::${s.class_id}::${s.subject_id}`}
-                    value={`${s.exam_id}::${s.class_id}::${s.subject_id}`}
-                  >
-                    {s.class_name} · {s.subject_name} ({s.exam_code} · {statusLabel(s.status)})
-                  </option>
-                ))}
+                {selectableSheets.map((s) => {
+                  const optionKey = getSheetSelectKey(s);
+                  return (
+                    <option key={optionKey} value={optionKey}>
+                      {s.class_name}
+                      {formatSectionSuffix(s.section_name)} · {s.subject_name} ({s.exam_code} · {statusLabel(s.status)})
+                    </option>
+                  );
+                })}
               </select>
             ) : null}
           </div>
@@ -1692,7 +1717,8 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
                     </span>
                   </div>
                   <h3 className="mt-1 text-lg font-semibold text-slate-900">
-                    {sheet.assignment.class_name} · {sheet.assignment.subject_name} ({sheet.assignment.subject_code})
+                    {sheet.assignment.class_name}
+                    {formatSectionSuffix(sheet.assignment.section_name)} · {sheet.assignment.subject_name} ({sheet.assignment.subject_code})
                   </h3>
                 </div>
                 <div className="flex flex-col md:items-end gap-2 text-xs">
@@ -2588,7 +2614,7 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
                 <div className="bg-white w-full sm:max-w-md rounded-t-2xl sm:rounded-xl border border-slate-200 p-6 space-y-4">
                   <h3 className="text-base font-semibold text-slate-900">Confirm Result Submission</h3>
                   <p className="text-xs text-slate-600 leading-relaxed">
-                    Submitting <strong>{sheet.assignment.class_name} · {sheet.assignment.subject_name}</strong> for{' '}
+                    Submitting <strong>{sheet.assignment.class_name}{formatSectionSuffix(sheet.assignment.section_name)} · {sheet.assignment.subject_name}</strong> for{' '}
                     <strong>{sheet.exam.exam_title}</strong> sends {liveStats.total_students} records to your College
                     Controller. Once submitted, this sheet becomes locked unless returned or reopened.
                   </p>
@@ -2701,7 +2727,8 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
               >
                 <div className="text-xs space-y-0.5">
                   <p className="font-semibold text-slate-900">
-                    {item.class_name} · {item.subject_name} ({item.exam_code})
+                    {item.class_name}
+                    {formatSectionSuffix(item.section_name)} · {item.subject_name} ({item.exam_code})
                   </p>
                   <p className="text-amber-800">Remarks: {item.controller_remarks || 'Corrections requested.'}</p>
                 </div>
@@ -2817,7 +2844,8 @@ export function TeacherPortalPanel({ viewMode, onSelectNav }: TeacherPortalPanel
                     <span className={statusTextClass(item.status)}>{statusLabel(item.status)}</span>
                   </div>
                   <h4 className="text-base font-semibold text-slate-900">
-                    {item.class_name} · {item.subject_name}
+                    {item.class_name}
+                    {formatSectionSuffix(item.section_name)} · {item.subject_name}
                   </h4>
                   <p className="text-xs text-slate-500">
                     {item.grading_mode === 'MARKS'

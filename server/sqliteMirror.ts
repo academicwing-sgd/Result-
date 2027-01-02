@@ -1791,9 +1791,12 @@ function buildCollegeConsolidationReport(
   const teacherSubs = db
     .prepare('SELECT * FROM Teacher_Submissions WHERE exam_id = ? AND college_id = ?')
     .all(examId, collegeId) as Array<Record<string, unknown>>;
+  const subByAssignment = new Map<string, Record<string, unknown>>();
   const subByComposite = new Map<string, Record<string, unknown>>();
   for (const ts of teacherSubs) {
-    subByComposite.set(`${ts.teacher_id}::${ts.class_id}::${ts.subject_id}`, ts);
+    const aid = String(ts.assignment_id || '').trim();
+    if (aid) subByAssignment.set(aid, ts);
+    else subByComposite.set(`${ts.teacher_id}::${ts.class_id}::${ts.subject_id}`, ts);
   }
 
   const examClassesEnabled = new Set(
@@ -1814,7 +1817,7 @@ function buildCollegeConsolidationReport(
 
   const subjectStatuses = activeAssignments.map((a) => {
     const key = `${a.teacher_id}::${a.class_id}::${a.subject_id}`;
-    const ts = subByComposite.get(key);
+    const ts = subByAssignment.get(String(a.assignment_id)) || subByComposite.get(key);
     const status = (ts ? String(ts.status) : 'NOT_STARTED') as
       | 'NOT_STARTED'
       | 'DRAFT'
@@ -6454,7 +6457,7 @@ export function handleLocalSqliteAction(
       if (!submission) throw new Error('NOT_FOUND: Teacher submission not found.');
       enforceCollegeScope(auth.sanitized, String(submission.college_id));
 
-      const entries = db
+      const scopedEntries = db
         .prepare(`
           SELECT
             re.result_id, re.student_id, re.marks_obtained, re.max_marks,
@@ -6462,16 +6465,50 @@ export function handleLocalSqliteAction(
             st.roll_no, st.student_name, st.father_name
           FROM Result_Entries re
           LEFT JOIN Students st ON st.student_id = re.student_id
-          WHERE re.exam_id = ? AND re.college_id = ? AND re.class_id = ? AND re.subject_id = ? AND re.teacher_id = ?
+          WHERE re.submission_id = ?
           ORDER BY st.roll_no ASC
         `)
-        .all(
-          String(submission.exam_id),
-          String(submission.college_id),
-          String(submission.class_id),
-          String(submission.subject_id),
-          String(submission.teacher_id)
-        ) as Array<Record<string, unknown>>;
+        .all(submissionId) as Array<Record<string, unknown>>;
+
+      const siblingSubCount = Number(
+        (
+          db
+            .prepare(
+              'SELECT COUNT(*) AS cnt FROM Teacher_Submissions WHERE exam_id = ? AND college_id = ? AND class_id = ? AND subject_id = ? AND teacher_id = ? AND submission_id != ?'
+            )
+            .get(
+              String(submission.exam_id),
+              String(submission.college_id),
+              String(submission.class_id),
+              String(submission.subject_id),
+              String(submission.teacher_id),
+              submissionId
+            ) as { cnt: number }
+        ).cnt
+      );
+
+      const entries =
+        scopedEntries.length > 0 || siblingSubCount > 0
+          ? scopedEntries
+          : (db
+              .prepare(`
+                SELECT
+                  re.result_id, re.student_id, re.marks_obtained, re.max_marks,
+                  re.pass_marks, re.is_absent, re.computed_status, re.teacher_remark, re.updated_at,
+                  st.roll_no, st.student_name, st.father_name
+                FROM Result_Entries re
+                LEFT JOIN Students st ON st.student_id = re.student_id
+                WHERE re.exam_id = ? AND re.college_id = ? AND re.class_id = ? AND re.subject_id = ? AND re.teacher_id = ?
+                  AND (re.submission_id IS NULL OR TRIM(re.submission_id) = '')
+                ORDER BY st.roll_no ASC
+              `)
+              .all(
+                String(submission.exam_id),
+                String(submission.college_id),
+                String(submission.class_id),
+                String(submission.subject_id),
+                String(submission.teacher_id)
+              ) as Array<Record<string, unknown>>);
 
       return entries.map((e) => ({
         result_id: String(e.result_id),
@@ -6549,7 +6586,24 @@ export function handleLocalSqliteAction(
           WHERE submission_id = ?
         `).run(nextStatus, nextWorkflowStatus, auth.sanitized.user_id, now, remarks, now, submissionId);
 
-        if (decision === 'APPROVED') {
+        const approvedSubsForClassSub = db
+          .prepare(
+            "SELECT * FROM Teacher_Submissions WHERE exam_id = ? AND college_id = ? AND class_id = ? AND subject_id = ? AND status = 'APPROVED' ORDER BY updated_at DESC"
+          )
+          .all(
+            examId,
+            collegeId,
+            String(submission.class_id),
+            String(submission.subject_id)
+          ) as Array<Record<string, unknown>>;
+
+        db.prepare(
+          'DELETE FROM Subject_Summary WHERE exam_id = ? AND college_id = ? AND class_id = ? AND subject_id = ?'
+        ).run(examId, collegeId, String(submission.class_id), String(submission.subject_id));
+
+        if (approvedSubsForClassSub.length > 0) {
+          const approvedSubIds = approvedSubsForClassSub.map((s) => String(s.submission_id));
+          const placeholders = approvedSubIds.map(() => '?').join(', ');
           const entryAgg = db
             .prepare(`
               SELECT
@@ -6559,26 +6613,23 @@ export function handleLocalSqliteAction(
                 SUM(CASE WHEN is_absent = 0 AND computed_status = 'PASS' THEN 1 ELSE 0 END) AS passed,
                 SUM(CASE WHEN is_absent = 0 AND computed_status = 'FAIL' THEN 1 ELSE 0 END) AS failed
               FROM Result_Entries
-              WHERE exam_id = ? AND college_id = ? AND class_id = ? AND subject_id = ? AND teacher_id = ?
+              WHERE submission_id IN (${placeholders})
             `)
-            .get(
-              examId,
-              collegeId,
-              String(submission.class_id),
-              String(submission.subject_id),
-              String(submission.teacher_id)
-            ) as { cnt: number; appeared: number; absent: number; passed: number; failed: number };
+            .get(...approvedSubIds) as { cnt: number; appeared: number; absent: number; passed: number; failed: number };
 
-          const totalReg = Number(entryAgg.cnt) > 0 ? Number(entryAgg.cnt) : Number(submission.total_students || 0);
-          const appeared = Number(entryAgg.cnt) > 0 ? Number(entryAgg.appeared || 0) : Number(submission.appeared_count || 0);
-          const absent = Number(entryAgg.cnt) > 0 ? Number(entryAgg.absent || 0) : Number(submission.absent_count || 0);
-          const passed = Number(entryAgg.cnt) > 0 ? Number(entryAgg.passed || 0) : Number(submission.passed_count || 0);
-          const failed = Number(entryAgg.cnt) > 0 ? Number(entryAgg.failed || 0) : Number(submission.failed_count || 0);
-          const passPct = appeared > 0 ? Number(((passed / appeared) * 100).toFixed(2)) : Number(submission.pass_percentage || 0);
+          const sumTotal = approvedSubsForClassSub.reduce((acc, s) => acc + Number(s.total_students || 0), 0);
+          const sumAppeared = approvedSubsForClassSub.reduce((acc, s) => acc + Number(s.appeared_count || 0), 0);
+          const sumAbsent = approvedSubsForClassSub.reduce((acc, s) => acc + Number(s.absent_count || 0), 0);
+          const sumPassed = approvedSubsForClassSub.reduce((acc, s) => acc + Number(s.passed_count || 0), 0);
+          const sumFailed = approvedSubsForClassSub.reduce((acc, s) => acc + Number(s.failed_count || 0), 0);
 
-          db.prepare(
-            'DELETE FROM Subject_Summary WHERE exam_id = ? AND college_id = ? AND class_id = ? AND subject_id = ?'
-          ).run(examId, collegeId, String(submission.class_id), String(submission.subject_id));
+          const totalReg = Number(entryAgg.cnt) > 0 ? Number(entryAgg.cnt) : sumTotal;
+          const appeared = Number(entryAgg.cnt) > 0 ? Number(entryAgg.appeared || 0) : sumAppeared;
+          const absent = Number(entryAgg.cnt) > 0 ? Number(entryAgg.absent || 0) : sumAbsent;
+          const passed = Number(entryAgg.cnt) > 0 ? Number(entryAgg.passed || 0) : sumPassed;
+          const failed = Number(entryAgg.cnt) > 0 ? Number(entryAgg.failed || 0) : sumFailed;
+          const passPct = appeared > 0 ? Number(((passed / appeared) * 100).toFixed(2)) : 0;
+          const leadTeacherId = String(approvedSubsForClassSub[0].teacher_id || submission.teacher_id);
 
           db.prepare(`
             INSERT INTO Subject_Summary (
@@ -6591,7 +6642,7 @@ export function handleLocalSqliteAction(
             collegeId,
             String(submission.class_id),
             String(submission.subject_id),
-            String(submission.teacher_id),
+            leadTeacherId,
             totalReg,
             appeared,
             absent,
@@ -6600,10 +6651,6 @@ export function handleLocalSqliteAction(
             passPct,
             now
           );
-        } else {
-          db.prepare(
-            'DELETE FROM Subject_Summary WHERE exam_id = ? AND college_id = ? AND class_id = ? AND subject_id = ?'
-          ).run(examId, collegeId, String(submission.class_id), String(submission.subject_id));
         }
 
         recomputeCollegeConsolidation(db, examId, collegeId);
@@ -7029,23 +7076,35 @@ export function handleLocalSqliteAction(
 
       const enteredCountRows = db
         .prepare(
-          'SELECT exam_id, class_id, subject_id, student_id FROM Result_Entries WHERE college_id = ? AND teacher_id = ?'
+          'SELECT exam_id, class_id, subject_id, student_id, submission_id FROM Result_Entries WHERE college_id = ? AND teacher_id = ?'
         )
         .all(collegeId, teacherId) as Array<{
           exam_id: string;
           class_id: string;
           subject_id: string;
           student_id: string;
+          submission_id?: string | null;
         }>;
+      const enteredStudentsBySubId = new Map<string, Set<string>>();
       const enteredStudentsByKey = new Map<string, Set<string>>();
       for (const row of enteredCountRows) {
-        const k = `${row.exam_id}::${row.class_id}::${row.subject_id}`;
-        let set = enteredStudentsByKey.get(k);
-        if (!set) {
-          set = new Set<string>();
-          enteredStudentsByKey.set(k, set);
+        const subId = String(row.submission_id || '').trim();
+        if (subId) {
+          let subSet = enteredStudentsBySubId.get(subId);
+          if (!subSet) {
+            subSet = new Set<string>();
+            enteredStudentsBySubId.set(subId, subSet);
+          }
+          subSet.add(String(row.student_id));
+        } else {
+          const k = `${row.exam_id}::${row.class_id}::${row.subject_id}`;
+          let set = enteredStudentsByKey.get(k);
+          if (!set) {
+            set = new Set<string>();
+            enteredStudentsByKey.set(k, set);
+          }
+          set.add(String(row.student_id));
         }
-        set.add(String(row.student_id));
       }
 
       const getEligibleStudentsForCard = (
@@ -7102,7 +7161,10 @@ export function handleLocalSqliteAction(
           assignmentId,
           a.section_name
         );
-        const enteredSet = enteredStudentsByKey.get(`${examId}::${classId}::${subjectId}`);
+        const subId = sub ? String(sub.submission_id || '').trim() : '';
+        const enteredSet =
+          (subId ? enteredStudentsBySubId.get(subId) : undefined) ||
+          enteredStudentsByKey.get(`${examId}::${classId}::${subjectId}`);
         let enteredCount = 0;
         if (enteredSet) {
           for (const sid of eligibleSet) {
@@ -7237,14 +7299,19 @@ export function handleLocalSqliteAction(
           max_marks: Number.isFinite(Number(subMeta?.default_max_marks)) ? Number(subMeta?.default_max_marks) : 100,
           pass_marks: Number.isFinite(Number(subMeta?.default_pass_marks)) ? Number(subMeta?.default_pass_marks) : 33,
         };
-        historyMap.set(`${s.exam_id}::${s.class_id}::${s.subject_id}`, buildSheetCard(exam, a, es));
+        const historyScope = String(a.assignment_id || '').trim() || String(s.submission_id || '').trim();
+        const historyKey = historyScope
+          ? `${s.exam_id}::${historyScope}`
+          : `${s.exam_id}::${s.class_id}::${s.subject_id}`;
+        historyMap.set(historyKey, buildSheetCard(exam, a, es));
       }
       for (const exam of previousExams) {
         for (const a of assignments) {
-          const key = `${exam.exam_id}::${a.class_id}::${a.subject_id}`;
-          const es = examSubjectMap.get(key);
-          if (es && !historyMap.has(key)) {
-            historyMap.set(key, buildSheetCard(exam, a, es));
+          const esKey = `${exam.exam_id}::${a.class_id}::${a.subject_id}`;
+          const historyKey = `${exam.exam_id}::${String(a.assignment_id || '').trim() || `${a.class_id}::${a.subject_id}`}`;
+          const es = examSubjectMap.get(esKey);
+          if (es && !historyMap.has(historyKey)) {
+            historyMap.set(historyKey, buildSheetCard(exam, a, es));
           }
         }
       }
@@ -7467,14 +7534,29 @@ export function handleLocalSqliteAction(
         assignmentSection: asnRow?.section_name,
       });
 
-      const savedEntries = db
-        .prepare(
-          'SELECT result_id, student_id, marks_obtained, is_absent, computed_status, teacher_remark, updated_at FROM Result_Entries WHERE exam_id = ? AND college_id = ? AND class_id = ? AND subject_id = ? AND teacher_id = ?'
-        )
-        .all(examId, collegeId, classId, subjectId, ownTeacherId) as Array<Record<string, unknown>>;
+      const currentSubId = existingSub ? String(existingSub.submission_id || '').trim() : '';
+      const savedEntries = currentSubId
+        ? (db
+            .prepare(
+              "SELECT result_id, student_id, marks_obtained, is_absent, computed_status, teacher_remark, submission_id, updated_at FROM Result_Entries WHERE submission_id = ? OR (exam_id = ? AND college_id = ? AND class_id = ? AND subject_id = ? AND teacher_id = ? AND (submission_id IS NULL OR TRIM(submission_id) = ''))"
+            )
+            .all(currentSubId, examId, collegeId, classId, subjectId, ownTeacherId) as Array<Record<string, unknown>>)
+        : (db
+            .prepare(
+              "SELECT result_id, student_id, marks_obtained, is_absent, computed_status, teacher_remark, submission_id, updated_at FROM Result_Entries WHERE exam_id = ? AND college_id = ? AND class_id = ? AND subject_id = ? AND teacher_id = ? AND (submission_id IS NULL OR TRIM(submission_id) = '')"
+            )
+            .all(examId, collegeId, classId, subjectId, ownTeacherId) as Array<Record<string, unknown>>);
       const entryByStudent = new Map<string, Record<string, unknown>>();
+      // Legacy blank-submission_id rows first so explicit currentSubId rows always win.
       for (const e of savedEntries) {
-        entryByStudent.set(String(e.student_id), e);
+        if (!String(e.submission_id || '').trim()) {
+          entryByStudent.set(String(e.student_id), e);
+        }
+      }
+      for (const e of savedEntries) {
+        if (currentSubId && String(e.submission_id || '').trim() === currentSubId) {
+          entryByStudent.set(String(e.student_id), e);
+        }
       }
 
       const mappedStudents = eligibleStudents.map((st) => {
@@ -7868,10 +7950,16 @@ export function handleLocalSqliteAction(
           );
         }
 
-        // Maintain exact 1-row-per-student uniqueness per exam + college + class + subject + teacher
-        db.prepare(
-          'DELETE FROM Result_Entries WHERE exam_id = ? AND college_id = ? AND class_id = ? AND subject_id = ? AND teacher_id = ?'
-        ).run(examId, collegeId, classId, subjectId, ownTeacherId);
+        // Replace only rows belonging to this section's submission (plus legacy un-scoped rows for this sheet's eligible students)
+        db.prepare('DELETE FROM Result_Entries WHERE submission_id = ?').run(submissionId);
+        if (eligibleStudents.length > 0) {
+          const delLegacy = db.prepare(
+            "DELETE FROM Result_Entries WHERE exam_id = ? AND college_id = ? AND class_id = ? AND subject_id = ? AND teacher_id = ? AND student_id = ? AND (submission_id IS NULL OR TRIM(submission_id) = '')"
+          );
+          for (const st of eligibleStudents) {
+            delLegacy.run(examId, collegeId, classId, subjectId, ownTeacherId, String(st.student_id));
+          }
+        }
 
         const insEntry = db.prepare(`
           INSERT INTO Result_Entries (

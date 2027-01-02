@@ -268,72 +268,74 @@ const ControllerService = {
       throw new Error('VALIDATION: Teacher, class, subject, and academic session are required.');
     }
 
-    const teacher = SheetRepository.readAll('Teachers').find(function (t) { return String(t.teacher_id || '').trim() === teacherId; });
-    if (!teacher) throw new Error('NOT_FOUND: Selected teacher not found.');
-    if (String(teacher.college_id || '').trim() !== String(collegeId).trim()) {
-      throw new Error('FORBIDDEN: Teacher belongs to a different college.');
-    }
-
-    if (isActive) {
-      const normSec = function (raw) {
-        const cleaned = String(raw || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim().toUpperCase();
-        if (
-          !cleaned ||
-          cleaned === 'ALL' ||
-          cleaned === 'ALL SECTIONS' ||
-          cleaned === 'ALL / NO SECTION' ||
-          cleaned === 'ALL/NO SECTION' ||
-          cleaned === 'NO SECTION' ||
-          cleaned === 'NONE' ||
-          cleaned === 'UNASSIGNED' ||
-          cleaned === 'N/A' ||
-          cleaned === '-'
-        ) {
-          return '';
-        }
-        return cleaned.replace(/^(SECTION|SEC|GRP|GROUP)[\s.\-:#]+/i, '').trim();
-      };
-      const targetSecNorm = normSec(payload.section_name);
-      const dup = SheetRepository.readAll('Teacher_Assignments').find(function (a) {
-        return String(a.college_id || '').trim() === String(collegeId).trim() &&
-          String(a.teacher_id || '').trim() === teacherId &&
-          String(a.subject_id || '').trim() === subjectId &&
-          String(a.class_id || '').trim() === classId &&
-          String(a.academic_session || '').trim() === session &&
-          ControllerService.isTrue_(a.is_active) &&
-          normSec(a.section_name) === targetSecNorm;
-      });
-      if (dup) {
-        const secLabel = targetSecNorm ? ' (Section ' + targetSecNorm + ')' : ' (All Sections)';
-        throw new Error('VALIDATION: Duplicate active assignment for this teacher, class, subject, and session' + secLabel + '.');
+    return SheetRepository.withLock(function () {
+      const teacher = SheetRepository.readAll('Teachers').find(function (t) { return String(t.teacher_id || '').trim() === teacherId; });
+      if (!teacher) throw new Error('NOT_FOUND: Selected teacher not found.');
+      if (String(teacher.college_id || '').trim() !== String(collegeId).trim()) {
+        throw new Error('FORBIDDEN: Teacher belongs to a different college.');
       }
-    }
 
-    const assignmentId = 'ASN-' + Utilities.getUuid().slice(0, 10);
-    const now = new Date().toISOString();
-    const rec = {
-      assignment_id: assignmentId,
-      college_id: collegeId,
-      teacher_id: teacherId,
-      subject_id: subjectId,
-      class_id: classId,
-      academic_session: session,
-      section_name: String(payload.section_name || '').trim(),
-      assigned_by: auth.user.user_id,
-      is_active: isActive ? 'TRUE' : 'FALSE',
-      created_at: now
-    };
-    SheetRepository.appendRow('Teacher_Assignments', rec);
-    AuditNotificationService.writeNotification({
-      recipient_user_id: String(teacher.user_id),
-      college_id: collegeId,
-      title: 'Subject Assigned',
-      message: 'College Controller assigned a new subject/class to your account for ' + session + '.',
-      category: 'SYSTEM',
-      reference_id: assignmentId
+      if (isActive) {
+        const normSec = function (raw) {
+          const cleaned = String(raw || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim().toUpperCase();
+          if (
+            !cleaned ||
+            cleaned === 'ALL' ||
+            cleaned === 'ALL SECTIONS' ||
+            cleaned === 'ALL / NO SECTION' ||
+            cleaned === 'ALL/NO SECTION' ||
+            cleaned === 'NO SECTION' ||
+            cleaned === 'NONE' ||
+            cleaned === 'UNASSIGNED' ||
+            cleaned === 'N/A' ||
+            cleaned === '-'
+          ) {
+            return '';
+          }
+          return cleaned.replace(/^(SECTION|SEC|GRP|GROUP)[\s.\-:#]+/i, '').trim();
+        };
+        const targetSecNorm = normSec(payload.section_name);
+        const dup = SheetRepository.readAll('Teacher_Assignments').find(function (a) {
+          return String(a.college_id || '').trim() === String(collegeId).trim() &&
+            String(a.teacher_id || '').trim() === teacherId &&
+            String(a.subject_id || '').trim() === subjectId &&
+            String(a.class_id || '').trim() === classId &&
+            String(a.academic_session || '').trim() === session &&
+            ControllerService.isTrue_(a.is_active) &&
+            normSec(a.section_name) === targetSecNorm;
+        });
+        if (dup) {
+          const secLabel = targetSecNorm ? ' (Section ' + targetSecNorm + ')' : ' (All Sections)';
+          throw new Error('VALIDATION: Duplicate active assignment for this teacher, class, subject, and session' + secLabel + '.');
+        }
+      }
+
+      const assignmentId = 'ASN-' + Utilities.getUuid().slice(0, 10);
+      const now = new Date().toISOString();
+      const rec = {
+        assignment_id: assignmentId,
+        college_id: collegeId,
+        teacher_id: teacherId,
+        subject_id: subjectId,
+        class_id: classId,
+        academic_session: session,
+        section_name: String(payload.section_name || '').trim(),
+        assigned_by: auth.user.user_id,
+        is_active: isActive ? 'TRUE' : 'FALSE',
+        created_at: now
+      };
+      SheetRepository.appendRow('Teacher_Assignments', rec);
+      AuditNotificationService.writeNotification({
+        recipient_user_id: String(teacher.user_id),
+        college_id: collegeId,
+        title: 'Subject Assigned',
+        message: 'College Controller assigned a new subject/class to your account for ' + session + '.',
+        category: 'SYSTEM',
+        reference_id: assignmentId
+      });
+      AuditNotificationService.log(auth.user, 'ASSIGNMENT_CREATED', 'Teacher_Assignments', assignmentId, 'Assigned subject to teacher ' + teacherId, rec, ipHash);
+      return rec;
     });
-    AuditNotificationService.log(auth.user, 'ASSIGNMENT_CREATED', 'Teacher_Assignments', assignmentId, 'Assigned subject to teacher ' + teacherId, rec, ipHash);
-    return rec;
   },
 
   setAssignmentStatus: function (token, payload, ipHash) {
@@ -737,8 +739,12 @@ const ControllerService = {
 
     const rows = assignments.map(function (a) {
       const sub = submissions.find(function (s) {
-        return String(s.assignment_id) === a.assignment_id ||
-          (String(s.teacher_id) === a.teacher_id && String(s.class_id) === a.class_id && String(s.subject_id) === a.subject_id);
+        return String(s.assignment_id) === a.assignment_id;
+      }) || submissions.find(function (s) {
+        return !String(s.assignment_id || '').trim() &&
+          String(s.teacher_id) === a.teacher_id &&
+          String(s.class_id) === a.class_id &&
+          String(s.subject_id) === a.subject_id;
       });
       return {
         assignment_id: a.assignment_id,
@@ -796,14 +802,30 @@ const ControllerService = {
     const studentMap = {};
     students.forEach(function (st) { studentMap[String(st.student_id)] = st; });
 
-    return SheetRepository.readAll('Result_Entries')
-      .filter(function (e) {
-        return String(e.exam_id) === String(sub.exam_id) &&
-          String(e.college_id) === String(sub.college_id) &&
-          String(e.class_id) === String(sub.class_id) &&
-          String(e.subject_id) === String(sub.subject_id) &&
-          String(e.teacher_id) === String(sub.teacher_id);
-      })
+    const allEntries = SheetRepository.readAll('Result_Entries');
+    const scopedEntries = allEntries.filter(function (e) {
+      return String(e.submission_id || '').trim() === submissionId;
+    });
+    const hasSiblings = SheetRepository.readAll('Teacher_Submissions').some(function (s) {
+      return String(s.submission_id) !== submissionId &&
+        String(s.exam_id) === String(sub.exam_id) &&
+        String(s.college_id) === String(sub.college_id) &&
+        String(s.class_id) === String(sub.class_id) &&
+        String(s.subject_id) === String(sub.subject_id) &&
+        String(s.teacher_id) === String(sub.teacher_id);
+    });
+    const entries = (scopedEntries.length > 0 || hasSiblings)
+      ? scopedEntries
+      : allEntries.filter(function (e) {
+          return String(e.exam_id) === String(sub.exam_id) &&
+            String(e.college_id) === String(sub.college_id) &&
+            String(e.class_id) === String(sub.class_id) &&
+            String(e.subject_id) === String(sub.subject_id) &&
+            String(e.teacher_id) === String(sub.teacher_id) &&
+            !String(e.submission_id || '').trim();
+        });
+
+    return entries
       .map(function (e) {
         const st = studentMap[String(e.student_id)] || {};
         return {
@@ -866,20 +888,59 @@ const ControllerService = {
       updated_at: now
     });
 
-    if (decision === 'APPROVED') {
+    const approvedSubsForClassSub = SheetRepository.readAll('Teacher_Submissions').filter(function (ts) {
+      return String(ts.exam_id) === String(sub.exam_id) &&
+        String(ts.college_id) === String(collegeId) &&
+        String(ts.class_id) === String(sub.class_id) &&
+        String(ts.subject_id) === String(sub.subject_id) &&
+        String(ts.status) === 'APPROVED';
+    });
+
+    if (approvedSubsForClassSub.length > 0) {
+      const approvedSubIdMap = {};
+      approvedSubsForClassSub.forEach(function (s) { approvedSubIdMap[String(s.submission_id)] = true; });
+      const aggEntries = SheetRepository.readAll('Result_Entries').filter(function (re) {
+        return Boolean(approvedSubIdMap[String(re.submission_id || '').trim()]);
+      });
+      let totalReg = 0;
+      let appeared = 0;
+      let absent = 0;
+      let passed = 0;
+      let failed = 0;
+      if (aggEntries.length > 0) {
+        totalReg = aggEntries.length;
+        aggEntries.forEach(function (re) {
+          if (ControllerService.isTrue_(re.is_absent)) absent += 1;
+          else {
+            appeared += 1;
+            if (String(re.computed_status) === 'PASS') passed += 1;
+            else if (String(re.computed_status) === 'FAIL') failed += 1;
+          }
+        });
+      } else {
+        approvedSubsForClassSub.forEach(function (s) {
+          totalReg += Number(s.total_students || 0);
+          appeared += Number(s.appeared_count || 0);
+          absent += Number(s.absent_count || 0);
+          passed += Number(s.passed_count || 0);
+          failed += Number(s.failed_count || 0);
+        });
+      }
+      const passPct = appeared > 0 ? Number(((passed / appeared) * 100).toFixed(2)) : 0;
+      const leadTeacherId = String(approvedSubsForClassSub[0].teacher_id || sub.teacher_id);
       SheetRepository.appendRow('Subject_Summary', {
         subject_summary_id: 'SBS-' + Utilities.getUuid().slice(0, 10),
         exam_id: sub.exam_id,
         college_id: collegeId,
         class_id: sub.class_id,
         subject_id: sub.subject_id,
-        teacher_id: sub.teacher_id,
-        total_registered: Number(sub.total_students || 0),
-        appeared: Number(sub.appeared_count || 0),
-        absent: Number(sub.absent_count || 0),
-        passed: Number(sub.passed_count || 0),
-        failed: Number(sub.failed_count || 0),
-        pass_percentage: Number(sub.pass_percentage || 0),
+        teacher_id: leadTeacherId,
+        total_registered: totalReg,
+        appeared: appeared,
+        absent: absent,
+        passed: passed,
+        failed: failed,
+        pass_percentage: passPct,
         approval_status: 'APPROVED',
         computed_at: now
       });
@@ -1012,9 +1073,12 @@ const ControllerService = {
     const eligibleRows = Object.keys(latestByClassSub).map(function (k) { return latestByClassSub[k]; }).filter(function (r) {
       if (teacherSubs.length > 0) {
         const tsMatch = teacherSubs.find(function (ts) {
-          return String(ts.class_id) === String(r.class_id) && String(ts.subject_id) === String(r.subject_id) && String(ts.teacher_id) === String(r.teacher_id);
+          return String(ts.class_id) === String(r.class_id) &&
+            String(ts.subject_id) === String(r.subject_id) &&
+            String(ts.teacher_id) === String(r.teacher_id) &&
+            String(ts.status) === 'APPROVED';
         });
-        if (!tsMatch || String(tsMatch.status) !== 'APPROVED') return false;
+        if (!tsMatch) return false;
         const asnMatch = assignments.find(function (a) {
           return String(a.class_id) === String(r.class_id) && String(a.subject_id) === String(r.subject_id) && String(a.teacher_id) === String(r.teacher_id);
         });
@@ -1063,7 +1127,12 @@ const ControllerService = {
       const t = teachers.find(function (tr) { return String(tr.teacher_id) === String(a.teacher_id); }) || {};
       const u = users.find(function (ur) { return String(ur.user_id) === String(t.user_id); }) || {};
       const ts = teacherSubs.find(function (x) {
-        return String(x.teacher_id) === String(a.teacher_id) && String(x.class_id) === String(a.class_id) && String(x.subject_id) === String(a.subject_id);
+        return String(x.assignment_id) === String(a.assignment_id);
+      }) || teacherSubs.find(function (x) {
+        return !String(x.assignment_id || '').trim() &&
+          String(x.teacher_id) === String(a.teacher_id) &&
+          String(x.class_id) === String(a.class_id) &&
+          String(x.subject_id) === String(a.subject_id);
       });
       const status = ts ? String(ts.status) : 'NOT_STARTED';
       const wfStatus = AuditNotificationService.mapTeacherWorkflowStatus_(ts ? (ts.workflow_status || ts.status) : 'DRAFT');
